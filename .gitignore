@@ -6,3 +6,6 @@ run.log*
 *.bak*
 .pytest_cache/
 healthcheck.txt
+.venv/
+nohup.out
+*.session
