@@ -1,0 +1,433 @@
+"""
+notes_addon.py — заметки с тегами, пином, поиском и редактированием.
+
+Команды:
+  /note текст #тег      — создать заметку
+  /notes                — список всех заметок
+  /notes #тег           — заметки по тегу
+  /note_find текст      — поиск по тексту
+  /note_edit ID текст   — редактировать заметку
+  /note_del ID          — удалить заметку
+  /note_pin ID          — закрепить/открепить заметку
+  /note_tags            — список всех тегов
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.constants import ParseMode
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+
+from config import TZ, is_allowed
+
+log = logging.getLogger("notes_addon")
+
+_ALLOWED_PATH = Path("/root/telegram_bot/Data/gpt_allowed_user_id.txt")
+_NOTES_PATH   = Path("/root/telegram_bot/Data/notes.json")
+
+
+# ── Доступ ────────────────────────────────────────────────────────────────────
+
+def _allowed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    allowed = context.bot_data.get("gpt_allowed_user_id")
+    if allowed is None:
+        try:
+            allowed = int(_ALLOWED_PATH.read_text(encoding="utf-8").strip())
+            context.bot_data["gpt_allowed_user_id"] = allowed
+        except Exception:
+            return True
+    return int(user_id) == int(allowed)
+
+
+# ── Хранилище ─────────────────────────────────────────────────────────────────
+
+def _load() -> list[dict]:
+    try:
+        return json.loads(_NOTES_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def _save(notes: list[dict]) -> None:
+    _NOTES_PATH.write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _next_id(notes: list[dict]) -> int:
+    return max((n["id"] for n in notes), default=0) + 1
+
+
+def _extract_tags(text: str) -> list[str]:
+    return list({t.lower() for t in re.findall(r"#(\w+)", text)})
+
+
+def _clean_text(text: str) -> str:
+    """Текст без тегов для отображения."""
+    return re.sub(r"\s*#\w+", "", text).strip()
+
+
+# ── Форматирование ────────────────────────────────────────────────────────────
+
+def _fmt_note(n: dict, short: bool = False) -> str:
+    pin   = "📌 " if n.get("pinned") else ""
+    tags  = " ".join(f"#{t}" for t in n.get("tags", []))
+    text  = n["text"]
+    if short and len(text) > 60:
+        text = text[:57] + "…"
+    date  = n.get("created_at", "")[:10]
+    parts = [f"{pin}[{n['id']}] {text}"]
+    if tags:
+        parts.append(tags)
+    if not short:
+        parts.append(f"📅 {date}")
+    return "\n".join(parts)
+
+
+def _notes_keyboard(note_id: int, pinned: bool) -> InlineKeyboardMarkup:
+    pin_label = "📌 Открепить" if pinned else "📌 Закрепить"
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(pin_label,    callback_data=f"note_pin:{note_id}"),
+        InlineKeyboardButton("🗑 Удалить", callback_data=f"note_del:{note_id}"),
+    ]])
+
+
+# ── Команды ───────────────────────────────────────────────────────────────────
+
+async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/note текст #тег — создать заметку."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    text = " ".join(context.args or []).strip()
+
+    # Если нет аргументов но есть reply — берём текст из него
+    if not text and update.message.reply_to_message:
+        text = (update.message.reply_to_message.text or "").strip()
+
+    if not text:
+        await update.message.reply_text(
+            "Использование: /note текст #тег\n"
+            "Пример: /note купить молоко #личное\n"
+            "Или reply на сообщение + /note #тег"
+        )
+        return
+
+    notes = _load()
+    tags  = _extract_tags(text)
+    note  = {
+        "id":         _next_id(notes),
+        "text":       text,
+        "tags":       tags,
+        "pinned":     False,
+        "created_at": datetime.now(tz=TZ).strftime("%Y-%m-%d %H:%M"),
+    }
+    notes.append(note)
+    _save(notes)
+    import undo_addon
+    undo_addon.record(user_id, "note_create", {"id": note["id"]}, f"Заметка #{note['id']}: {text[:40]}")
+
+    tags_str = " ".join(f"#{t}" for t in tags) if tags else "без тегов"
+    await update.message.reply_text(
+        f"📝 Заметка #{note['id']} сохранена\n"
+        f"Теги: {tags_str}",
+        reply_markup=_notes_keyboard(note["id"], False),
+    )
+    log.info("note created | id=%s user=%s tags=%s", note["id"], user_id, tags)
+
+
+async def cmd_notes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/notes [#тег] — список заметок."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args    = context.args or []
+    notes   = _load()
+    tag_filter = None
+
+    if args and args[0].startswith("#"):
+        tag_filter = args[0][1:].lower()
+        notes = [n for n in notes if tag_filter in n.get("tags", [])]
+
+    if not notes:
+        msg = f"Заметок с тегом #{tag_filter} нет." if tag_filter else "Заметок нет. Создай: /note текст"
+        await update.message.reply_text(msg)
+        return
+
+    # Сначала закреплённые
+    pinned   = [n for n in notes if n.get("pinned")]
+    unpinned = [n for n in notes if not n.get("pinned")]
+    sorted_notes = pinned + unpinned
+
+    parts = []
+    if tag_filter:
+        parts.append(f"🏷 Заметки #{tag_filter} ({len(sorted_notes)}):\n")
+    else:
+        parts.append(f"📒 Все заметки ({len(sorted_notes)}):\n")
+
+    for n in sorted_notes[:30]:
+        parts.append(_fmt_note(n, short=True))
+        parts.append("")
+
+    parts.append("Открыть: /note_show ID | Редактировать: /note_edit ID текст")
+    await update.message.reply_text("\n".join(parts))
+
+
+async def cmd_note_show(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/note_show ID — показать заметку полностью."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args = context.args or []
+    if not args or not args[0].isdigit():
+        await update.message.reply_text("Формат: /note_show 5")
+        return
+
+    note_id = int(args[0])
+    notes   = _load()
+    note    = next((n for n in notes if n["id"] == note_id), None)
+
+    if not note:
+        await update.message.reply_text(f"Заметка #{note_id} не найдена.")
+        return
+
+    await update.message.reply_text(
+        _fmt_note(note, short=False),
+        reply_markup=_notes_keyboard(note_id, note.get("pinned", False)),
+    )
+
+
+async def cmd_note_find(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/note_find текст — поиск по тексту заметок."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    query = " ".join(context.args or []).strip().lower()
+    if not query:
+        await update.message.reply_text("Использование: /note_find текст")
+        return
+
+    notes  = _load()
+    found  = [n for n in notes if query in n["text"].lower()]
+
+    if not found:
+        await update.message.reply_text(f"По запросу «{query}» ничего не найдено.")
+        return
+
+    parts = [f"🔍 По запросу «{query}» ({len(found)}):\n"]
+    for n in found[:20]:
+        parts.append(_fmt_note(n, short=True))
+        parts.append("")
+
+    await update.message.reply_text("\n".join(parts))
+
+
+async def cmd_note_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/note_edit ID новый текст — редактировать заметку."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args = context.args or []
+    if len(args) < 2 or not args[0].isdigit():
+        await update.message.reply_text("Формат: /note_edit 5 новый текст #тег")
+        return
+
+    note_id  = int(args[0])
+    new_text = " ".join(args[1:]).strip()
+    notes    = _load()
+    note     = next((n for n in notes if n["id"] == note_id), None)
+
+    if not note:
+        await update.message.reply_text(f"Заметка #{note_id} не найдена.")
+        return
+
+    note["text"]       = new_text
+    note["tags"]       = _extract_tags(new_text)
+    note["updated_at"] = datetime.now(tz=TZ).strftime("%Y-%m-%d %H:%M")
+    _save(notes)
+
+    await update.message.reply_text(
+        f"✅ Заметка #{note_id} обновлена:\n{new_text}",
+        reply_markup=_notes_keyboard(note_id, note.get("pinned", False)),
+    )
+
+
+async def cmd_note_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/note_del ID — удалить заметку."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args = context.args or []
+    if not args or not args[0].isdigit():
+        await update.message.reply_text("Формат: /note_del 5")
+        return
+
+    note_id = int(args[0])
+    notes   = _load()
+    before  = len(notes)
+    deleted = [n for n in notes if n["id"] == note_id]
+    notes   = [n for n in notes if n["id"] != note_id]
+
+    if len(notes) == before:
+        await update.message.reply_text(f"Заметка #{note_id} не найдена.")
+        return
+
+    _save(notes)
+    import undo_addon
+    if deleted:
+        undo_addon.record(user_id, "note_delete", {"id": note_id, "note": deleted[0]}, f"Заметка #{note_id}")
+    await update.message.reply_text(f"🗑 Заметка #{note_id} удалена.")
+
+
+async def cmd_note_pin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/note_pin ID — закрепить/открепить заметку."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args = context.args or []
+    if not args or not args[0].isdigit():
+        await update.message.reply_text("Формат: /note_pin 5")
+        return
+
+    note_id = int(args[0])
+    notes   = _load()
+    note    = next((n for n in notes if n["id"] == note_id), None)
+
+    if not note:
+        await update.message.reply_text(f"Заметка #{note_id} не найдена.")
+        return
+
+    note["pinned"] = not note.get("pinned", False)
+    _save(notes)
+    status = "закреплена 📌" if note["pinned"] else "откреплена"
+    await update.message.reply_text(f"Заметка #{note_id} {status}.")
+
+
+async def cmd_note_tags(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/note_tags — список всех тегов."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    notes    = _load()
+    tag_count: dict[str, int] = {}
+    for n in notes:
+        for t in n.get("tags", []):
+            tag_count[t] = tag_count.get(t, 0) + 1
+
+    if not tag_count:
+        await update.message.reply_text("Тегов нет. Добавь тег в заметку: /note текст #тег")
+        return
+
+    lines = ["🏷 Все теги:", ""]
+    for tag, count in sorted(tag_count.items(), key=lambda x: -x[1]):
+        lines.append(f"#{tag} — {count} заметок")
+    lines += ["", "Показать по тегу: /notes #тег"]
+    await update.message.reply_text("\n".join(lines))
+
+
+
+async def cmd_note_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/note_remind ID время [дата] — создать напоминание из заметки."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args = context.args or []
+    if len(args) < 2:
+        await update.message.reply_text(
+            "Использование:\n"
+            "/note_remind 5 09:00 — завтра в 09:00\n"
+            "/note_remind 5 09:00 завтра\n"
+            "/note_remind 5 09:00 2026-04-01"
+        )
+        return
+
+    try:
+        note_id = int(args[0])
+    except ValueError:
+        await update.message.reply_text("ID должен быть числом.")
+        return
+
+    notes = _load()
+    note  = next((n for n in notes if n["id"] == note_id), None)
+    if not note:
+        await update.message.reply_text(f"Заметка #{note_id} не найдена.")
+        return
+
+    # Передаём в /rem через context
+    rem_args = args[1:] + [note["text"]]
+    context.args = rem_args
+
+    from bot import cmd_rem
+    await cmd_rem(update, context)
+    log.info("note_remind | note_id=%s user=%s", note_id, user_id)
+
+# ── Обработчик кнопок ─────────────────────────────────────────────────────────
+
+async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if q is None:
+        return
+    await q.answer()
+
+    user_id = q.from_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    data = q.data or ""
+
+    if data.startswith("note_pin:"):
+        note_id = int(data.split(":")[1])
+        notes   = _load()
+        note    = next((n for n in notes if n["id"] == note_id), None)
+        if not note:
+            await q.edit_message_reply_markup(reply_markup=None)
+            return
+        note["pinned"] = not note.get("pinned", False)
+        _save(notes)
+        status = "закреплена 📌" if note["pinned"] else "откреплена"
+        await q.edit_message_reply_markup(
+            reply_markup=_notes_keyboard(note_id, note["pinned"])
+        )
+        await q.answer(f"Заметка #{note_id} {status}")
+        return
+
+    if data.startswith("note_del:"):
+        note_id = int(data.split(":")[1])
+        notes   = [n for n in _load() if n["id"] != note_id]
+        _save(notes)
+        await q.answer(f"Заметка #{note_id} удалена.", show_alert=False)
+        try:
+            await q.delete_message()
+        except Exception:
+            pass
+        return
+
+
+# ── Регистрация ───────────────────────────────────────────────────────────────
+
+def setup(app: Application) -> None:
+    app.add_handler(CommandHandler("note",       cmd_note))
+    app.add_handler(CommandHandler("notes",      cmd_notes))
+    app.add_handler(CommandHandler("note_show",  cmd_note_show))
+    app.add_handler(CommandHandler("note_find",  cmd_note_find))
+    app.add_handler(CommandHandler("note_edit",  cmd_note_edit))
+    app.add_handler(CommandHandler("note_del",   cmd_note_del))
+    app.add_handler(CommandHandler("note_pin",   cmd_note_pin))
+    app.add_handler(CommandHandler("note_tags",  cmd_note_tags))
+    app.add_handler(CommandHandler("note_remind", cmd_note_remind))
+    app.add_handler(CallbackQueryHandler(on_callback, pattern="^note_"), group=-1)
+    log.info("notes_addon | registered: /note /notes /note_find /note_edit /note_del /note_pin /note_tags")

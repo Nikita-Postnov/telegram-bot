@@ -1,0 +1,504 @@
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from config import (
+    ENABLED_ACTIVE, ENABLED_PAUSED, ENABLED_DISABLED,
+    KIND_ONCE, KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY,
+    KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY,
+    DEFAULT_TZ_KEY, now_utc_ts,
+)
+
+# ─────────────────────────────────────────────
+#  Data model
+# ─────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ReminderRow:
+    id: int
+    chat_id: int
+    user_id: int
+    thread_id: Optional[int]
+    text: str
+    kind: str
+    interval_seconds: Optional[int]
+    weekday_time_hhmm: Optional[str]
+    next_run_utc_ts: int
+    enabled: int
+    created_at_utc_ts: int
+    source: str = "tg"
+    vk_peer_id: Optional[int] = None
+
+
+class Db:
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._conn = sqlite3.connect(str(self._path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._lock = asyncio.Lock()
+
+    def _exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+        return self._conn.execute(sql, params)
+
+    def _exec_commit(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+        cur = self._conn.execute(sql, params)
+        self._conn.commit()
+        return cur
+
+    @staticmethod
+    def _row_to_model(r: sqlite3.Row) -> ReminderRow:
+        keys = r.keys() if hasattr(r, "keys") else []
+        return ReminderRow(
+            id=int(r["id"]),
+            chat_id=int(r["chat_id"]),
+            user_id=int(r["user_id"]),
+            thread_id=int(r["thread_id"]) if r["thread_id"] is not None else None,
+            text=str(r["text"]),
+            kind=str(r["kind"]),
+            interval_seconds=int(r["interval_seconds"]) if r["interval_seconds"] is not None else None,
+            weekday_time_hhmm=str(r["weekday_time_hhmm"]) if r["weekday_time_hhmm"] is not None else None,
+            next_run_utc_ts=int(r["next_run_utc_ts"]),
+            enabled=int(r["enabled"]),
+            created_at_utc_ts=int(r["created_at_utc_ts"]),
+            source=str(r["source"]) if "source" in keys else "tg",
+            vk_peer_id=int(r["vk_peer_id"]) if "vk_peer_id" in keys and r["vk_peer_id"] is not None else None,
+        )
+
+    def _exec_fetchall(self, sql: str, params: tuple) -> list:
+        return self._conn.execute(sql, params).fetchall()
+
+    def _exec_fetchone(self, sql: str, params: tuple):
+        return self._conn.execute(sql, params).fetchone()
+
+    async def _fetch_rows(self, sql: str, params: tuple = ()) -> list[ReminderRow]:
+        async with self._lock:
+            data = await asyncio.to_thread(self._exec_fetchall, sql, params)
+        return [self._row_to_model(r) for r in data]
+
+    async def _fetch_scalar(self, sql: str, params: tuple = ()) -> Optional[int]:
+        async with self._lock:
+            row = await asyncio.to_thread(self._exec_fetchone, sql, params)
+        if row is None or row[0] is None:
+            return None
+        return int(row[0])
+
+    async def _insert(self, sql: str, params: tuple) -> int:
+        async with self._lock:
+            cur = await asyncio.to_thread(self._exec_commit, sql, params)
+            return int(cur.lastrowid)
+
+    async def _update(self, sql: str, params: tuple) -> int:
+        async with self._lock:
+            cur = await asyncio.to_thread(self._exec_commit, sql, params)
+            return int(cur.rowcount)
+
+
+    async def init(self) -> None:
+        async with self._lock:
+            await asyncio.to_thread(self._exec, "PRAGMA journal_mode=WAL;")
+            await asyncio.to_thread(self._exec, "PRAGMA synchronous=NORMAL;")
+            await asyncio.to_thread(
+                self._exec,
+                """
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    thread_id INTEGER NULL,
+                    text TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    interval_seconds INTEGER NULL,
+                    weekday_time_hhmm TEXT NULL,
+                    next_run_utc_ts INTEGER NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at_utc_ts INTEGER NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'tg',
+                    vk_peer_id INTEGER NULL
+                );
+                """,
+            )
+            await asyncio.to_thread(
+                self._exec,
+                "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(enabled, next_run_utc_ts);",
+            )
+            await asyncio.to_thread(
+                self._exec,
+                "CREATE INDEX IF NOT EXISTS idx_reminders_chat ON reminders(chat_id, enabled);",
+            )
+            await asyncio.to_thread(
+                self._exec,
+                """
+                CREATE TABLE IF NOT EXISTS user_settings (
+                    user_id INTEGER PRIMARY KEY,
+                    timezone TEXT NOT NULL DEFAULT 'Europe/Moscow'
+                );
+                """,
+            )
+            await asyncio.to_thread(self._conn.commit)
+
+    async def aclose(self) -> None:
+        async with self._lock:
+            await asyncio.to_thread(self._conn.close)
+
+
+    async def get_user_tz(self, user_id: int) -> str:
+        async with self._lock:
+            cur = await asyncio.to_thread(
+                self._exec,
+                "SELECT timezone FROM user_settings WHERE user_id = ?;",
+                (user_id,),
+            )
+            row = await asyncio.to_thread(cur.fetchone)
+        if row is None:
+            return DEFAULT_TZ_KEY
+        return str(row[0])
+
+    async def set_user_tz(self, user_id: int, tz_key: str) -> None:
+        async with self._lock:
+            await asyncio.to_thread(
+                self._exec_commit,
+                "INSERT OR REPLACE INTO user_settings (user_id, timezone) VALUES (?, ?);",
+                (user_id, tz_key),
+            )
+
+    async def load_all_user_tz(self) -> dict[int, str]:
+        async with self._lock:
+            cur = await asyncio.to_thread(self._exec, "SELECT user_id, timezone FROM user_settings;")
+            rows = await asyncio.to_thread(cur.fetchall)
+        return {int(r[0]): str(r[1]) for r in rows}
+
+
+    async def get_due(self, now_utc_ts_value: int, limit: int) -> list[ReminderRow]:
+        return await self._fetch_rows(
+            "SELECT * FROM reminders WHERE enabled = ? AND next_run_utc_ts <= ? "
+            "ORDER BY next_run_utc_ts ASC, id ASC LIMIT ?;",
+            (ENABLED_ACTIVE, int(now_utc_ts_value), int(limit)),
+        )
+
+    async def get_by_id(self, reminder_id: int) -> Optional[ReminderRow]:
+        rows = await self._fetch_rows(
+            "SELECT * FROM reminders WHERE id = ? LIMIT 1;",
+            (reminder_id,),
+        )
+        return rows[0] if rows else None
+
+    async def get_next_run_utc_ts_by_id(self, reminder_id: int) -> Optional[int]:
+        return await self._fetch_scalar(
+            "SELECT next_run_utc_ts FROM reminders WHERE id = ? LIMIT 1;",
+            (int(reminder_id),),
+        )
+
+    async def get_next_enabled_run_utc_ts(self) -> Optional[int]:
+        return await self._fetch_scalar(
+            "SELECT MIN(next_run_utc_ts) FROM reminders WHERE enabled = ?;",
+            (ENABLED_ACTIVE,),
+        )
+
+    async def get_next_enabled_run_utc_ts_by_chat(self, chat_id: int) -> Optional[int]:
+        return await self._fetch_scalar(
+            "SELECT MIN(next_run_utc_ts) FROM reminders WHERE chat_id = ? AND enabled = ?;",
+            (chat_id, ENABLED_ACTIVE),
+        )
+
+    async def count_active_by_chat(self, chat_id: int) -> int:
+        val = await self._fetch_scalar(
+            "SELECT COUNT(*) FROM reminders WHERE chat_id = ? AND enabled = ?;",
+            (chat_id, ENABLED_ACTIVE),
+        )
+        return val or 0
+
+    async def count_active_global(self) -> int:
+        val = await self._fetch_scalar(
+            "SELECT COUNT(*) FROM reminders WHERE enabled = ?;",
+            (ENABLED_ACTIVE,),
+        )
+        return val or 0
+
+
+    def _scope_where(self, chat_id: int, thread_id: Optional[int], enabled: int) -> tuple[str, tuple]:
+        if thread_id is None:
+            return (
+                "chat_id = ? AND enabled = ? AND thread_id IS NULL",
+                (chat_id, enabled),
+            )
+        return (
+            "chat_id = ? AND enabled = ? AND thread_id = ?",
+            (chat_id, enabled, thread_id),
+        )
+
+    async def list_enabled_by_chat(self, chat_id: int) -> list[ReminderRow]:
+        return await self._fetch_rows(
+            "SELECT * FROM reminders WHERE chat_id = ? AND enabled = ? "
+            "ORDER BY next_run_utc_ts ASC, id ASC LIMIT 200;",
+            (chat_id, ENABLED_ACTIVE),
+        )
+    
+    async def list_paused_by_chat(self, chat_id: int) -> list[ReminderRow]:
+        return await self._fetch_rows(
+            "SELECT * FROM reminders WHERE chat_id = ? AND enabled = ? "
+            "ORDER BY next_run_utc_ts ASC, id ASC LIMIT 200;",
+            (chat_id, ENABLED_PAUSED),
+        )
+    
+
+    async def list_next_by_chat(self, chat_id: int, limit: int) -> list[ReminderRow]:
+        return await self._fetch_rows(
+            "SELECT * FROM reminders WHERE chat_id = ? AND enabled = ? "
+            "ORDER BY next_run_utc_ts ASC, id ASC LIMIT ?;",
+            (chat_id, ENABLED_ACTIVE, limit),
+        )
+
+    async def list_enabled_by_scope(self, chat_id: int, thread_id: Optional[int]) -> list[ReminderRow]:
+        where, params = self._scope_where(chat_id, thread_id, ENABLED_ACTIVE)
+        return await self._fetch_rows(
+            f"SELECT * FROM reminders WHERE {where} ORDER BY next_run_utc_ts ASC, id ASC LIMIT 200;",
+            params,
+        )
+
+    async def list_next_by_scope(self, chat_id: int, thread_id: Optional[int], limit: int) -> list[ReminderRow]:
+        where, params = self._scope_where(chat_id, thread_id, ENABLED_ACTIVE)
+        return await self._fetch_rows(
+            f"SELECT * FROM reminders WHERE {where} ORDER BY next_run_utc_ts ASC, id ASC LIMIT ?;",
+            params + (limit,),
+        )
+
+    async def list_paused_by_scope(self, chat_id: int, thread_id: Optional[int]) -> list[ReminderRow]:
+        where, params = self._scope_where(chat_id, thread_id, ENABLED_PAUSED)
+        return await self._fetch_rows(
+            f"SELECT * FROM reminders WHERE {where} ORDER BY id ASC LIMIT 200;",
+            params,
+        )
+
+    async def list_all_by_user(self, user_id: int) -> list[ReminderRow]:
+        return await self._fetch_rows(
+            "SELECT * FROM reminders WHERE user_id = ? AND enabled IN (?, ?) "
+            "ORDER BY next_run_utc_ts ASC, id ASC LIMIT 500;",
+            (user_id, ENABLED_ACTIVE, ENABLED_PAUSED),
+        )
+
+    _INSERT_SQL = (
+        "INSERT INTO reminders "
+        "(chat_id, user_id, thread_id, text, kind, interval_seconds, weekday_time_hhmm, "
+        "next_run_utc_ts, enabled, created_at_utc_ts, source, vk_peer_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?);"
+    )
+
+    @staticmethod
+    def _vk_peer_id_default() -> int | None:
+        """Читает дефолтный VK peer_id из конфига."""
+        try:
+            from pathlib import Path
+            p = Path("/root/telegram_bot/Data/vk_notify_peer_id.txt")
+            v = p.read_text(encoding="utf-8").strip()
+            return int(v) if v else None
+        except Exception:
+            return None
+
+    async def add_once(
+        self, chat_id: int, user_id: int, thread_id: Optional[int],
+        text: str, next_run_utc_ts: int, created_at_utc_ts: int,
+        source: str = "tg", vk_peer_id: Optional[int] = None,
+    ) -> int:
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        return await self._insert(self._INSERT_SQL, (
+            chat_id, user_id, thread_id, text,
+            KIND_ONCE, None, None,
+            next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+        ))
+
+    async def add_every(
+        self, chat_id: int, user_id: int, thread_id: Optional[int],
+        text: str, interval_seconds: int, next_run_utc_ts: int, created_at_utc_ts: int,
+        source: str = "tg", vk_peer_id: Optional[int] = None,
+    ) -> int:
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        return await self._insert(self._INSERT_SQL, (
+            chat_id, user_id, thread_id, text,
+            KIND_EVERY, interval_seconds, None,
+            next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+        ))
+
+    async def add_weekdays(
+        self, chat_id: int, user_id: int, thread_id: Optional[int],
+        text: str, weekday_time_hhmm: str, next_run_utc_ts: int, created_at_utc_ts: int,
+        source: str = "tg", vk_peer_id: Optional[int] = None,
+    ) -> int:
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        return await self._insert(self._INSERT_SQL, (
+            chat_id, user_id, thread_id, text,
+            KIND_WEEKDAYS, None, weekday_time_hhmm,
+            next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+        ))
+
+    async def add_weekly(
+        self, chat_id: int, user_id: int, thread_id: Optional[int],
+        text: str, weekly_spec: str, next_run_utc_ts: int, created_at_utc_ts: int,
+        source: str = "tg", vk_peer_id: Optional[int] = None,
+    ) -> int:
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        return await self._insert(self._INSERT_SQL, (
+            chat_id, user_id, thread_id, text,
+            KIND_WEEKLY, None, weekly_spec,
+            next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+        ))
+
+    async def add_monthly(
+        self, chat_id: int, user_id: int, thread_id: Optional[int],
+        text: str, monthly_spec: str, next_run_utc_ts: int, created_at_utc_ts: int,
+        source: str = "tg", vk_peer_id: Optional[int] = None,
+    ) -> int:
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        return await self._insert(self._INSERT_SQL, (
+            chat_id, user_id, thread_id, text,
+            KIND_MONTHLY, None, monthly_spec,
+            next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+        ))
+
+    async def add_yearly(
+        self, chat_id: int, user_id: int, thread_id: Optional[int],
+        text: str, yearly_spec: str, next_run_utc_ts: int, created_at_utc_ts: int,
+        source: str = "tg", vk_peer_id: Optional[int] = None,
+    ) -> int:
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        return await self._insert(self._INSERT_SQL, (
+            chat_id, user_id, thread_id, text,
+            KIND_YEARLY, None, yearly_spec,
+            next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+        ))
+
+    async def add_multi_weekly(
+        self, chat_id: int, user_id: int, thread_id: Optional[int],
+        text: str, multi_weekly_spec: str, next_run_utc_ts: int, created_at_utc_ts: int,
+        source: str = "tg", vk_peer_id: Optional[int] = None,
+    ) -> int:
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        return await self._insert(self._INSERT_SQL, (
+            chat_id, user_id, thread_id, text,
+            KIND_MULTI_WEEKLY, None, multi_weekly_spec,
+            next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+        ))
+
+    # -- updates -------------------------------------------------------
+
+    async def list_all_global(self, user_id: int) -> list[ReminderRow]:
+        """Все напоминания пользователя из всех источников (tg + vk)."""
+        return await self._fetch_rows(
+            "SELECT * FROM reminders WHERE user_id = ? AND enabled IN (?, ?) "
+            "ORDER BY next_run_utc_ts ASC, id ASC LIMIT 500;",
+            (user_id, ENABLED_ACTIVE, ENABLED_PAUSED),
+        )
+
+    async def disable_by_id_for_user(self, chat_id: int, user_id: int, reminder_id: int) -> bool:
+        cnt = await self._update(
+            "UPDATE reminders SET enabled = ? "
+            "WHERE id = ? AND chat_id = ? AND user_id = ? AND enabled IN (?, ?);",
+            (
+                ENABLED_DISABLED,
+                reminder_id,
+                chat_id,
+                user_id,
+                ENABLED_ACTIVE,
+                ENABLED_PAUSED,
+            ),
+        )
+        return cnt > 0
+
+    async def disable_all_for_user(self, chat_id: int, user_id: int) -> int:
+        return await self._update(
+            "UPDATE reminders SET enabled = ? "
+            "WHERE chat_id = ? AND user_id = ? AND enabled IN (?, ?);",
+            (
+                ENABLED_DISABLED,
+                chat_id,
+                user_id,
+                ENABLED_ACTIVE,
+                ENABLED_PAUSED,
+            ),
+        )
+
+    async def disable_topic_for_user(self, chat_id: int, user_id: int, thread_id: int) -> int:
+        return await self._update(
+            "UPDATE reminders SET enabled = ? "
+            "WHERE chat_id = ? AND user_id = ? AND thread_id = ? AND enabled IN (?, ?);",
+            (
+                ENABLED_DISABLED,
+                chat_id,
+                user_id,
+                thread_id,
+                ENABLED_ACTIVE,
+                ENABLED_PAUSED,
+            ),
+        )
+
+    async def pause_by_id_for_user(self, chat_id: int, user_id: int, reminder_id: int) -> bool:
+        cnt = await self._update(
+            "UPDATE reminders SET enabled = ? WHERE id = ? AND chat_id = ? AND user_id = ? AND enabled = ?;",
+            (ENABLED_PAUSED, reminder_id, chat_id, user_id, ENABLED_ACTIVE),
+        )
+        return cnt > 0
+
+    async def resume_by_id_for_user(
+        self,
+        chat_id: int,
+        user_id: int,
+        reminder_id: int,
+        next_run_utc_ts: int,
+    ) -> bool:
+        cnt = await self._update(
+            "UPDATE reminders SET enabled = ?, next_run_utc_ts = ? "
+            "WHERE id = ? AND chat_id = ? AND user_id = ? AND enabled = ?;",
+            (
+                ENABLED_ACTIVE,
+                int(next_run_utc_ts),
+                reminder_id,
+                chat_id,
+                user_id,
+                ENABLED_PAUSED,
+            ),
+        )
+        return cnt > 0
+
+    async def snooze_by_id_for_user(self, chat_id: int, user_id: int, reminder_id: int, delta_seconds: int) -> bool:
+        next_ts = now_utc_ts() + max(1, int(delta_seconds))
+        # Включаем ENABLED_DISABLED чтобы snooze работал и для разовых напоминаний
+        # которые уже отработали (kind=once → disabled после срабатывания)
+        cnt = await self._update(
+            "UPDATE reminders SET next_run_utc_ts = ?, enabled = ? WHERE id = ? AND chat_id = ? AND user_id = ? AND enabled IN (?, ?, ?);",
+            (next_ts, ENABLED_ACTIVE, reminder_id, chat_id, user_id, ENABLED_ACTIVE, ENABLED_PAUSED, ENABLED_DISABLED),
+        )
+        return cnt > 0
+
+    async def shift_by_id_for_user(self, chat_id: int, user_id: int, reminder_id: int, delta_seconds: int) -> bool:
+        ts = now_utc_ts()
+        cnt = await self._update(
+            "UPDATE reminders SET next_run_utc_ts = CASE "
+            "WHEN (next_run_utc_ts + ?) <= ? THEN ? ELSE (next_run_utc_ts + ?) END, "
+            "enabled = ? WHERE id = ? AND chat_id = ? AND user_id = ?;",
+            (
+                int(delta_seconds), int(ts), int(ts + 1), int(delta_seconds),
+                ENABLED_ACTIVE, int(reminder_id), int(chat_id), int(user_id),
+            ),
+        )
+        return cnt > 0
+
+    async def update_next_or_disable(self, reminder_id: int, next_run_utc_ts: Optional[int], enabled: int) -> None:
+        await self._update(
+            "UPDATE reminders SET next_run_utc_ts = COALESCE(?, next_run_utc_ts), enabled = ? WHERE id = ?;",
+            (next_run_utc_ts, enabled, reminder_id),
+        )
+
+    async def update_text_by_id_for_user(
+        self, chat_id: int, user_id: int, reminder_id: int, new_text: str,
+    ) -> bool:
+        cnt = await self._update(
+            "UPDATE reminders SET text = ? WHERE id = ? AND chat_id = ? AND user_id = ?;",
+            (new_text, reminder_id, chat_id, user_id),
+        )
+        return cnt > 0
+

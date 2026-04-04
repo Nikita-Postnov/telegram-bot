@@ -1,0 +1,332 @@
+"""
+todo_addon.py — список задач с приоритетами и несколькими списками.
+
+Команды:
+  /todo [список]         — показать задачи (по умолчанию "главный")
+  /todo_add текст        — добавить задачу
+  /todo_add !текст       — высокий приоритет
+  /todo_add ?текст       — низкий приоритет
+  /todo_lists            — все списки
+  /todo_clear [список]   — очистить выполненные
+  /todo_clearall [список]— очистить все задачи
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.constants import ParseMode
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+
+from config import TZ, is_allowed
+
+log = logging.getLogger("todo_addon")
+
+_ALLOWED_PATH = Path("/root/telegram_bot/Data/gpt_allowed_user_id.txt")
+_TODO_PATH    = Path("/root/telegram_bot/Data/todos.json")
+
+PRIORITY_ICONS = {"high": "🔴", "normal": "🟡", "low": "🟢"}
+PRIORITY_LABELS = {"high": "Высокий", "normal": "Норм", "low": "Низкий"}
+DEFAULT_LIST = "главный"
+
+
+def _allowed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    allowed = context.bot_data.get("gpt_allowed_user_id")
+    if allowed is None:
+        try:
+            allowed = int(_ALLOWED_PATH.read_text(encoding="utf-8").strip())
+            context.bot_data["gpt_allowed_user_id"] = allowed
+        except Exception:
+            return True
+    return int(user_id) == int(allowed)
+
+
+# ── Хранилище ─────────────────────────────────────────────────────────────────
+
+def _load() -> dict:
+    try:
+        return json.loads(_TODO_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save(data: dict) -> None:
+    _TODO_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _get_list(data: dict, list_name: str) -> list:
+    return data.setdefault(list_name, [])
+
+
+def _next_id(tasks: list) -> int:
+    return max((t["id"] for t in tasks), default=0) + 1
+
+
+# ── Парсинг приоритета ────────────────────────────────────────────────────────
+
+def _parse_priority(text: str) -> tuple[str, str]:
+    """Возвращает (priority, clean_text)."""
+    if text.startswith("!"):
+        return "high", text[1:].strip()
+    if text.startswith("?"):
+        return "low", text[1:].strip()
+    return "normal", text.strip()
+
+
+# ── Форматирование ────────────────────────────────────────────────────────────
+
+def _fmt_task(t: dict) -> str:
+    done     = "✅" if t.get("done") else "⬜"
+    priority = PRIORITY_ICONS.get(t.get("priority", "normal"), "🟡")
+    text     = t["text"]
+    if t.get("done"):
+        text = f"~{text}~"
+    return f"{done} {priority} [{t['id']}] {text}"
+
+
+def _make_task_kb(list_name: str, task_id: int, done: bool) -> InlineKeyboardMarkup:
+    toggle_label = "↩️ Вернуть" if done else "✅ Готово"
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(toggle_label, callback_data=f"todo_toggle:{list_name}:{task_id}"),
+        InlineKeyboardButton("🗑",         callback_data=f"todo_del:{list_name}:{task_id}"),
+    ]])
+
+
+# ── /todo ─────────────────────────────────────────────────────────────────────
+
+async def cmd_todo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    list_name = " ".join(context.args or []).strip() or DEFAULT_LIST
+    data      = _load()
+    tasks     = _get_list(data, list_name)
+
+    if not tasks:
+        await update.message.reply_text(
+            f"📋 Список «{list_name}» пуст.\n"
+            f"Добавить: /todo_add текст задачи\n"
+            f"Приоритеты: ! — высокий, ? — низкий\n"
+            f"Пример: /todo_add !срочно позвонить"
+        )
+        return
+
+    # Сортируем: сначала невыполненные по приоритету, потом выполненные
+    priority_order = {"high": 0, "normal": 1, "low": 2}
+    active   = sorted([t for t in tasks if not t.get("done")],
+                      key=lambda t: priority_order.get(t.get("priority", "normal"), 1))
+    done     = [t for t in tasks if t.get("done")]
+
+    total    = len(tasks)
+    n_done   = len(done)
+    n_active = len(active)
+
+    lines = [f"📋 Список «{list_name}» ({n_active} активных / {n_done} выполнено)", ""]
+
+    if active:
+        lines.append("Активные:")
+        for t in active:
+            lines.append(_fmt_task(t))
+        lines.append("")
+
+    if done:
+        lines.append("Выполнено:")
+        for t in done:
+            lines.append(_fmt_task(t))
+        lines.append("")
+
+    lines.append("Отметить/удалить: нажми кнопки ниже или /todo_add текст")
+
+    # Кнопки для активных задач (максимум 10)
+    kb_rows = []
+    for t in active[:10]:
+        icon = PRIORITY_ICONS.get(t.get("priority", "normal"), "🟡")
+        short = t["text"][:20] + "…" if len(t["text"]) > 20 else t["text"]
+        kb_rows.append([
+            InlineKeyboardButton(f"✅ {icon} {short}", callback_data=f"todo_toggle:{list_name}:{t['id']}"),
+            InlineKeyboardButton("🗑", callback_data=f"todo_del:{list_name}:{t['id']}"),
+        ])
+
+    if done:
+        kb_rows.append([InlineKeyboardButton(
+            f"🧹 Очистить выполненные ({n_done})",
+            callback_data=f"todo_clear:{list_name}"
+        )])
+    kb_rows.append([InlineKeyboardButton(
+        "🗑 Удалить всё",
+        callback_data=f"todo_clearall:{list_name}"
+    )])
+
+    await update.message.reply_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(kb_rows),
+    )
+
+
+# ── /todo_add ─────────────────────────────────────────────────────────────────
+
+async def cmd_todo_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args = context.args or []
+    if not args:
+        await update.message.reply_text(
+            "Использование:\n"
+            "/todo_add текст задачи\n"
+            "/todo_add !срочная задача — высокий приоритет\n"
+            "/todo_add ?не срочно — низкий приоритет\n"
+            "/todo_add текст #список — добавить в конкретный список"
+        )
+        return
+
+    text_raw = " ".join(args).strip()
+
+    # Определяем список
+    list_name = DEFAULT_LIST
+    if "#" in text_raw:
+        parts     = text_raw.rsplit("#", 1)
+        text_raw  = parts[0].strip()
+        list_name = parts[1].strip() or DEFAULT_LIST
+
+    priority, text = _parse_priority(text_raw)
+    if not text:
+        await update.message.reply_text("Текст задачи не может быть пустым.")
+        return
+
+    data  = _load()
+    tasks = _get_list(data, list_name)
+    task  = {
+        "id":         _next_id(tasks),
+        "text":       text,
+        "priority":   priority,
+        "done":       False,
+        "created_at": datetime.now(tz=TZ).strftime("%Y-%m-%d %H:%M"),
+    }
+    tasks.append(task)
+    _save(data)
+
+    icon = PRIORITY_ICONS[priority]
+    await update.message.reply_text(
+        f"✅ Задача добавлена в «{list_name}»:\n"
+        f"{icon} {text}",
+        reply_markup=_make_task_kb(list_name, task["id"], False),
+    )
+
+
+# ── /todo_lists ───────────────────────────────────────────────────────────────
+
+async def cmd_todo_lists(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    data = _load()
+    if not data:
+        await update.message.reply_text("Списков нет. Создай: /todo_add текст")
+        return
+
+    lines = ["📋 Все списки:", ""]
+    for name, tasks in data.items():
+        active = sum(1 for t in tasks if not t.get("done"))
+        done   = sum(1 for t in tasks if t.get("done"))
+        lines.append(f"• {name}: {active} активных, {done} выполнено")
+
+    lines.append("\nОткрыть: /todo имя_списка")
+    await update.message.reply_text("\n".join(lines))
+
+
+# ── Обработчик кнопок ─────────────────────────────────────────────────────────
+
+async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if q is None:
+        return
+    await q.answer()
+
+    user_id = q.from_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    data_str = q.data or ""
+
+    # Отметить/снять выполнение
+    if data_str.startswith("todo_toggle:"):
+        _, list_name, task_id_str = data_str.split(":", 2)
+        task_id = int(task_id_str)
+        data    = _load()
+        tasks   = _get_list(data, list_name)
+        task    = next((t for t in tasks if t["id"] == task_id), None)
+        if not task:
+            await q.edit_message_reply_markup(reply_markup=None)
+            return
+        task["done"] = not task.get("done")
+        if task["done"]:
+            task["done_at"] = datetime.now(tz=TZ).strftime("%Y-%m-%d %H:%M")
+        _save(data)
+        status = "выполнено ✅" if task["done"] else "возвращено ↩️"
+        await q.answer(f"Задача #{task_id} {status}")
+        # Обновляем кнопку
+        await q.edit_message_reply_markup(
+            reply_markup=_make_task_kb(list_name, task_id, task["done"])
+        )
+        return
+
+    # Удалить задачу
+    if data_str.startswith("todo_del:"):
+        _, list_name, task_id_str = data_str.split(":", 2)
+        task_id = int(task_id_str)
+        data    = _load()
+        tasks   = _get_list(data, list_name)
+        before  = len(tasks)
+        deleted = [t for t in tasks if t["id"] == task_id]
+        data[list_name] = [t for t in tasks if t["id"] != task_id]
+        _save(data)
+        if len(data[list_name]) < before:
+            import undo_addon
+            if deleted:
+                undo_addon.record(user_id, "todo_delete", {"id": task_id, "list": list_name, "todo": deleted[0]}, f"Задача #{task_id}")
+            await q.answer(f"Задача #{task_id} удалена 🗑")
+            await q.edit_message_reply_markup(reply_markup=None)
+        return
+
+    # Очистить выполненные
+    if data_str.startswith("todo_clear:"):
+        list_name = data_str[11:]
+        data      = _load()
+        tasks     = _get_list(data, list_name)
+        before    = len(tasks)
+        data[list_name] = [t for t in tasks if not t.get("done")]
+        cleared   = before - len(data[list_name])
+        _save(data)
+        await q.answer(f"Очищено {cleared} задач 🧹")
+        await q.edit_message_reply_markup(reply_markup=None)
+        return
+
+    # Удалить всё
+    if data_str.startswith("todo_clearall:"):
+        list_name = data_str[14:]
+        data      = _load()
+        count     = len(data.get(list_name, []))
+        data[list_name] = []
+        _save(data)
+        await q.answer(f"Список «{list_name}» очищен ({count} задач) 🗑")
+        await q.edit_message_reply_markup(reply_markup=None)
+        return
+
+
+# ── Регистрация ───────────────────────────────────────────────────────────────
+
+def setup(app: Application) -> None:
+    app.add_handler(CommandHandler("todo",       cmd_todo))
+    app.add_handler(CommandHandler("todo_add",   cmd_todo_add))
+    app.add_handler(CommandHandler("todo_lists", cmd_todo_lists))
+    app.add_handler(CallbackQueryHandler(on_callback, pattern="^todo_"), group=-1)
+    log.info("todo_addon | registered: /todo /todo_add /todo_lists")

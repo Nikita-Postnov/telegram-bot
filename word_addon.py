@@ -1,0 +1,396 @@
+"""
+word_addon.py — личный словарь с AI-объяснением.
+
+Команды:
+  /word слово        — объяснить слово и добавить в словарь
+  /words             — весь словарь
+  /words_del слово   — удалить слово
+  /word_quiz         — бот спрашивает значение случайного слова
+"""
+from __future__ import annotations
+
+import json
+from groq import AsyncGroq
+import logging
+import random
+from datetime import datetime
+from pathlib import Path
+
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+
+from config import TZ, is_allowed
+
+log = logging.getLogger("word_addon")
+
+_GROQ_KEY_PATH = Path("/root/telegram_bot/Data/groq_key.txt")
+_WORDS_PATH    = Path("/root/telegram_bot/Data/words.json")
+
+
+# ── Хранилище ─────────────────────────────────────────────────────────────────
+
+def _load() -> list[dict]:
+    try:
+        return json.loads(_WORDS_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def _save(data: list[dict]) -> None:
+    _WORDS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# ── AI объяснение ─────────────────────────────────────────────────────────────
+
+async def _explain_word(word: str) -> dict:
+    """Получает объяснение слова через Groq."""
+    
+    client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip())
+
+    prompt = (
+        f"Объясни слово «{word}» по следующей схеме строго в JSON формате без markdown:\n"
+        f'{{"definition": "краткое определение", '
+        f'"example": "пример использования в предложении", '
+        f'"synonyms": ["синоним1", "синоним2", "синоним3"]}}\n'
+        f"Отвечай только JSON, без пояснений."
+    )
+
+    response = await client.chat.completions.create(
+        model="llama-3.3-70b-versatile",
+        messages=[{"role": "user", "content": prompt}],
+        max_tokens=300,
+        temperature=0.3,
+    )
+    text = response.choices[0].message.content.strip()
+    # Убираем markdown если есть
+    text = text.replace("```json", "").replace("```", "").strip()
+    return json.loads(text)
+
+
+def _fmt_word(entry: dict) -> str:
+    """Форматирует запись из словаря."""
+    word       = entry["word"]
+    definition = entry.get("definition", "")
+    example    = entry.get("example", "")
+    synonyms   = ", ".join(entry.get("synonyms", []))
+    added      = entry.get("added", "")[:10]
+
+    lines = [f"📖 *{word}*"]
+    if definition:
+        lines.append(f"_{definition}_")
+    if example:
+        lines.append(f"\n💬 {example}")
+    if synonyms:
+        lines.append(f"\n🔗 Синонимы: {synonyms}")
+    if added:
+        lines.append(f"\n📅 Добавлено: {added}")
+    return "\n".join(lines)
+
+
+# ── /word ─────────────────────────────────────────────────────────────────────
+
+async def cmd_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/word слово — объяснить и добавить в словарь."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    word = " ".join(context.args or []).strip()
+    if not word:
+        await update.message.reply_text(
+            "Использование: /word слово\n\n"
+            "Примеры:\n"
+            "/word конгломерат\n"
+            "/word эфемерный\n"
+            "/word дедукция"
+        )
+        return
+
+    msg = await update.message.reply_text("🔍 Проверяю слово...")
+    await msg.edit_text(f"📖 Ищу значение «{word}»...")
+
+    try:
+        data = await _explain_word(word)
+    except Exception as e:
+        log.exception("word explain error: %r", e)
+        await msg.edit_text(f"❌ Не удалось получить объяснение: {e}")
+        return
+
+    # Сохраняем в словарь (без дублей)
+    words = _load()
+    existing = next((w for w in words if w["word"].lower() == word.lower()), None)
+    if existing:
+        await msg.edit_text(
+            _fmt_word(existing) + "\n\n⚠️ Слово уже есть в словаре.",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{word}"),
+                InlineKeyboardButton("🔄 Обновить", callback_data=f"word_update:{word}"),
+            ]])
+        )
+        return
+    else:
+        words.append({
+            "word":       word,
+            "definition": data.get("definition", ""),
+            "example":    data.get("example", ""),
+            "synonyms":   data.get("synonyms", []),
+            "added":      datetime.now(tz=TZ).strftime("%Y-%m-%d"),
+        })
+        action = "добавлено"
+    _save(words)
+
+    entry = next(w for w in _load() if w["word"].lower() == word.lower())
+    text  = _fmt_word(entry) + f"\n\n✅ Слово {action} в словарь"
+
+    kb = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{word}"),
+        InlineKeyboardButton("🎯 Тест", callback_data=f"word_quiz_one:{word}"),
+    ]])
+
+    await msg.edit_text(text, parse_mode="Markdown", reply_markup=kb)
+    log.info("word | user=%s word=%s action=%s", user_id, word, action)
+
+
+# ── /words ────────────────────────────────────────────────────────────────────
+
+async def cmd_words(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/words — весь словарь."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    words = _load()
+    if not words:
+        await update.message.reply_text(
+            "Словарь пуст.\n"
+            "Добавить слово: /word конгломерат"
+        )
+        return
+
+    def _short(text: str, limit: int = 55) -> str:
+        if len(text) <= limit:
+            return text
+        cut = text[:limit]
+        space = cut.rfind(" ")
+        return (cut[:space] if space > 30 else cut) + "…"
+
+    sorted_words = sorted(words, key=lambda x: x["word"].lower())
+    n = len(sorted_words)
+    suffix = "о" if n == 1 else "а" if 2 <= n <= 4 else ""
+    lines = [f"📚 Словарь — {n} слов{suffix}", ""]
+    for i, w in enumerate(sorted_words, 1):
+        defn = _short(w.get("definition", ""))
+        lines.append(f"{i}. {w['word']} — {defn}")
+    lines.append("")
+    lines.append("Детали: /word слово")
+    lines.append("Удалить: /words_del слово")
+    await update.message.reply_text("\n".join(lines))
+
+
+# ── /words_del ────────────────────────────────────────────────────────────────
+
+async def cmd_words_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/words_del слово — удалить из словаря."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    word  = " ".join(context.args or []).strip()
+    if not word:
+        await update.message.reply_text("Использование: /words_del слово")
+        return
+
+    words  = _load()
+    before = len(words)
+    words  = [w for w in words if w["word"].lower() != word.lower()]
+
+    if len(words) == before:
+        await update.message.reply_text(f"Слово «{word}» не найдено в словаре.")
+        return
+
+    _save(words)
+    await update.message.reply_text(f"🗑 Слово «{word}» удалено из словаря.")
+
+
+# ── /word_quiz ────────────────────────────────────────────────────────────────
+
+async def cmd_word_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/word_quiz — случайное слово для проверки."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    words = _load()
+    if len(words) < 1:
+        await update.message.reply_text("Нужно хотя бы 1 слово. Добавь: /word слово")
+        return
+
+    word_entry = random.choice(words)
+    word       = word_entry["word"]
+
+    kb = InlineKeyboardMarkup([[
+        InlineKeyboardButton("👁 Показать значение", callback_data=f"word_show:{word}"),
+    ]])
+
+    await update.message.reply_text(
+        f"🎯 Что означает слово:\n\n*{word}*\n\nВспомни значение и нажми кнопку.",
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+# ── Callbacks ─────────────────────────────────────────────────────────────────
+
+async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if q is None:
+        return
+    await q.answer()
+
+    user_id = q.from_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    data = q.data or ""
+
+    if data.startswith("word_del:"):
+        word  = data[9:]
+        words = [w for w in _load() if w["word"].lower() != word.lower()]
+        _save(words)
+        await q.edit_message_text(f"🗑 Слово «{word}» удалено из словаря.")
+        return
+
+    if data.startswith("word_update:"):
+        word  = data[12:]
+        words = _load()
+        existing = next((w for w in words if w["word"].lower() == word.lower()), None)
+        if not existing:
+            return
+        await q.edit_message_text(f"🔄 Обновляю «{word}»...")
+        try:
+            new_data = await _explain_word(word)
+            existing.update(new_data)
+            existing["added"] = __import__("datetime").datetime.now(tz=TZ).strftime("%Y-%m-%d")
+            _save(words)
+            await q.edit_message_text(
+                _fmt_word(existing) + "\n\n✅ Слово обновлено.",
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{word}"),
+                    InlineKeyboardButton("🎯 Тест", callback_data=f"word_quiz_one:{word}"),
+                ]])
+            )
+        except Exception as e:
+            await q.edit_message_text(f"❌ Ошибка обновления: {e}")
+        return
+
+    if data.startswith("word_show:"):
+        word  = data[10:]
+        words = _load()
+        entry = next((w for w in words if w["word"].lower() == word.lower()), None)
+        if not entry:
+            await q.edit_message_text(f"Слово «{word}» не найдено.")
+            return
+        await q.edit_message_text(
+            _fmt_word(entry),
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🎯 Ещё слово", callback_data="word_quiz_next"),
+            ]])
+        )
+        return
+
+    if data == "word_quiz_next":
+        words = _load()
+        if not words:
+            await q.edit_message_text("Словарь пуст.")
+            return
+        entry = random.choice(words)
+        word  = entry["word"]
+        await q.edit_message_text(
+            f"🎯 Что означает слово:\n\n*{word}*\n\nВспомни значение и нажми кнопку.",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("👁 Показать значение", callback_data=f"word_show:{word}"),
+            ]])
+        )
+        return
+
+    if data.startswith("word_quiz_one:"):
+        word  = data[14:]
+        words = _load()
+        entry = next((w for w in words if w["word"].lower() == word.lower()), None)
+        if not entry:
+            return
+        await q.edit_message_text(
+            f"🎯 Что означает слово:\n\n*{word}*\n\nВспомни значение и нажми кнопку.",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("👁 Показать значение", callback_data=f"word_show:{word}"),
+            ]])
+        )
+        return
+
+
+
+# ── /spell ────────────────────────────────────────────────────────────────────
+async def cmd_spell(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/spell слово — проверка правописания через AI."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    word = " ".join(context.args or []).strip()
+    if not word:
+        await update.message.reply_text(
+            "Использование: /spell слово\n"
+            "Пример: /spell конгломерат"
+        )
+        return
+    msg = await update.message.reply_text("🔍 Проверяю правописание...")
+    try:
+        client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip())
+        response = await client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[{
+                "role": "user",
+                "content": (
+                    f"Проверь правописание слова: {word}. "
+                    "Ответь только JSON без лишнего текста: "
+                    '{"correct": true, "original": "слово", "variants": [], "comment": "пояснение"}'
+                )
+            }],
+            temperature=0.1,
+        )
+        text = response.choices[0].message.content.strip()
+        text = text.replace("```json", "").replace("```", "").strip()
+        data = json.loads(text)
+        original = data.get("original", "")
+        comment  = data.get("comment", "")
+        variants = data.get("variants", [])
+        if data.get("correct"):
+            reply = "✅ *" + original + "* — написано верно"
+            if comment:
+                reply += "\n_" + comment + "_"
+        else:
+            reply = "❌ *" + original + "* — возможно, ошибка"
+            if variants:
+                reply += "\n\nВарианты:\n" + "\n".join("• " + v for v in variants)
+            if comment:
+                reply += "\n\n_" + comment + "_"
+        await msg.edit_text(reply, parse_mode="Markdown")
+    except Exception as e:
+        log.exception("spell error: %r", e)
+        await msg.edit_text("❌ Ошибка: " + str(e))
+        await msg.edit_text("❌ Ошибка: " + str(e))
+
+# ── Регистрация ───────────────────────────────────────────────────────────────
+
+def setup(app: Application) -> None:
+    app.add_handler(CommandHandler("word",      cmd_word))
+    app.add_handler(CommandHandler("words",     cmd_words))
+    app.add_handler(CommandHandler("words_del", cmd_words_del))
+    app.add_handler(CommandHandler("spell",     cmd_spell))
+    app.add_handler(CommandHandler("word_quiz", cmd_word_quiz))
+    app.add_handler(CallbackQueryHandler(on_callback, pattern="^word_"), group=-1)
+    log.info("word_addon | registered: /word /words /words_del /word_quiz")

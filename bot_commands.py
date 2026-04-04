@@ -1,0 +1,546 @@
+"""
+bot_commands.py — обработчики команд: help, ping, meet, start/stop, tz, export, clone, info.
+"""
+from __future__ import annotations
+import asyncio
+import json as _json
+import logging
+import os
+import re
+from datetime import datetime, timedelta, time
+from pathlib import Path as _Path
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
+from telegram.error import TelegramError
+from telegram.ext import Application, ContextTypes
+
+from config import (
+    DB_PATH, BASE_DIR, TZ, UTC, BOT_START_TIME, DEFAULT_TZ_KEY,
+    ENABLED_ACTIVE, ENABLED_PAUSED, ENABLED_DISABLED,
+    KIND_ONCE, KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY,
+    KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY,
+    now_utc_ts, _user_tz, _extract_context,
+    wake_poller,
+)
+from utils import (
+    RU_MONTHS_GEN, _format_interval, utc_ts_to_local_str,
+    interval_seconds, parse_hhmm,
+    next_weekday_at, next_monthly_at, next_yearly_at,
+    next_multi_weekday_at, next_weekday_occurrence,
+    encode_weekly_spec, decode_weekly_spec,
+    encode_monthly_spec, decode_monthly_spec,
+    encode_yearly_spec, decode_yearly_spec,
+    encode_multi_weekly_spec, decode_multi_weekly_spec,
+    escape_md, preview_btn, format_duration_hm,
+)
+from db import Db, ReminderRow
+from bot_helpers import (
+    send_to_context, try_delete_user_command, thread_id_from_update,
+    _message_text_or_caption, _timer_key,
+)
+from bot_render import (
+    RU_WD_NAMES, render_kind, render_rows_with_numbers,
+    reminder_actions_kb, build_rows_kb_numbered,
+)
+
+
+# ─────────────────────────────────────────────
+#  Command handlers
+# ─────────────────────────────────────────────
+
+
+async def _save_user_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Сохраняем chat_id пользователя для inline-режима."""
+    if update.effective_user and update.effective_chat:
+        context.bot_data[f"user_chat_{update.effective_user.id}"] = update.effective_chat.id
+
+
+async def cmd_start_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Обработка /start inline_XXX — создаём напоминание или заметку."""
+    args = context.args or []
+    if not args or not args[0].startswith("inline_"):
+        await update.message.reply_text("Привет! Используй /help чтобы узнать все команды.")
+        return
+
+    import base64
+    param = args[0][7:]  # убираем "inline_"
+    # Добавляем паддинг
+    padding = 4 - len(param) % 4
+    if padding != 4:
+        param += "=" * padding
+    try:
+        text = base64.urlsafe_b64decode(param).decode()
+    except Exception:
+        await update.message.reply_text("❌ Не удалось прочитать параметр.")
+        return
+
+    if text.startswith("!"):
+        # Создаём заметку
+        context.args = text[1:].strip().split()
+        from notes_addon import cmd_note
+        await cmd_note(update, context)
+    else:
+        # Создаём напоминание
+        context.args = text.split()
+        from bot import cmd_rem
+        await cmd_rem(update, context)
+
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    part1 = "\n".join([
+        "━━━ Напоминания ━━━",
+        "",
+        "/rem — основная команда. Пишешь когда и что:",
+        "/rem завтра 09:00 позвонить Ивану",
+        "/rem через 30 минут поставить чайник",
+        "/rem через 2 часа проверить почту",
+        "/rem через неделю продлить домен",
+        "/rem послезавтра 14:00 встреча",
+        "/rem 2026-06-15 10:00 отпуск",
+        "/rem понедельник 09:00 стендап",
+        "",
+        "Повторяющиеся — добавь \"каждый\":",
+        "/rem каждые 30 минут проверить очередь",
+        "/rem каждые 2 часа смотреть логи",
+        "/rem каждый день 20:00 вечерний обзор",
+        "/rem каждое воскресенье 10:00 бэкап",
+        "/rem каждые пн,ср,пт 09:00 стендап",
+        "/rem каждый 15 числа 10:00 зарплата",
+        "/rem каждый год 1 января 12:00 поздравления",
+        "",
+        "Другие форматы:",
+        "/rem_every N минут|часов|дней|недель ТЕКСТ",
+        "/rem_weekdays 09:00 ТЕКСТ — по будням",
+        "/remind текст — AI сам разберёт дату и время",
+        "",
+        "При срабатывании — кнопки: 5м · 15м · 30м · 1ч · 3ч",
+        "и перенести на завтра: 9:00 · 14:00 · 20:00",
+        "",
+        "━━━ Списки и поиск ━━━",
+        "/list — активные (по 10, с навигацией)",
+        "/list_all — все из Telegram и ВКонтакте",
+        "/next — ближайшие 5 в этой теме",
+        "/next_all — ближайшие 5 по всей группе",
+        "/search запрос — умный поиск везде",
+        "/today_plan — план на сегодня",
+        "/week — напоминания на неделю",
+        "/q — создать через кнопки",
+        "/undo — отменить последнее действие",
+        "",
+        "━━━ Управление напоминаниями ━━━",
+        "/pause ID — пауза",
+        "/resume ID — возобновить",
+        "/del ID — удалить",
+        "/del_all — удалить все",
+        "/del_topic — удалить в топике",
+        "/clone ID — клонировать",
+        "/info ID — подробности + кнопки сдвига времени",
+        "/edit ID дата — изменить время",
+        "",
+        "━━━ Настройки ━━━",
+        "/tz Europe/Moscow — часовой пояс",
+        "/quieton 23:00 08:00 — тихие часы",
+        "/quietoff — выключить тихие часы",
+    ])
+
+    part2 = "\n".join([
+        "━━━ AI ━━━",
+        "/gpt вопрос — без истории",
+        "/chat — диалог с историей",
+        "/chat_clear — очистить историю",
+        "/chat_off — выключить диалог",
+        "/chat_system текст — системный промпт",
+        "/gpt_model — сменить модель",
+        "/ask вопрос — вопрос к AI (или ответь на сообщение)",
+        "/translate текст — перевод (язык автоматически)",
+        "/translate en|de|fr|es|zh текст — на конкретный язык",
+        "/summarize — резюме (ответь на сообщение или напиши текст)",
+        "/spell слово — проверка правописания",
+        "",
+        "━━━ Голосовые и файлы ━━━",
+        "Голосовое — распознаётся и отвечает AI",
+        "· \"напомни...\" — создаст напоминание",
+        "· \"заметка...\" — сохранит заметку",
+        "· \"погода...\" — покажет прогноз",
+        "Файл PDF/DOCX/TXT — краткое резюме",
+        "Файл .ics — импорт из Google Calendar",
+        "",
+        "━━━ Заметки ━━━",
+        "Любое текстовое сообщение — сохраняется как заметка",
+        "/note текст #тег — создать с тегом",
+        "/notes — список · /notes #тег — по тегу",
+        "/note_show ID · /note_find текст · /note_edit ID текст",
+        "/note_del ID · /note_pin ID · /note_tags",
+        "/note_remind ID 09:00 — напоминание из заметки",
+        "",
+        "━━━ Задачи ━━━",
+        "/todo — главный список · /todo название — другой",
+        "/todo_add текст · /todo_add !текст — срочная",
+        "/todo_add ?текст — низкий · /todo_add текст #список",
+        "/todo_lists — все списки",
+        "",
+        "━━━ Дни рождения ━━━",
+        "/birthday_add Имя 15.03 — добавить",
+        "/birthday_add Имя 15.03.1990 — с годом",
+        "/birthdays — список",
+        "/birthday_del Имя · /birthday_edit Имя имя=Ваня",
+        "/birthday_remind Имя 3 10:00 — за 3 дня",
+        "/export_ics — экспорт · /export_ics birthday — только ДР",
+        "",
+        "━━━ Дайджест ━━━",
+        "/digest — получить сейчас",
+        "/digest_on · /digest_off · /digest_time 09:30",
+        "/digest_status — проверить",
+        "",
+        "━━━ Погода и курсы ━━━",
+        "/weather · /weather Сочи",
+        "/rate USD · /rates · /exchange 100 USD",
+        "",
+        "━━━ Утилиты ━━━",
+        "/calc 15% от 50000 — калькулятор",
+        "/timer 25 — таймер · /timer 1ч30м",
+        "/random пицца|суши|бургер — случайный выбор",
+        "/start · /stop — счётчик времени",
+        "/game — NP Runner",
+        "",
+        "━━━ Словарь ━━━",
+        "/word слово · /words · /words_del слово",
+        "/word_quiz — тест · /spell слово",
+        "",
+        "━━━ UPD и шаблоны ━━━",
+        "/upd — создать запись · /upd_templates · /upd_values",
+        "/today · /tomorrow · /data · /shop",
+        "",
+        "━━━ Система ━━━",
+        "/status · /stats · /backup · /export",
+        "/server · /uptime · /log",
+        "/ping_bot · /ping_meet · /meet",
+        "",
+        "━━━ Inline ━━━",
+        "@npostnov_notesbot — в любом чате",
+        "@npostnov_notesbot курс · погода Москва · текст",
+    ])
+    await send_to_context(update, context, part1)
+    await send_to_context(update, context, part2)
+
+async def cmd_ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    user = update.effective_user
+    msg = update.effective_message
+    logging.info(
+        "ping | chat_id=%s | thread_id=%s",
+        getattr(chat, "id", None),
+        getattr(msg, "message_thread_id", None),
+    )
+    user_tz = _user_tz(context.application.bot_data, int(user.id)) if user else TZ
+    now_local = datetime.now(tz=user_tz)
+    now_utc = datetime.now(tz=UTC)
+    text = "\n".join([
+        "✅ OK",
+        f"Local: {now_local.strftime('%Y-%m-%d %H:%M:%S')} ({user_tz.key})",
+        f"UTC:   {now_utc.strftime('%Y-%m-%d %H:%M:%S')} (UTC)",
+    ])
+    await send_to_context(update, context, text)
+
+async def cmd_ping_meet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    relay_status = context.application.bot_data.get("relay_status")
+    relay_task = context.application.bot_data.get("relay_task")
+
+    if not isinstance(relay_status, dict):
+        await send_to_context(update, context, "⚠️ Статус relay_meetings недоступен.")
+        return
+
+    configured = bool(relay_status.get("configured"))
+    running = bool(relay_status.get("running"))
+
+    if isinstance(relay_task, asyncio.Task) and relay_task.done():
+        running = False
+
+    if not configured:
+        await send_to_context(
+            update,
+            context,
+            "⚠️ relay_meetings не настроен.\n"
+            "Проверьте файлы: tg_api_id.txt, tg_api_hash.txt, source_chat_id.txt, "
+            "dest_chat_id.txt, dest_topic_id.txt, bot_token.txt.",
+        )
+        return
+
+    source_chat_id = relay_status.get("source_chat_id")
+    source_title = relay_status.get("source_title")
+    source_resolved_id = relay_status.get("source_resolved_id")
+    dest_chat_id = relay_status.get("dest_chat_id")
+    dest_chat_title = relay_status.get("dest_chat_title")
+    dest_topic_id = relay_status.get("dest_topic_id")
+    dest_topic_title = relay_status.get("dest_topic_title")
+    account_id = relay_status.get("account_id")
+    account_username = relay_status.get("account_username")
+    last_error = relay_status.get("last_error")
+
+    if account_username:
+        account_line = f"Аккаунт: @{account_username} (id={account_id})"
+    elif account_id is not None:
+        account_line = f"Аккаунт: id={account_id}"
+    else:
+        account_line = "Аккаунт: не определён"
+
+    source_name = source_title or "<не удалось определить>"
+    source_line = f"Слушает: {source_name} | raw_id={source_chat_id}"
+    if source_resolved_id is not None:
+        source_line += f" | resolved_id={source_resolved_id}"
+
+    dest_group_name = dest_chat_title or "<не удалось определить>"
+    dest_line = f"Пересылает в группу: {dest_group_name} | chat_id={dest_chat_id}"
+    if dest_topic_id is not None:
+        dest_topic_name = dest_topic_title or "<не удалось определить>"
+        dest_line += f" | тема: {dest_topic_name} | topic_id={dest_topic_id}"
+    else:
+        dest_line += " | тема: <общий чат>"
+
+    lines = [
+        "✅ relay_meetings работает" if running else "❌ relay_meetings не работает",
+        account_line,
+        source_line,
+        dest_line,
+    ]
+    if last_error and not running:
+        lines.append(f"Последняя ошибка: {last_error}")
+
+    await send_to_context(update, context, "\n".join(lines))
+
+
+async def cmd_meet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+    logging.info(
+        "cmd=/meet | chat_id=%s | user_id=%s | thread_id=%s | text=%r",
+        ctx.chat_id, ctx.user_id, ctx.thread_id, ctx.message.text,
+    )
+    meet_url = str(context.application.bot_data.get("meet_url", "")).strip()
+    if not meet_url:
+        await send_to_context(update, context, "MEET_URL не задан. Проверьте meet_url.txt рядом с Bot.py.")
+        return
+    await send_to_context(update, context, meet_url)
+
+
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_tz = _user_tz(context.application.bot_data, int(update.effective_user.id)) if update.effective_user else TZ
+    now_local = datetime.now(tz=user_tz)
+    key = _timer_key(update)
+    timers: dict = context.application.bot_data.setdefault("timers", {})
+    timers[key] = now_local
+    await send_to_context(update, context, "Счетчик запущен")
+
+
+async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_tz = _user_tz(context.application.bot_data, int(update.effective_user.id)) if update.effective_user else TZ
+    now_local = datetime.now(tz=user_tz)
+    key = _timer_key(update)
+    timers: dict = context.application.bot_data.setdefault("timers", {})
+    started_at = timers.get(key)
+    if started_at is None:
+        await send_to_context(update, context, "Сначала вызовите /start.")
+        return
+    await send_to_context(update, context, format_duration_hm(now_local - started_at))
+
+
+# ─── /tz — per-user timezone ─────────────────
+
+
+async def cmd_tz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+    db: Db = context.application.bot_data["db"]
+    args = context.args
+
+    if not args:
+        current = await db.get_user_tz(ctx.user_id)
+        now_local = datetime.now(tz=ZoneInfo(current))
+        await send_to_context(
+            update, context,
+            f"Ваш часовой пояс: {current}\nТекущее время: {now_local.strftime('%Y-%m-%d %H:%M:%S')}",
+        )
+        return
+
+    tz_key = args[0].strip()
+    try:
+        test_tz = ZoneInfo(tz_key)
+        _ = datetime.now(tz=test_tz)
+    except Exception:
+        await send_to_context(
+            update, context,
+            f"Неизвестный часовой пояс: {tz_key}\n"
+            "Примеры: Europe/Moscow, US/Eastern, Asia/Tokyo, UTC",
+        )
+        return
+
+    await db.set_user_tz(ctx.user_id, tz_key)
+    # Update in-memory cache
+    user_tz_map: dict = context.application.bot_data.setdefault("user_tz", {})
+    user_tz_map[ctx.user_id] = tz_key
+    now_local = datetime.now(tz=ZoneInfo(tz_key))
+    await send_to_context(
+        update, context,
+        f"Часовой пояс установлен: {tz_key}\nТекущее время: {now_local.strftime('%Y-%m-%d %H:%M:%S')}",
+    )
+
+
+# ─── /export ─────────────────────────────────
+
+
+async def cmd_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+
+    db: Db = context.application.bot_data["db"]
+    user_tz = _user_tz(context.application.bot_data, ctx.user_id)
+    rows = await db.list_all_by_user(ctx.user_id)
+
+    if not rows:
+        await send_to_context(update, context, "У вас нет активных или приостановленных напоминаний.")
+        return
+
+    lines = [f"📋 Экспорт напоминаний ({len(rows)} шт.)", ""]
+    for i, r in enumerate(rows, start=1):
+        status = "⏸" if r.enabled == ENABLED_PAUSED else "✅"
+        tid = f" [topic={r.thread_id}]" if r.thread_id is not None else ""
+        lines.append(
+            f"{i}. {status} #{r.id} | {render_kind(r)} | "
+            f"след: {utc_ts_to_local_str(r.next_run_utc_ts, user_tz)}{tid}\n"
+            f"   {r.text}"
+        )
+
+    text = "\n".join(lines)
+    if len(text) <= 4000:
+        await send_to_context(update, context, text)
+        return
+
+    for i in range(0, len(text), 4000):
+        await send_to_context(update, context, text[i:i + 4000])
+
+async def cmd_clone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+    args = context.args
+    if len(args) != 1:
+        await send_to_context(update, context, "Формат: /clone ID")
+        return
+    try:
+        rid = int(args[0])
+        if rid <= 0:
+            raise ValueError("id")
+    except ValueError:
+        await send_to_context(update, context, "ID должен быть числом > 0.")
+        return
+    db: Db = context.application.bot_data["db"]
+    orig = await db.get_by_id(rid)
+    if orig is None or orig.user_id != ctx.user_id:
+        await send_to_context(update, context, "Напоминание не найдено или создано не вами.")
+        return
+
+    created = now_utc_ts()
+    user_tz = _user_tz(context.application.bot_data, ctx.user_id)
+    now_local = datetime.now(tz=user_tz)
+
+    # Recalculate next_run based on kind
+    if orig.kind == KIND_ONCE:
+        next_ts = max(orig.next_run_utc_ts, now_utc_ts() + 60)
+        new_id = await db.add_once(ctx.chat_id, ctx.user_id, ctx.thread_id, orig.text, next_ts, created)
+    elif orig.kind == KIND_EVERY and orig.interval_seconds:
+        next_ts = now_utc_ts() + orig.interval_seconds
+        new_id = await db.add_every(ctx.chat_id, ctx.user_id, ctx.thread_id, orig.text, orig.interval_seconds, next_ts, created)
+    elif orig.kind == KIND_WEEKDAYS and orig.weekday_time_hhmm:
+        t = parse_hhmm(orig.weekday_time_hhmm)
+        nxt = next_weekday_occurrence(now_local, t)
+        new_id = await db.add_weekdays(ctx.chat_id, ctx.user_id, ctx.thread_id, orig.text, orig.weekday_time_hhmm, int(nxt.astimezone(UTC).timestamp()), created)
+    elif orig.kind == KIND_WEEKLY and orig.weekday_time_hhmm:
+        wd, t = decode_weekly_spec(orig.weekday_time_hhmm)
+        nxt = next_weekday_at(now_local, wd, t)
+        new_id = await db.add_weekly(ctx.chat_id, ctx.user_id, ctx.thread_id, orig.text, orig.weekday_time_hhmm, int(nxt.astimezone(UTC).timestamp()), created)
+    elif orig.kind == KIND_MONTHLY and orig.weekday_time_hhmm:
+        day, t = decode_monthly_spec(orig.weekday_time_hhmm)
+        nxt = next_monthly_at(now_local, day, t)
+        new_id = await db.add_monthly(ctx.chat_id, ctx.user_id, ctx.thread_id, orig.text, orig.weekday_time_hhmm, int(nxt.astimezone(UTC).timestamp()), created)
+    elif orig.kind == KIND_YEARLY and orig.weekday_time_hhmm:
+        mo, d, t = decode_yearly_spec(orig.weekday_time_hhmm)
+        nxt = next_yearly_at(now_local, mo, d, t)
+        new_id = await db.add_yearly(ctx.chat_id, ctx.user_id, ctx.thread_id, orig.text, orig.weekday_time_hhmm, int(nxt.astimezone(UTC).timestamp()), created)
+    elif orig.kind == KIND_MULTI_WEEKLY and orig.weekday_time_hhmm:
+        wds, t = decode_multi_weekly_spec(orig.weekday_time_hhmm)
+        nxt = next_multi_weekday_at(now_local, wds, t)
+        new_id = await db.add_multi_weekly(ctx.chat_id, ctx.user_id, ctx.thread_id, orig.text, orig.weekday_time_hhmm, int(nxt.astimezone(UTC).timestamp()), created)
+    else:
+        next_ts = max(orig.next_run_utc_ts, now_utc_ts() + 60)
+        new_id = await db.add_once(ctx.chat_id, ctx.user_id, ctx.thread_id, orig.text, next_ts, created)
+
+    await wake_poller(context.application)
+    await send_to_context(
+        update, context,
+        f"Напоминание #{rid} скопировано → #{new_id}.",
+        reply_markup=reminder_actions_kb(new_id, orig.text, include_hide=True),
+    )
+
+
+# ─── /info ───────────────────────────────────
+
+
+async def cmd_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+
+    args = context.args
+    if len(args) != 1:
+        await send_to_context(update, context, "Формат: /info ID")
+        return
+
+    try:
+        rid = int(args[0])
+    except ValueError:
+        await send_to_context(update, context, "ID должен быть числом.")
+        return
+
+    db: Db = context.application.bot_data["db"]
+    r = await db.get_by_id(rid)
+    if r is None or r.user_id != ctx.user_id or r.chat_id != ctx.chat_id:
+        await send_to_context(update, context, "Напоминание не найдено.")
+        return
+
+    user_tz = _user_tz(context.application.bot_data, ctx.user_id)
+    status_map = {
+        ENABLED_ACTIVE: "✅ Активно",
+        ENABLED_PAUSED: "⏸ На паузе",
+        ENABLED_DISABLED: "🗑 Удалено",
+    }
+    status = status_map.get(r.enabled, f"? ({r.enabled})")
+    created_str = utc_ts_to_local_str(r.created_at_utc_ts, user_tz)
+    next_str = utc_ts_to_local_str(r.next_run_utc_ts, user_tz)
+    tid = str(r.thread_id) if r.thread_id is not None else "—"
+
+    lines = [
+        f"📌 Напоминание #{r.id}",
+        f"Статус: {status}",
+        f"Тип: {render_kind(r)}",
+        f"Текст: {r.text}",
+        f"Следующее: {next_str}",
+        f"Создано: {created_str}",
+        f"Chat: {r.chat_id} | User: {r.user_id} | Topic: {tid}",
+    ]
+
+    if r.interval_seconds is not None:
+        lines.append(f"Интервал: {_format_interval(r.interval_seconds)}")
+    if r.weekday_time_hhmm:
+        lines.append(f"Спецификация: {r.weekday_time_hhmm}")
+
+    await send_to_context(
+        update,
+        context,
+        "\n".join(lines),
+        reply_markup=reminder_actions_kb(rid, r.text, enabled=r.enabled),
+    )

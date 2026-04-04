@@ -1,0 +1,452 @@
+from __future__ import annotations
+import asyncio
+import contextlib
+import logging
+import os
+import re
+import sys
+from datetime import datetime, timedelta, time
+from pathlib import Path
+from typing import Any, Callable, Optional
+from zoneinfo import ZoneInfo
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram.constants import ParseMode
+from telegram.error import TelegramError
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from config import (
+    DB_PATH, BASE_DIR, TZ, UTC, BOT_START_TIME, DEFAULT_TZ_KEY,
+    POLL_INTERVAL_SECONDS, IDLE_SLEEP_SECONDS, MAX_SLEEP_SECONDS,
+    DEFAULT_REMINDER_TIME,
+    ENABLED_ACTIVE, ENABLED_PAUSED, ENABLED_DISABLED,
+    KIND_ONCE, KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY,
+    KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY,
+    now_utc_ts, _user_tz,
+    _read_optional_int_file, _startup_messages_enabled,
+    STATUS_CHAT_ID_FILE, STATUS_TOPIC_ID_FILE,
+    _UpdateContext, _extract_context, _send_startup_status,
+    PollerWake, wake_poller,
+)
+from utils import (
+    RE_DATE, RE_TIME, RE_TIME_HH, RE_TIME_HHMM,
+    RE_IN_ENG, RE_IN_RU, RE_TOMORROW, RE_TODAY, RE_NOW,
+    RE_EVERY_EN, RE_EVERY_RU, RE_WEEKDAY_RU, RE_WEEKDAY_EN,
+    RE_AT_RU, RE_AT_EN, RE_DAY_AFTER_TOMORROW_RU, RE_DAY_AFTER_TOMORROW_EN,
+    RE_HALF_RU, RE_HALF_HOUR_EN, RE_WEEK_RU, RE_WEEK_EN,
+    RE_MONTH_UNIT_RU, RE_MONTH_UNIT_EN, RE_ONE_AND_HALF_RU,
+    RE_MONTHLY_RU, RE_YEARLY_RU, RE_YEARLY_EN,
+    RE_MULTI_WEEKDAY_RU, RE_MULTI_WEEKDAY_EN,
+    WEEKDAYS_RU_MAP, WEEKDAYS_EN_MAP,
+    RU_MONTHS_GEN, RU_MONTHS_MAP, UNITS_MAP,
+    normalize_time_token, _looks_like_time_token,
+    parse_hhmm, parse_time_token,
+    normalize_iso_date_token, normalize_unit_token,
+    _normalize_weekday_token, weekday_number, parse_multi_weekdays,
+    _normalize_month_token, month_number_from_ru,
+    normalize_args_optional_at,
+    next_weekday_at, next_weekday_occurrence, next_multi_weekday_at,
+    next_monthly_at, next_yearly_at,
+    encode_weekly_spec, decode_weekly_spec,
+    encode_multi_weekly_spec, decode_multi_weekly_spec,
+    encode_monthly_spec, decode_monthly_spec,
+    encode_yearly_spec, decode_yearly_spec,
+    interval_seconds, parse_date_time_local,
+    parse_ru_day_month_year, _is_year_token,
+    format_duration_hm, utc_ts_to_local_str, _format_interval,
+    escape_md, preview_btn,
+)
+from db import Db, ReminderRow
+from features_addon import is_quiet_now, quiet_hours_end_ts
+from cross_notify import send_vk_message_sync
+
+# ─────────────────────────────────────────────
+#  Helpers (bot_helpers.py)
+# ─────────────────────────────────────────────
+from bot_helpers import (
+    _thread_id_from_message, thread_id_from_update,
+    send_to_context, try_delete_user_command,
+    _message_text_or_caption, _timer_key,
+)
+
+# ─────────────────────────────────────────────
+#  Rendering (bot_render.py)
+# ─────────────────────────────────────────────
+from bot_render import (
+    RU_WD_NAMES, render_kind, render_rows_with_numbers,
+    reminder_position, build_rows_kb_numbered,
+    build_mixed_rows_kb_numbered, reminder_actions_kb,
+    fired_reminder_kb, _bot_build_today_text,
+)
+
+
+# ─────────────────────────────────────────────
+#  Callbacks (bot_callbacks.py)
+# ─────────────────────────────────────────────
+from bot_commands import (
+    _save_user_chat, cmd_start_inline,
+    cmd_help, cmd_ping, cmd_ping_meet, cmd_meet,
+    cmd_start, cmd_stop, cmd_tz, cmd_export, cmd_clone, cmd_info,
+)
+
+from bot_callbacks import (
+    resolve_resume_next_run_utc_ts, _refresh_list_in_message,
+    on_callback, on_edit_text_message,
+    cmd_rem, cmd_add_every, cmd_add_weekdays,
+    cmd_list, cmd_list_all, cmd_next, cmd_next_all,
+    cmd_del, cmd_del_all, cmd_del_topic,
+    cmd_pause, cmd_resume, cmd_status,
+)
+
+# ─────────────────────────────────────────────
+#  Poller + Error (bot_poller.py)
+# ─────────────────────────────────────────────
+from bot_parsers import parse_natural_when_and_text
+from bot_poller import poller, on_error
+
+
+# ─────────────────────────────────────────────
+#  Application lifecycle
+# ─────────────────────────────────────────────
+
+
+async def post_init(app: Application) -> None:
+    db = Db(DB_PATH)
+    await db.init()
+    app.bot_data["db"] = db
+    app.bot_data["poller_wake"] = PollerWake()
+    app.bot_data["poller_task"] = asyncio.create_task(poller(app))
+    app.bot_data["relay_status"] = {
+        "configured": False,
+        "running": False,
+        "source_chat_id": None,
+        "source_title": None,
+        "source_resolved_id": None,
+        "dest_chat_id": None,
+        "dest_chat_title": None,
+        "dest_topic_id": None,
+        "dest_topic_title": None,
+        "account_id": None,
+        "account_username": None,
+        "last_error": None,
+    }
+    app.bot_data["relay_task"] = None
+
+    # Load user timezones into memory
+    user_tz_map = await db.load_all_user_tz()
+    app.bot_data["user_tz"] = user_tz_map
+
+    meet_path = _meet_url_store_path()
+    if not meet_path.exists():
+        meet_path.write_text("", encoding="utf-8")
+    app.bot_data["meet_url"] = load_meet_url_from_file(default="")
+    logging.info("init | db ready | poller started | user_tz loaded (%d entries)", len(user_tz_map))
+    await _send_startup_status(app)
+
+
+async def post_shutdown(app: Application) -> None:
+    task: Optional[asyncio.Task] = app.bot_data.get("poller_task")
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    db = app.bot_data.get("db")
+    if isinstance(db, Db):
+        await db.aclose()
+    logging.info("shutdown | poller stopped")
+
+
+def build_app(token: str) -> Application:
+    app = (
+        Application.builder()
+        .token(token)
+        .http_version("1.1")
+        .connect_timeout(20.0)
+        .read_timeout(60.0)
+        .write_timeout(20.0)
+        .pool_timeout(20.0)
+        .connection_pool_size(32)
+        .get_updates_http_version("1.1")
+        .get_updates_connect_timeout(20.0)
+        .get_updates_read_timeout(60.0)
+        .get_updates_write_timeout(20.0)
+        .get_updates_pool_timeout(20.0)
+        .get_updates_connection_pool_size(1)
+        .build()
+    )
+    app.add_handler(CallbackQueryHandler(on_callback))
+    app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CommandHandler("ping_bot", cmd_ping))
+    app.add_handler(CommandHandler("ping_meet", cmd_ping_meet))
+    app.add_handler(CommandHandler("meet", cmd_meet))
+    app.add_handler(CommandHandler("rem", cmd_rem))
+    app.add_handler(CommandHandler("rem_every", cmd_add_every))
+    app.add_handler(CommandHandler("rem_weekdays", cmd_add_weekdays))
+    app.add_handler(CommandHandler("list", cmd_list))
+    app.add_handler(CommandHandler("remember", cmd_list))
+    app.add_handler(CommandHandler("remember_all", cmd_list_all))
+    app.add_handler(CommandHandler("next", cmd_next))
+    app.add_handler(CommandHandler("del", cmd_del))
+    app.add_handler(CommandHandler("del_all", cmd_del_all))
+    app.add_handler(CommandHandler("list_all", cmd_list_all))
+    app.add_handler(CommandHandler("next_all", cmd_next_all))
+    app.add_handler(CommandHandler("del_topic", cmd_del_topic))
+    app.add_handler(CommandHandler("pause", cmd_pause))
+    app.add_handler(CommandHandler("resume", cmd_resume))
+    app.add_handler(CommandHandler("status", cmd_status))
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("stop", cmd_stop))
+    app.add_handler(CommandHandler("tz", cmd_tz))
+    app.add_handler(CommandHandler("export", cmd_export))
+    app.add_handler(CommandHandler("clone", cmd_clone))
+    app.add_handler(CommandHandler("info", cmd_info))
+    app.add_handler(CommandHandler("edit", cmd_edit_time))
+    app.add_handler(CommandHandler("game", cmd_game))
+    app.add_handler(CommandHandler("backup", cmd_backup))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_edit_text_message))
+
+    import catchall_addon
+    catchall_addon.setup(app, group=1)
+    app.add_error_handler(on_error)
+    return app
+
+
+# ─────────────────────────────────────────────
+#  Token / URL management
+# ─────────────────────────────────────────────
+
+
+def _token_store_path() -> Path:
+    return BASE_DIR / "bot_token.txt"
+
+
+def _meet_url_store_path() -> Path:
+    return BASE_DIR / "meet_url.txt"
+
+
+def _normalize_meet_url(raw: str) -> str:
+    return raw.strip()
+
+
+def load_meet_url_from_file(*, default: str = "") -> str:
+    path = _meet_url_store_path()
+    if not path.exists():
+        return _normalize_meet_url(default)
+    return _normalize_meet_url(path.read_text(encoding="utf-8"))
+
+
+def _token_validation_error(token: str) -> Optional[str]:
+    t = token.strip()
+    if not t:
+        return "пустая строка"
+    if ":" not in t:
+        return "нет символа ':'"
+    left, right = t.split(":", 1)
+    if not left.isdigit():
+        return "до ':' должна быть числовая часть (ID бота)"
+    if not right:
+        return "после ':' пусто"
+    if len(right) < 20:
+        return "секретная часть слишком короткая (возможно, вставилось не полностью)"
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", right):
+        return "секретная часть содержит недопустимые символы"
+    return None
+
+
+def _extract_telegram_token(raw: str) -> str:
+    s = raw.strip()
+    m = re.search(r"bot(\d+:[A-Za-z0-9_-]+)", s)
+    if m:
+        return m.group(1)
+    m = re.search(r"(\d+:[A-Za-z0-9_-]+)", s)
+    if m:
+        return m.group(1)
+    if "=" in s:
+        left, right = s.split("=", 1)
+        if left.strip().upper() in {"BOT_TOKEN", "TOKEN"}:
+            s = right.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in {"'", '"'}:
+        s = s[1:-1].strip()
+    return s
+
+
+def load_or_prompt_bot_token() -> str:
+    env_raw = os.environ.get("BOT_TOKEN", "")
+    env_token = _extract_telegram_token(env_raw)
+    if env_token:
+        err = _token_validation_error(env_token)
+        if err is None:
+            return env_token
+        raise RuntimeError(f"BOT_TOKEN из окружения некорректен: {err}")
+    token_path = _token_store_path()
+    if token_path.exists():
+        raw = token_path.read_text(encoding="utf-8").strip()
+        stored = _extract_telegram_token(raw)
+        if stored:
+            err = _token_validation_error(stored)
+            if err is None:
+                return stored
+            raise RuntimeError(f"BOT_TOKEN в файле {token_path} некорректен: {err}")
+    if not getattr(sys.stdin, "isatty", lambda: False)():
+        raise RuntimeError(
+            "BOT_TOKEN не задан. Запустите Bot.py из терминала для ввода токена "
+            "или задайте переменную окружения BOT_TOKEN."
+        )
+    raw_in = input("Введите BOT_TOKEN (можно вставить целиком, даже BOT_TOKEN=... или ссылку): ").strip()
+    token = _extract_telegram_token(raw_in)
+    err = _token_validation_error(token)
+    if err is not None:
+        raise ValueError(f"Введённый токен некорректен: {err}")
+    try:
+        token_path.write_text(token + "\n", encoding="utf-8")
+    except OSError as e:
+        raise RuntimeError(f"Не удалось сохранить токен в файл: {token_path}") from e
+    try:
+        token_path.chmod(0o600)
+    except Exception:
+        pass
+    return token
+
+
+def _meet_url_validation_error(url: str) -> Optional[str]:
+    u = url.strip()
+    if not u:
+        return "пустая строка"
+    if not re.match(r"^https?://", u, flags=re.IGNORECASE):
+        return "ожидается ссылка, начинающаяся с http:// или https://"
+    return None
+
+
+def load_or_prompt_meet_url() -> str:
+    path = _meet_url_store_path()
+    if path.exists():
+        raw = path.read_text(encoding="utf-8").strip()
+        err = _meet_url_validation_error(raw)
+        if err is None:
+            return raw
+        raise RuntimeError(f"MEET_URL в файле {path} некорректен: {err}")
+    if not getattr(sys.stdin, "isatty", lambda: False)():
+        raise RuntimeError(
+            "MEET_URL не задан. Создайте meet_url.txt рядом с Bot.py "
+            "или запустите Bot.py из терминала для ввода ссылки."
+        )
+    raw_in = input("Введите MEET_URL (ссылка на созвон): ").strip()
+    err = _meet_url_validation_error(raw_in)
+    if err is not None:
+        raise ValueError(f"Введённый MEET_URL некорректен: {err}")
+    try:
+        path.write_text(raw_in + "\n", encoding="utf-8")
+    except OSError as e:
+        raise RuntimeError(f"Не удалось сохранить MEET_URL в файл: {path}") from e
+    try:
+        path.chmod(0o600)
+    except Exception:
+        pass
+    return raw_in
+
+
+
+
+
+async def cmd_edit_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/edit ID дата время — изменить дату/время напоминания."""
+    user = update.effective_user
+    if user is None:
+        return
+    args = context.args or []
+    if len(args) < 2 or not args[0].isdigit():
+        await send_to_context(update, context,
+            "Формат:\n"
+            "/edit 42 2026-04-01 09:00\n"
+            "/edit 42 завтра 14:00\n"
+            "/edit 42 через 2 часа"
+        )
+        return
+    rid = int(args[0])
+    time_tokens = args[1:]
+    user_tz = _user_tz(context.application.bot_data, int(user.id))
+    db = context.application.bot_data["db"]
+
+    reminder = await db.get_by_id(rid)
+    if reminder is None or reminder.user_id != user.id:
+        await send_to_context(update, context, "Напоминание не найдено или не твоё.")
+        return
+
+    try:
+        dt_local, _ = parse_natural_when_and_text(
+            time_tokens, default_text=reminder.text, require_text=False, user_tz=user_tz,
+        )
+        new_ts = int(dt_local.astimezone(UTC).timestamp())
+    except (ValueError, KeyError):
+        await send_to_context(update, context, "Не удалось распознать дату/время.\nПримеры: 2026-04-01 09:00, завтра 14:00, через 2 часа")
+        return
+
+    import time as _time
+    if new_ts <= int(_time.time()):
+        await send_to_context(update, context, "Указанное время уже прошло.")
+        return
+
+    await db._update(
+        "UPDATE reminders SET next_run_utc_ts=? WHERE id=? AND user_id=?;",
+        (new_ts, rid, user.id),
+    )
+    await send_to_context(update, context,
+        f"✅ Напоминание #{rid} перенесено.\n"
+        f"Новое время: {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})"
+    )
+
+
+
+async def cmd_game(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Отправить ссылку на мини-игру."""
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    kb = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🎮 NP Runner", url="http://45.15.252.19:8080/")
+    ]])
+    await send_to_context(update, context, "🎮 Жми кнопку и играй!", reply_markup=kb)
+
+
+async def cmd_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Отправить БД и JSON-файлы как документы в чат."""
+    from pathlib import Path
+    import tempfile, shutil, os
+
+    user = update.effective_user
+    if user is None:
+        return
+
+    await update.message.reply_text("📦 Собираю бэкап...")
+
+    files_to_send = [
+        Path("/root/telegram_bot/Data/reminders.db"),
+        Path("/root/telegram_bot/Data/notes.json"),
+        Path("/root/telegram_bot/Data/todos.json"),
+        Path("/root/telegram_bot/Data/birthdays.json"),
+        Path("/root/telegram_bot/Data/upd_values.json"),
+        Path("/root/telegram_bot/Data/digest_config.json"),
+    ]
+
+    sent = 0
+    for fp in files_to_send:
+        if fp.exists():
+            try:
+                await update.message.reply_document(
+                    document=open(fp, "rb"),
+                    filename=fp.name,
+                    caption=f"📎 {fp.name} ({fp.stat().st_size // 1024}KB)",
+                )
+                sent += 1
+            except Exception as e:
+                await update.message.reply_text(f"⚠️ Ошибка отправки {fp.name}: {e}")
+
+    await update.message.reply_text(f"✅ Бэкап отправлен: {sent} файлов.")
+

@@ -1,0 +1,300 @@
+"""
+smart_search_addon.py — умный поиск через AI по всем данным.
+
+/search запрос — найти по смыслу в напоминаниях, заметках, задачах, ДР, UPD
+Два режима: AI (Groq) и локальный fallback.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes
+
+from config import DB_PATH, TZ, UTC, is_allowed
+
+log = logging.getLogger("smart_search")
+
+_GROQ_KEY_PATH = Path("/root/telegram_bot/Data/groq_key.txt")
+
+_TYPE_LABELS = {
+    "rem": "⏰ Напоминания",
+    "note": "📝 Заметки",
+    "todo": "☑️ Задачи",
+    "birthday": "🎂 Дни рождения",
+    "upd": "📋 UPD",
+    "word": "📖 Словарь",
+}
+
+
+def _collect_structured_data(user_id: int, tz: ZoneInfo) -> dict[str, list[dict]]:
+    data: dict[str, list[dict]] = {}
+
+    # Напоминания
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, text, kind, next_run_utc_ts FROM reminders "
+            "WHERE user_id=? AND enabled=1 ORDER BY next_run_utc_ts ASC LIMIT 100",
+            (user_id,)
+        ).fetchall()
+        conn.close()
+        if rows:
+            items = []
+            for r in rows:
+                dt = datetime.fromtimestamp(r["next_run_utc_ts"], tz=UTC).astimezone(tz)
+                items.append({
+                    "id": r["id"],
+                    "text": r["text"],
+                    "display": f'{dt.strftime("%d.%m.%Y %H:%M")} — {r["text"]}',
+                    "search_text": r["text"].lower(),
+                })
+            data["rem"] = items
+    except Exception:
+        pass
+
+    # Заметки
+    try:
+        notes_path = Path("/root/telegram_bot/Data/notes.json")
+        notes = json.loads(notes_path.read_text(encoding="utf-8"))
+        if notes:
+            items = []
+            for n in notes:
+                tags = " ".join(f"#{t}" for t in n.get("tags", []))
+                tag_text = f" {tags}" if tags else ""
+                items.append({
+                    "id": n["id"],
+                    "text": n["text"],
+                    "display": f'{n["text"]}{tag_text}',
+                    "search_text": f'{n["text"]} {tags}'.lower(),
+                })
+            data["note"] = items
+    except Exception:
+        pass
+
+    # Задачи
+    try:
+        todos_path = Path("/root/telegram_bot/Data/todos.json")
+        todos = json.loads(todos_path.read_text(encoding="utf-8"))
+        if todos:
+            items = []
+            for list_name, tasks in todos.items():
+                active = [t for t in tasks if not t.get("done")]
+                for t in active:
+                    prio = t.get("priority", "normal")
+                    prio_icon = {"high": "🔴", "normal": "", "low": "🔵"}.get(prio, "")
+                    items.append({
+                        "id": f"{list_name}:{t['id']}",
+                        "text": t["text"],
+                        "display": f'{prio_icon}{t["text"]} ({list_name})',
+                        "search_text": f'{t["text"]} {list_name}'.lower(),
+                    })
+            data["todo"] = items
+    except Exception:
+        pass
+
+    # Дни рождения
+    try:
+        bd_path = Path("/root/telegram_bot/Data/birthdays.json")
+        birthdays = json.loads(bd_path.read_text(encoding="utf-8"))
+        if birthdays:
+            items = []
+            for b in birthdays:
+                year_str = f" ({b['birth_year']} г.р.)" if b.get("birth_year") else ""
+                items.append({
+                    "id": b["name"],
+                    "text": b["name"],
+                    "display": f'{b["name"]}{year_str} — {b["day"]}.{b["month"]:02d}',
+                    "search_text": b["name"].lower(),
+                })
+            data["birthday"] = items
+    except Exception:
+        pass
+
+    # UPD значения
+    try:
+        upd_path = Path("/root/telegram_bot/Data/upd_values.json")
+        upd = json.loads(upd_path.read_text(encoding="utf-8"))
+        if any(upd.values()):
+            items = []
+            for field, values in upd.items():
+                if values:
+                    items.append({
+                        "id": field,
+                        "text": f"{field}: {', '.join(values[:5])}",
+                        "display": f"{field}: {', '.join(values[:5])}",
+                        "search_text": f"{field} {' '.join(values)}".lower(),
+                    })
+            data["upd"] = items
+    except Exception:
+        pass
+
+    # Словарь
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT word, translation FROM words WHERE user_id=? LIMIT 200",
+            (user_id,)
+        ).fetchall()
+        conn.close()
+        if rows:
+            items = []
+            for r in rows:
+                items.append({
+                    "id": r["word"],
+                    "text": f'{r["word"]} — {r["translation"]}',
+                    "display": f'{r["word"]} — {r["translation"]}',
+                    "search_text": f'{r["word"]} {r["translation"]}'.lower(),
+                })
+            data["word"] = items
+    except Exception:
+        pass
+
+    return data
+
+
+def _data_to_text(data: dict[str, list[dict]]) -> str:
+    sections = []
+    for dtype, items in data.items():
+        label = _TYPE_LABELS.get(dtype, dtype.upper())
+        lines = [f"{label}:"]
+        for item in items:
+            lines.append(f"  [{dtype}:{item['id']}] {item['display']}")
+        sections.append("\n".join(lines))
+    return "\n\n".join(sections)
+
+
+def _local_search(data: dict[str, list[dict]], query: str) -> dict[str, list[dict]]:
+    query_lower = query.lower()
+    words = query_lower.split()
+    results: dict[str, list[dict]] = {}
+    for dtype, items in data.items():
+        matched = []
+        for item in items:
+            st = item["search_text"]
+            if query_lower in st or all(w in st for w in words):
+                matched.append(item)
+        if matched:
+            results[dtype] = matched
+    return results
+
+
+def _format_results(results: dict[str, list[dict]], query: str) -> str:
+    if not results:
+        return f"По запросу «{query}» ничего не найдено."
+    parts = []
+    total = 0
+    for dtype, items in results.items():
+        label = _TYPE_LABELS.get(dtype, dtype.upper())
+        lines = [f"\n{label}"]
+        for item in items:
+            lines.append(f"  • {item['display']}")
+            total += 1
+        parts.append("\n".join(lines))
+    header = f"🔍 Найдено {total} по запросу «{query}»:"
+    return header + "\n".join(parts)
+
+
+def _format_ai_results(raw: str, query: str) -> str:
+    if not raw or "ничего не найдено" in raw.lower():
+        return f"По запросу «{query}» ничего не найдено."
+    groups: dict[str, list[str]] = {}
+    other: list[str] = []
+    for line in raw.strip().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        m = re.match(r"\[(\w+):", line)
+        if m:
+            dtype = m.group(1)
+            groups.setdefault(dtype, []).append(line)
+        else:
+            other.append(line)
+    if not groups and not other:
+        return f"🔍 Результаты «{query}»:\n\n{raw}"
+    parts = []
+    total = 0
+    for dtype, lines in groups.items():
+        label = _TYPE_LABELS.get(dtype, dtype.upper())
+        parts.append(f"\n{label}")
+        for line in lines:
+            cleaned = re.sub(r"^\[\w+:[^\]]*\]\s*", "", line)
+            parts.append(f"  • {cleaned}")
+            total += 1
+    if other:
+        for line in other:
+            parts.append(f"  • {line}")
+            total += len(other)
+    header = f"🔍 Найдено {total} по запросу «{query}»:"
+    return header + "\n".join(parts)
+
+
+async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    query = " ".join(context.args or []).strip()
+    if not query:
+        await update.message.reply_text(
+            "Использование: /search запрос\n\n"
+            "Примеры:\n"
+            "/search встреча\n"
+            "/search позвонить маме\n"
+            "/search декабрь\n"
+            "/search срочная задача"
+        )
+        return
+    msg = await update.message.reply_text(f"🔍 Ищу «{query}»...")
+    tz = TZ
+    db = context.application.bot_data.get("db")
+    if db:
+        try:
+            tz = ZoneInfo(await db.get_user_tz(user_id))
+        except Exception:
+            pass
+    data = _collect_structured_data(user_id, tz)
+    if not data:
+        await msg.edit_text("Нет данных для поиска.")
+        return
+    # AI поиск
+    try:
+        all_text = _data_to_text(data)
+        prompt = (
+            f"Пользователь ищет: «{query}»\n\n"
+            f"Вот все его данные:\n{all_text}\n\n"
+            f"Найди все записи которые соответствуют запросу по смыслу — "
+            f"не только точное совпадение слов но и синонимы, связанные понятия, контекст.\n"
+            f"Верни список найденных записей в формате:\n"
+            f"[тип:id] текст — причина совпадения\n\n"
+            f"Если ничего не найдено — напиши 'Ничего не найдено'.\n"
+            f"Отвечай только списком найденного, без лишних слов."
+        )
+        from groq import AsyncGroq
+        client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip())
+        response = await client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=1000,
+            temperature=0.1,
+        )
+        result = response.choices[0].message.content.strip()
+        await msg.edit_text(_format_ai_results(result, query))
+        return
+    except Exception as e:
+        log.warning("AI search failed, falling back to local: %r", e)
+    # Fallback
+    results = _local_search(data, query)
+    await msg.edit_text(_format_results(results, query))
+
+
+def setup(app: Application) -> None:
+    app.add_handler(CommandHandler("search", cmd_search))
+    log.info("smart_search_addon | registered: /search")

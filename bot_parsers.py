@@ -1,0 +1,379 @@
+"""
+bot_parsers.py — парсеры дат, времени и повторений для напоминаний.
+Выделено из bot.py при рефакторинге.
+"""
+from __future__ import annotations
+from datetime import datetime, timedelta, time
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from config import TZ, UTC, DEFAULT_REMINDER_TIME
+from utils import (
+    RE_DATE, RE_TIME, RE_TIME_HH, RE_TIME_HHMM,
+    RE_IN_ENG, RE_IN_RU, RE_TOMORROW, RE_TODAY, RE_NOW,
+    RE_EVERY_EN, RE_EVERY_RU, RE_WEEKDAY_RU, RE_WEEKDAY_EN,
+    RE_AT_RU, RE_AT_EN, RE_DAY_AFTER_TOMORROW_RU, RE_DAY_AFTER_TOMORROW_EN,
+    RE_HALF_RU, RE_HALF_HOUR_EN, RE_WEEK_RU, RE_WEEK_EN,
+    RE_MONTH_UNIT_RU, RE_MONTH_UNIT_EN, RE_ONE_AND_HALF_RU,
+    RE_MONTHLY_RU, RE_YEARLY_RU, RE_YEARLY_EN,
+    RE_MULTI_WEEKDAY_RU, RE_MULTI_WEEKDAY_EN,
+    normalize_time_token, _looks_like_time_token,
+    parse_hhmm, parse_time_token,
+    normalize_iso_date_token,
+    weekday_number, parse_multi_weekdays,
+    month_number_from_ru,
+    normalize_args_optional_at,
+    next_weekday_at, next_multi_weekday_at,
+    next_monthly_at, next_yearly_at,
+    interval_seconds, parse_date_time_local,
+    parse_ru_day_month_year, _is_year_token,
+)
+
+
+def parse_weekly_weekday_time_and_text(
+    args: list[str],
+    *,
+    default_text: str,
+    require_text: bool,
+) -> tuple[int, time, str]:
+    if not args:
+        raise ValueError("args")
+    args = normalize_args_optional_at(args)
+    if not (RE_EVERY_EN.match(args[0]) or RE_EVERY_RU.match(args[0])):
+        raise ValueError("not_every")
+    if len(args) < 2:
+        raise ValueError("format")
+    if not (RE_WEEKDAY_RU.match(args[1]) or RE_WEEKDAY_EN.match(args[1])):
+        raise ValueError("not_weekday")
+    wd = weekday_number(args[1])
+
+    if len(args) >= 3 and _looks_like_time_token(args[2]):
+        hhmm = normalize_time_token(args[2])
+        t = parse_hhmm(hhmm)
+        text_tokens = args[3:]
+    else:
+        t = DEFAULT_REMINDER_TIME
+        text_tokens = args[2:]
+
+    text = " ".join(text_tokens).strip() or default_text.strip()
+    if require_text and not text:
+        raise ValueError("text")
+    return wd, t, text
+
+
+def parse_multi_weekly_time_and_text(
+    args: list[str],
+    *,
+    default_text: str,
+    require_text: bool,
+) -> tuple[list[int], time, str]:
+    if not args:
+        raise ValueError("args")
+    args = normalize_args_optional_at(args)
+    if not (RE_EVERY_EN.match(args[0]) or RE_EVERY_RU.match(args[0])):
+        raise ValueError("not_every")
+    if len(args) < 2:
+        raise ValueError("format")
+    if not (RE_MULTI_WEEKDAY_RU.match(args[1]) or RE_MULTI_WEEKDAY_EN.match(args[1])):
+        raise ValueError("not_multi_weekday")
+    weekdays = parse_multi_weekdays(args[1])
+
+    if len(args) >= 3 and _looks_like_time_token(args[2]):
+        hhmm = normalize_time_token(args[2])
+        t = parse_hhmm(hhmm)
+        text_tokens = args[3:]
+    else:
+        t = DEFAULT_REMINDER_TIME
+        text_tokens = args[2:]
+
+    text = " ".join(text_tokens).strip() or default_text.strip()
+    if require_text and not text:
+        raise ValueError("text")
+    return weekdays, t, text
+
+
+def parse_monthly_day_time_and_text(
+    args: list[str],
+    *,
+    default_text: str,
+    require_text: bool,
+) -> tuple[int, time, str]:
+    if not args:
+        raise ValueError("args")
+    args = normalize_args_optional_at(args)
+    if not (RE_EVERY_EN.match(args[0]) or RE_EVERY_RU.match(args[0])):
+        raise ValueError("not_every")
+    if len(args) < 2:
+        raise ValueError("format")
+    # every 15 числа / every 15th
+    day_token = args[1].rstrip("thstndr")  # strip English ordinal suffixes
+    if not day_token.isdigit():
+        raise ValueError("not_day")
+    day = int(day_token)
+    if not (1 <= day <= 31):
+        raise ValueError("day_range")
+    # Optional "числа" token
+    idx = 2
+    if idx < len(args) and RE_MONTHLY_RU.match(args[idx]):
+        idx += 1
+    # Optional time
+    if idx < len(args) and _looks_like_time_token(args[idx]):
+        hhmm = normalize_time_token(args[idx])
+        t = parse_hhmm(hhmm)
+        idx += 1
+    else:
+        t = DEFAULT_REMINDER_TIME
+
+    text = " ".join(args[idx:]).strip() or default_text.strip()
+    if require_text and not text:
+        raise ValueError("text")
+    return day, t, text
+
+
+def parse_yearly_spec_and_text(
+    args: list[str],
+    *,
+    default_text: str,
+    require_text: bool,
+) -> tuple[int, int, time, str]:
+    if not args:
+        raise ValueError("args")
+    args = normalize_args_optional_at(args)
+    if not (RE_EVERY_EN.match(args[0]) or RE_EVERY_RU.match(args[0])):
+        raise ValueError("not_every")
+    if len(args) < 2:
+        raise ValueError("format")
+    # Check for "год" / "year" token
+    idx = 1
+    if idx < len(args) and (RE_YEARLY_RU.match(args[idx]) or RE_YEARLY_EN.match(args[idx])):
+        idx += 1
+    else:
+        raise ValueError("not_yearly")
+    # Day + Month
+    if idx + 1 >= len(args):
+        raise ValueError("format")
+    if not args[idx].isdigit():
+        raise ValueError("not_day")
+    day = int(args[idx])
+    idx += 1
+    month = month_number_from_ru(args[idx])
+    idx += 1
+    # Optional time
+    if idx < len(args) and _looks_like_time_token(args[idx]):
+        hhmm = normalize_time_token(args[idx])
+        t = parse_hhmm(hhmm)
+        idx += 1
+    else:
+        t = DEFAULT_REMINDER_TIME
+
+    text = " ".join(args[idx:]).strip() or default_text.strip()
+    if require_text and not text:
+        raise ValueError("text")
+    return month, day, t, text
+
+
+def parse_every_interval_and_text(
+    args: list[str],
+    *,
+    default_text: str,
+    require_text: bool,
+) -> tuple[int, Optional[str], str]:
+    """Returns (interval_seconds, anchor_hhmm_or_None, text).
+
+    anchor_hhmm is set when the user specifies a clock time right after the
+    interval unit (e.g. «каждый день 20:00 текст»). The caller should use it
+    to pin the first occurrence to that time-of-day instead of «now + interval».
+    """
+    if not args:
+        raise ValueError("args")
+    if not (RE_EVERY_EN.match(args[0]) or RE_EVERY_RU.match(args[0])):
+        raise ValueError("not_every")
+    rest = args[1:]
+
+    def _finalize(sec: int, text_tokens: list[str]) -> tuple[int, Optional[str], str]:
+        # If the very next token looks like HH:MM, treat it as anchor time,
+        # not as part of the reminder text.
+        anchor_hhmm: Optional[str] = None
+        if text_tokens and _looks_like_time_token(text_tokens[0]):
+            anchor_hhmm = normalize_time_token(text_tokens[0])
+            text_tokens = text_tokens[1:]
+        text = " ".join(text_tokens).strip() or default_text.strip()
+        if require_text and not text:
+            raise ValueError("text")
+        return sec, anchor_hhmm, text
+
+    if len(rest) >= 2 and rest[0].isdigit():
+        n = int(rest[0])
+        if n <= 0:
+            raise ValueError("n")
+        return _finalize(interval_seconds(n, rest[1]), rest[2:])
+    if len(rest) >= 1:
+        return _finalize(interval_seconds(1, rest[0]), rest[1:])
+    raise ValueError("format")
+
+
+def parse_natural_when_and_text(
+    args: list[str],
+    *,
+    default_text: str,
+    require_text: bool,
+    user_tz: ZoneInfo = TZ,
+) -> tuple[datetime, str]:
+    if not args:
+        raise ValueError("args")
+    args = normalize_args_optional_at(args)
+    now_local = datetime.now(tz=user_tz)
+
+    def _finalize(dt_local: datetime, text_tokens: list[str]) -> tuple[datetime, str]:
+        text = " ".join(text_tokens).strip() or default_text.strip()
+        if require_text and not text:
+            raise ValueError("text")
+        return dt_local, text
+
+    def _default_time_str() -> str:
+        return f"{DEFAULT_REMINDER_TIME.hour:02d}:{DEFAULT_REMINDER_TIME.minute:02d}"
+
+    # YYYY-MM-DD [HH:MM] text
+    if len(args) >= 1 and RE_DATE.match(args[0]):
+        date_s = normalize_iso_date_token(args[0])
+        if len(args) >= 2 and _looks_like_time_token(args[1]):
+            hhmm = normalize_time_token(args[1])
+            return _finalize(parse_date_time_local(date_s, hhmm, user_tz), args[2:])
+        return _finalize(parse_date_time_local(date_s, _default_time_str(), user_tz), args[1:])
+
+    # через/in полчаса text  (NEW)
+    if len(args) >= 2 and (RE_IN_ENG.match(args[0]) or RE_IN_RU.match(args[0])):
+        if RE_HALF_RU.match(args[1]):
+            return _finalize(now_local + timedelta(minutes=30), args[2:])
+
+        if RE_HALF_HOUR_EN.match(args[1]):
+            if len(args) >= 4 and args[2].lower() == "an" and args[3].lower() == "hour":
+                return _finalize(now_local + timedelta(minutes=30), args[4:])
+            if len(args) >= 3 and args[2].lower() == "hour":
+                return _finalize(now_local + timedelta(minutes=30), args[3:])
+
+        if RE_ONE_AND_HALF_RU.match(args[1]) and len(args) >= 3:
+            unit_lower = args[2].lower()
+            if unit_lower.startswith("час"):
+                return _finalize(now_local + timedelta(minutes=90), args[3:])
+            if unit_lower.startswith("мин"):
+                return _finalize(now_local + timedelta(seconds=90), args[3:])
+
+        if RE_WEEK_RU.match(args[1]) or RE_WEEK_EN.match(args[1]):
+            return _finalize(now_local + timedelta(weeks=1), args[2:])
+
+        if RE_MONTH_UNIT_RU.match(args[1]) or RE_MONTH_UNIT_EN.match(args[1]):
+            return _finalize(now_local + timedelta(days=30), args[2:])
+
+    # через/in N единиц text
+    if len(args) >= 3 and (RE_IN_ENG.match(args[0]) or RE_IN_RU.match(args[0])):
+        n = int(args[1])
+        if n <= 0:
+            raise ValueError("n")
+        # "через N недель" / "in N weeks" (NEW)
+        if RE_WEEK_RU.match(args[2]) or RE_WEEK_EN.match(args[2]):
+            return _finalize(now_local + timedelta(weeks=n), args[3:])
+        # "через N месяцев" (NEW)
+        if RE_MONTH_UNIT_RU.match(args[2]) or RE_MONTH_UNIT_EN.match(args[2]):
+            return _finalize(now_local + timedelta(days=n * 30), args[3:])
+        sec = interval_seconds(n, args[2])
+        return _finalize(now_local + timedelta(seconds=sec), args[3:])
+
+    # послезавтра [HH:MM] text (NEW)
+    if len(args) >= 1 and (RE_DAY_AFTER_TOMORROW_RU.match(args[0]) or RE_DAY_AFTER_TOMORROW_EN.match(args[0])):
+        base_date = now_local.date() + timedelta(days=2)
+        if len(args) >= 2 and _looks_like_time_token(args[1]):
+            hhmm = normalize_time_token(args[1])
+            t = parse_hhmm(hhmm)
+            dt_local = datetime.combine(base_date, t, tzinfo=user_tz)
+            return _finalize(dt_local, args[2:])
+        dt_local = datetime.combine(base_date, DEFAULT_REMINDER_TIME, tzinfo=user_tz)
+        return _finalize(dt_local, args[1:])
+
+    # завтра/сегодня через/in N единиц text
+    if (
+        len(args) >= 5
+        and (RE_TOMORROW.match(args[0]) or RE_TODAY.match(args[0]))
+        and (RE_IN_ENG.match(args[1]) or RE_IN_RU.match(args[1]))
+        and args[2].isdigit()
+    ):
+        base = now_local + timedelta(days=1) if RE_TOMORROW.match(args[0]) else now_local
+        n = int(args[2])
+        if n <= 0:
+            raise ValueError("n")
+        sec = interval_seconds(n, args[3])
+        return _finalize(base + timedelta(seconds=sec), args[4:])
+
+    # завтра/сегодня [HH:MM] text
+    if len(args) >= 1 and (RE_TOMORROW.match(args[0]) or RE_TODAY.match(args[0])):
+        base_date = now_local.date()
+        if RE_TOMORROW.match(args[0]):
+            base_date += timedelta(days=1)
+        if len(args) >= 2 and _looks_like_time_token(args[1]):
+            hhmm = normalize_time_token(args[1])
+            t = parse_hhmm(hhmm)
+            dt_local = datetime.combine(base_date, t, tzinfo=user_tz)
+            if dt_local <= now_local:
+                dt_local += timedelta(days=1)
+            return _finalize(dt_local, args[2:])
+        dt_local = datetime.combine(base_date, DEFAULT_REMINDER_TIME, tzinfo=user_tz)
+        if dt_local <= now_local:
+            dt_local += timedelta(days=1)
+        return _finalize(dt_local, args[1:])
+
+    # понедельник/monday [HH:MM] text
+    if len(args) >= 1 and (RE_WEEKDAY_RU.match(args[0]) or RE_WEEKDAY_EN.match(args[0])):
+        wd = weekday_number(args[0])
+        if len(args) >= 2 and _looks_like_time_token(args[1]):
+            hhmm = normalize_time_token(args[1])
+            t = parse_hhmm(hhmm)
+            return _finalize(next_weekday_at(now_local, wd, t), args[2:])
+        return _finalize(next_weekday_at(now_local, wd, DEFAULT_REMINDER_TIME), args[1:])
+
+    # 1 января [2026] [HH:MM] text
+    if len(args) >= 2 and args[0].isdigit():
+        try:
+            _ = month_number_from_ru(args[1])
+        except ValueError:
+            _ = None
+        if _ is not None:
+            now_year = datetime.now(tz=user_tz).year
+            if len(args) >= 4 and _is_year_token(args[2], now_year):
+                year_s: Optional[str] = args[2]
+                explicit_year = True
+                after_year = args[3:]
+            else:
+                year_s = None
+                explicit_year = False
+                after_year = args[2:]
+            if after_year and _looks_like_time_token(after_year[0]):
+                hhmm = normalize_time_token(after_year[0])
+                t = parse_hhmm(hhmm)
+                year, month, day, _ = parse_ru_day_month_year(args[0], args[1], year_s, user_tz)
+                dt_local = datetime(year, month, day, t.hour, t.minute, tzinfo=user_tz)
+                if not explicit_year and dt_local <= now_local:
+                    dt_local = dt_local.replace(year=dt_local.year + 1)
+                return _finalize(dt_local, after_year[1:])
+            year, month, day, _ = parse_ru_day_month_year(args[0], args[1], year_s, user_tz)
+            dt_local = datetime(year, month, day, DEFAULT_REMINDER_TIME.hour, DEFAULT_REMINDER_TIME.minute, tzinfo=user_tz)
+            if not explicit_year and dt_local <= now_local:
+                dt_local = dt_local.replace(year=dt_local.year + 1)
+            return _finalize(dt_local, after_year)
+
+    # HH:MM text
+    if len(args) >= 1:
+        try:
+            t = parse_time_token(args[0])
+        except ValueError:
+            t = None
+        if t is not None:
+            dt_local = datetime.combine(now_local.date(), t, tzinfo=user_tz)
+            if dt_local <= now_local:
+                dt_local += timedelta(days=1)
+            return _finalize(dt_local, args[1:])
+
+    # сейчас/now
+    if len(args) >= 1 and RE_NOW.match(args[0]):
+        return _finalize(now_local + timedelta(minutes=1), args[1:])
+
+    raise ValueError("format")
