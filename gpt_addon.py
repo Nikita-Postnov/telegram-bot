@@ -1,0 +1,452 @@
+"""
+gpt_addon.py — ChatGPT / Groq интеграция для TG-бота.
+
+Команды:
+  /gpt текст       — одиночный вопрос
+  /chat текст      — начать/продолжить диалог с историей
+  /chat_clear      — очистить историю диалога
+  /chat_system     — посмотреть текущий системный промпт
+  /chat_system текст — задать свой системный промпт
+  /chat_off        — выйти из режима чата
+  /gpt_model       — посмотреть текущую модель
+  /gpt_model назв  — переключить модель
+"""
+from __future__ import annotations
+
+import logging
+from config import is_allowed
+from pathlib import Path
+from typing import Optional
+
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+
+log = logging.getLogger("gpt_addon")
+
+# ── Конфиг ────────────────────────────────────────────────────────────────────
+
+_OPENAI_KEY_PATH = Path("/root/telegram_bot/Data/openai_key.txt")
+_GROQ_KEY_PATH   = Path("/root/telegram_bot/Data/groq_key.txt")
+
+# Модели по умолчанию
+OPENAI_MODEL  = "gpt-4o-mini"
+GROQ_MODEL    = "llama-3.3-70b-versatile"  # бесплатная, очень сильная
+
+MAX_HISTORY   = 20
+MAX_TOKENS    = 1000
+
+DEFAULT_SYSTEM_PROMPT = (
+    "Ты умный и лаконичный помощник. "
+    "Отвечаешь по делу, без лишней воды. "
+    "Если не знаешь ответа — честно говоришь об этом."
+)
+
+# ── Загрузка ключей ───────────────────────────────────────────────────────────
+
+def _read_key(path: Path) -> Optional[str]:
+    try:
+        v = path.read_text(encoding="utf-8").strip()
+        return v if v else None
+    except FileNotFoundError:
+        return None
+
+
+def _active_provider() -> str:
+    """Определяет какой провайдер использовать: groq или openai."""
+    if _read_key(_GROQ_KEY_PATH):
+        return "groq"
+    if _read_key(_OPENAI_KEY_PATH):
+        return "openai"
+    return "none"
+
+
+# ── Хранилище состояния ───────────────────────────────────────────────────────
+
+def _get_history(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> list:
+    return context.bot_data.setdefault("gpt_history", {}).setdefault(user_id, [])
+
+def _set_history(context: ContextTypes.DEFAULT_TYPE, user_id: int, history: list) -> None:
+    context.bot_data.setdefault("gpt_history", {})[user_id] = history
+
+def _clear_history(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> None:
+    context.bot_data.setdefault("gpt_history", {})[user_id] = []
+
+def _is_chat_active(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> bool:
+    return context.bot_data.setdefault("gpt_chat_active", {}).get(user_id, False)
+
+def _set_chat_active(context: ContextTypes.DEFAULT_TYPE, user_id: int, val: bool) -> None:
+    context.bot_data.setdefault("gpt_chat_active", {})[user_id] = val
+
+def _get_system(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> str:
+    return context.bot_data.setdefault("gpt_system", {}).get(user_id, DEFAULT_SYSTEM_PROMPT)
+
+def _set_system(context: ContextTypes.DEFAULT_TYPE, user_id: int, text: str) -> None:
+    context.bot_data.setdefault("gpt_system", {})[user_id] = text
+
+def _get_model(context: ContextTypes.DEFAULT_TYPE) -> tuple[str, str]:
+    """Возвращает (provider, model_name)."""
+    override = context.bot_data.get("gpt_model_override")
+    if override:
+        provider, model = override
+        return provider, model
+    provider = _active_provider()
+    if provider == "groq":
+        return "groq", GROQ_MODEL
+    if provider == "openai":
+        return "openai", OPENAI_MODEL
+    return "none", ""
+
+# ── Доступ ────────────────────────────────────────────────────────────────────
+
+def _allowed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    allowed = context.bot_data.get("gpt_allowed_user_id")
+    if allowed is None:
+        try:
+            p = Path("/root/telegram_bot/Data/gpt_allowed_user_id.txt")
+            allowed = int(p.read_text(encoding="utf-8").strip())
+            context.bot_data["gpt_allowed_user_id"] = allowed
+        except Exception:
+            return True
+    return int(user_id) == int(allowed)
+
+# ── Запрос к API ──────────────────────────────────────────────────────────────
+
+async def _ask(
+    user_id: int,
+    user_text: str,
+    context: ContextTypes.DEFAULT_TYPE,
+    keep_history: bool = False,
+) -> str:
+    provider, model = _get_model(context)
+
+    if provider == "none":
+        return "❌ Нет API ключа. Положи groq_key.txt или openai_key.txt в папку Data/"
+
+    history = _get_history(context, user_id) if keep_history else []
+    system  = _get_system(context, user_id)
+    messages = [{"role": "system", "content": system}] + history + [{"role": "user", "content": user_text}]
+
+    try:
+        if provider == "groq":
+            from groq import AsyncGroq
+            client   = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH))
+            response = await client.chat.completions.create(
+                model=model, messages=messages, max_tokens=MAX_TOKENS, temperature=0.7,
+            )
+        else:
+            from openai import AsyncOpenAI
+            client   = AsyncOpenAI(api_key=_read_key(_OPENAI_KEY_PATH))
+            response = await client.chat.completions.create(
+                model=model, messages=messages, max_tokens=MAX_TOKENS, temperature=0.7,
+            )
+
+        answer = response.choices[0].message.content.strip()
+
+        if keep_history:
+            history.append({"role": "user",      "content": user_text})
+            history.append({"role": "assistant",  "content": answer})
+            if len(history) > MAX_HISTORY:
+                history = history[-MAX_HISTORY:]
+            _set_history(context, user_id, history)
+
+        return answer
+
+    except Exception as e:
+        log.exception("API error (%s): %r", provider, e)
+        return f"❌ Ошибка {provider}: {e}"
+
+
+# ── Хендлеры ──────────────────────────────────────────────────────────────────
+
+async def cmd_gpt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    text = " ".join(context.args or []).strip()
+    if not text:
+        await update.message.reply_text("Использование: /gpt твой вопрос")
+        return
+    msg = await update.message.reply_text("⏳ Думаю...")
+    answer = await _ask(user_id, text, context, keep_history=False)
+    await msg.edit_text(answer)
+
+
+async def cmd_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    text = " ".join(context.args or []).strip()
+    if not text:
+        _set_chat_active(context, user_id, True)
+        history = _get_history(context, user_id)
+        provider, model = _get_model(context)
+        await update.message.reply_text(
+            f"💬 Режим чата включён [{provider} / {model}]\n"
+            f"История: {len(history) // 2} сообщений.\n"
+            f"Выйти: /chat_off | Очистить: /chat_clear"
+        )
+        return
+    _set_chat_active(context, user_id, True)
+    msg = await update.message.reply_text("⏳ Думаю...")
+    answer = await _ask(user_id, text, context, keep_history=True)
+    history_len = len(_get_history(context, user_id)) // 2
+    await msg.edit_text(f"{answer}\n\n_[история: {history_len} сообщ.]_", parse_mode="Markdown")
+
+
+async def cmd_chat_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    _clear_history(context, user_id)
+    await update.message.reply_text("🗑 История диалога очищена.")
+
+
+async def cmd_chat_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    _set_chat_active(context, user_id, False)
+    await update.message.reply_text("🔇 Режим чата выключен.")
+
+
+async def cmd_chat_system(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    text = " ".join(context.args or []).strip()
+    if not text:
+        current = _get_system(context, user_id)
+        await update.message.reply_text(f"Текущий промпт:\n\n{current}\n\nИзменить: /chat_system новый промпт")
+        return
+    _set_system(context, user_id, text)
+    _clear_history(context, user_id)
+    await update.message.reply_text(f"✅ Промпт обновлён. История очищена.\n\n{text}")
+
+
+async def cmd_gpt_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/gpt_model — посмотреть или переключить модель."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    text = " ".join(context.args or []).strip()
+    provider, current_model = _get_model(context)
+
+    if not text:
+        groq_key   = "✅" if _read_key(_GROQ_KEY_PATH)   else "❌"
+        openai_key = "✅" if _read_key(_OPENAI_KEY_PATH) else "❌"
+        await update.message.reply_text(
+            f"Текущий провайдер: {provider}\n"
+            f"Текущая модель: {current_model}\n\n"
+            f"Доступные ключи:\n"
+            f"  {groq_key} Groq\n"
+            f"  {openai_key} OpenAI\n\n"
+            f"Groq модели: llama-3.3-70b-versatile, llama-3.1-8b-instant, mixtral-8x7b-32768\n"
+            f"OpenAI модели: gpt-4o-mini, gpt-4o\n\n"
+            f"Переключить: /gpt_model groq/llama-3.3-70b-versatile"
+        )
+        return
+
+    # Парсим provider/model или просто model
+    if "/" in text:
+        new_provider, new_model = text.split("/", 1)
+    elif text.startswith("gpt"):
+        new_provider, new_model = "openai", text
+    else:
+        new_provider, new_model = "groq", text
+
+    context.bot_data["gpt_model_override"] = (new_provider.strip(), new_model.strip())
+    _clear_history(context, user_id)
+    await update.message.reply_text(
+        f"✅ Переключено на {new_provider.strip()} / {new_model.strip()}\n"
+        f"История очищена."
+    )
+
+
+async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    if not _is_chat_active(context, user_id):
+        return
+    text = (update.effective_message.text or "").strip()
+    if not text or text.startswith("/"):
+        return
+    msg = await update.message.reply_text("⏳ Думаю...")
+    answer = await _ask(user_id, text, context, keep_history=True)
+    history_len = len(_get_history(context, user_id)) // 2
+    await msg.edit_text(f"{answer}\n\n_[история: {history_len} сообщ.]_", parse_mode="Markdown")
+
+
+# ── Регистрация ───────────────────────────────────────────────────────────────
+
+
+async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/translate текст — перевод на русский, или /translate en текст — на английский."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args = context.args or []
+    if not args:
+        await update.message.reply_text(
+            "Использование:\n"
+            "/translate текст — перевести на русский\n"
+            "/translate en текст — перевести на английский\n"
+            "/translate de текст — перевести на немецкий"
+        )
+        return
+
+    # Определяем язык назначения
+    lang_map = {
+        "ru": "русский", "en": "английский", "de": "немецкий",
+        "fr": "французский", "es": "испанский", "zh": "китайский",
+        "uk": "украинский", "pl": "польский", "tr": "турецкий",
+    }
+    if args[0].lower() in lang_map:
+        target_lang = lang_map[args[0].lower()]
+        text = " ".join(args[1:]).strip()
+    else:
+        text = " ".join(args).strip()
+        # Автоопределение: если большинство символов кириллица — переводим на английский
+        ru_chars = sum(1 for c in text if "а" <= c.lower() <= "я" or c.lower() == "ё")
+        total_letters = sum(1 for c in text if c.isalpha())
+        if total_letters > 0 and ru_chars / total_letters > 0.5:
+            target_lang = "английский"
+        else:
+            target_lang = "русский"
+
+    if not text:
+        await update.message.reply_text("Напиши текст для перевода.")
+        return
+
+    # Если есть reply — берём текст из него
+    reply = update.message.reply_to_message
+    if reply and reply.text and not text:
+        text = reply.text
+
+    msg = await update.message.reply_text("🌐 Перевожу...")
+
+    prompt = (
+        f"Переведи следующий текст на {target_lang}. "
+        f"Верни ТОЛЬКО перевод, без пояснений и без кавычек:\n\n{text}"
+    )
+
+    provider, model = _get_model(context)
+    try:
+        if provider == "groq":
+            from groq import AsyncGroq
+            client   = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH))
+            response = await client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=1000,
+                temperature=0.3,
+            )
+        elif provider == "openai":
+            from openai import AsyncOpenAI
+            client   = AsyncOpenAI(api_key=_read_key(_OPENAI_KEY_PATH))
+            response = await client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=1000,
+                temperature=0.3,
+            )
+        else:
+            await msg.edit_text("❌ Нет API ключа.")
+            return
+
+        translation = response.choices[0].message.content.strip()
+        await msg.edit_text(f"🌐 *{target_lang.capitalize()}:*\n\n{translation}", parse_mode="Markdown")
+
+    except Exception as e:
+        log.exception("translate error: %r", e)
+        await msg.edit_text(f"❌ Ошибка: {e}")
+
+
+async def cmd_summarize(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/summarize — краткое резюме сообщения (reply) или текста."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    # Берём текст из reply или из аргументов
+    text = ""
+    reply = update.message.reply_to_message
+
+    if reply:
+        if reply.text:
+            text = reply.text
+        elif reply.caption:
+            text = reply.caption
+    
+    if not text:
+        text = " ".join(context.args or []).strip()
+
+    if not text:
+        await update.message.reply_text(
+            "Использование:\n"
+            "1. Перешли сообщение и ответь /summarize\n"
+            "2. /summarize длинный текст который надо сократить"
+        )
+        return
+
+    if len(text) < 100:
+        await update.message.reply_text(
+            "Текст слишком короткий для резюме."
+        )
+        return
+
+    msg = await update.message.reply_text("⏳ Делаю резюме...")
+
+    prompt = (
+        f"Сделай краткое резюме следующего текста на русском языке. "
+        f"Выдели главную мысль и ключевые факты. "
+        f"Будь лаконичен — максимум 3-5 предложений:\n\n{text[:4000]}"
+    )
+
+    provider, model = _get_model(context)
+    try:
+        if provider == "groq":
+            from groq import AsyncGroq
+            client   = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH))
+            response = await client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=500,
+                temperature=0.3,
+            )
+        elif provider == "openai":
+            from openai import AsyncOpenAI
+            client   = AsyncOpenAI(api_key=_read_key(_OPENAI_KEY_PATH))
+            response = await client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=500,
+                temperature=0.3,
+            )
+        else:
+            await msg.edit_text("❌ Нет API ключа.")
+            return
+
+        summary = response.choices[0].message.content.strip()
+        orig_len = len(text)
+        await msg.edit_text(
+            f"📝 Резюме ({orig_len} → {len(summary)} симв.):\n\n{summary}"
+        )
+
+    except Exception as e:
+        log.exception("summarize error: %r", e)
+        await msg.edit_text(f"❌ Ошибка: {e}")
+
+def setup(app: Application) -> None:
+    app.add_handler(CommandHandler("gpt",          cmd_gpt))
+    app.add_handler(CommandHandler("chat",         cmd_chat))
+    app.add_handler(CommandHandler("chat_clear",   cmd_chat_clear))
+    app.add_handler(CommandHandler("chat_off",     cmd_chat_off))
+    app.add_handler(CommandHandler("chat_system",  cmd_chat_system))
+    app.add_handler(CommandHandler("gpt_model",    cmd_gpt_model))
+    app.add_handler(CommandHandler("translate",   cmd_translate))
+    app.add_handler(CommandHandler("summarize",   cmd_summarize))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
+    log.info("gpt_addon | registered: /gpt /chat /chat_clear /chat_off /chat_system /gpt_model")

@@ -1,0 +1,246 @@
+"""
+info_addon.py — погода и курс валют.
+
+Команды:
+  /weather [город]  — погода (по умолчанию Москва)
+  /rate [валюта]    — курс валюты
+  /rates            — все основные курсы
+"""
+from __future__ import annotations
+
+import json
+import logging
+from config import is_allowed
+import urllib.request
+import urllib.parse
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes
+
+log = logging.getLogger("info_addon")
+
+_ALLOWED_PATH = Path("/root/telegram_bot/Data/gpt_allowed_user_id.txt")
+_DEFAULT_CITY = "Москва"
+
+CURRENCY_NAMES = {
+    "USD": "Доллар США",    "EUR": "Евро",
+    "GBP": "Фунт",          "CNY": "Юань",
+    "JPY": "Иена",          "CHF": "Франк швейцарский",
+    "TRY": "Лира турецкая", "KZT": "Тенге",
+    "BYN": "Рубль белорусский", "UAH": "Гривна",
+}
+
+CITY_TRANSLATE = {
+    "москва": "Moscow", "спб": "Saint Petersburg",
+    "санкт-петербург": "Saint Petersburg", "питер": "Saint Petersburg",
+    "новосибирск": "Novosibirsk", "екатеринбург": "Yekaterinburg",
+    "казань": "Kazan", "краснодар": "Krasnodar", "сочи": "Sochi",
+    "ростов": "Rostov-on-Don", "уфа": "Ufa", "пермь": "Perm",
+}
+
+
+def _allowed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    allowed = context.bot_data.get("gpt_allowed_user_id")
+    if allowed is None:
+        try:
+            allowed = int(_ALLOWED_PATH.read_text(encoding="utf-8").strip())
+            context.bot_data["gpt_allowed_user_id"] = allowed
+        except Exception:
+            return True
+    return int(user_id) == int(allowed)
+
+
+def _get_weather(city: str) -> Optional[str]:
+    try:
+        city_en  = CITY_TRANSLATE.get(city.lower(), city)
+        city_enc = urllib.parse.quote(city_en)
+        url = f"https://wttr.in/{city_enc}?format=j1"
+        req = urllib.request.Request(url, headers={"User-Agent": "curl/7.68.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read())
+
+        cur      = data["current_condition"][0]
+        area     = data["nearest_area"][0]
+        city_name = area["areaName"][0]["value"]
+        country   = area["country"][0]["value"]
+        temp_c    = cur["temp_C"]
+        feels     = cur["FeelsLikeC"]
+        desc      = cur["weatherDesc"][0]["value"]
+        humidity  = cur["humidity"]
+        wind_kmph = cur["windspeedKmph"]
+
+        forecast_lines = []
+        days = ["Сегодня", "Завтра", "Послезавтра"]
+        for i, day in enumerate(data["weather"][:3]):
+            max_t = day["maxtempC"]
+            min_t = day["mintempC"]
+            d     = day["hourly"][4]["weatherDesc"][0]["value"] if day.get("hourly") else ""
+            forecast_lines.append(f"  {days[i]}: {min_t}…{max_t}°C, {d}")
+
+        return "\n".join([
+            f"🌤 Погода: {city_name}, {country}",
+            f"🌡 {temp_c}°C (ощущается {feels}°C)",
+            f"☁️ {desc}",
+            f"💧 Влажность: {humidity}%",
+            f"💨 Ветер: {wind_kmph} км/ч",
+            "", "📅 Прогноз:", *forecast_lines,
+        ])
+    except Exception as e:
+        log.exception("weather error: %r", e)
+        return None
+
+
+def _get_rates() -> Optional[dict]:
+    try:
+        url = "https://api.exchangerate-api.com/v4/latest/RUB"
+        req = urllib.request.Request(url, headers={"User-Agent": "curl/7.68.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read())
+        raw = data.get("rates", {})
+        return {code: (1.0 / rate) for code, rate in raw.items() if rate > 0}
+    except Exception as e:
+        log.exception("rates error: %r", e)
+        return None
+
+
+def _fmt_rate(code: str, rates: dict) -> Optional[str]:
+    code  = code.upper()
+    value = rates.get(code)
+    if not value:
+        return None
+    name = CURRENCY_NAMES.get(code, code)
+    return f"1 {code} = {value:.2f} ₽  ({name})"
+
+
+async def cmd_weather(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update.effective_user.id, context.bot_data):
+        return
+    city = " ".join(context.args or []).strip() or _DEFAULT_CITY
+    msg  = await update.message.reply_text(f"🌤 Получаю погоду для {city}...")
+    import asyncio
+    result = await asyncio.get_event_loop().run_in_executor(None, _get_weather, city)
+    if result:
+        await msg.edit_text(result)
+    else:
+        await msg.edit_text(f"❌ Не удалось получить погоду для «{city}».\nПопробуй: /weather Moscow")
+
+
+async def cmd_rate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update.effective_user.id, context.bot_data):
+        return
+    code = (context.args[0] if context.args else "USD").upper()
+    msg  = await update.message.reply_text("💱 Получаю курс...")
+    import asyncio
+    rates = await asyncio.get_event_loop().run_in_executor(None, _get_rates)
+    if not rates:
+        await msg.edit_text("❌ Не удалось получить курсы валют.")
+        return
+    result = _fmt_rate(code, rates)
+    if result:
+        await msg.edit_text(f"💱 Курс на {datetime.now().strftime('%d.%m.%Y')}:\n{result}")
+    else:
+        await msg.edit_text(f"❌ Валюта «{code}» не найдена.\nПопробуй: USD EUR GBP CNY TRY")
+
+
+async def cmd_rates(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update.effective_user.id, context.bot_data):
+        return
+    msg = await update.message.reply_text("💱 Получаю курсы...")
+    import asyncio
+    rates = await asyncio.get_event_loop().run_in_executor(None, _get_rates)
+    if not rates:
+        await msg.edit_text("❌ Не удалось получить курсы валют.")
+        return
+    lines = [f"💱 Курсы на {datetime.now().strftime('%d.%m.%Y')}:", ""]
+    for code in ["USD", "EUR", "GBP", "CNY", "TRY", "CHF", "KZT"]:
+        r = _fmt_rate(code, rates)
+        if r:
+            lines.append(r)
+    await msg.edit_text("\n".join(lines))
+
+
+
+async def cmd_exchange(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/exchange 100 USD RUB — конвертер валют."""
+    if not is_allowed(update.effective_user.id, context.bot_data):
+        return
+
+    args = context.args or []
+    if len(args) < 2:
+        await update.message.reply_text(
+            "Использование:\n"
+            "/exchange 100 USD — перевести в рубли\n"
+            "/exchange 100 USD EUR — перевести в евро\n"
+            "/exchange 5000 RUB USD — рубли в доллары"
+        )
+        return
+
+    # Парсим аргументы
+    import re
+    text = " ".join(args).upper()
+
+    # Ищем число и валюты
+    m = re.match(r"([\d.,]+)\s+([A-Z]{3})(?:\s+([A-Z]{3}))?", text)
+    if not m:
+        await update.message.reply_text(
+            "Не удалось распознать.\n"
+            "Пример: /exchange 100 USD или /exchange 100 USD EUR"
+        )
+        return
+
+    amount   = float(m.group(1).replace(",", "."))
+    from_cur = m.group(2)
+    to_cur   = m.group(3) or "RUB"
+
+    msg = await update.message.reply_text("💱 Считаю...")
+
+    import asyncio
+    rates = await asyncio.get_event_loop().run_in_executor(None, _get_rates)
+
+    if not rates:
+        await msg.edit_text("❌ Не удалось получить курсы валют.")
+        return
+
+    # Конвертируем через RUB как базовую валюту
+    # rates содержит цену в RUB за 1 единицу валюты
+    if from_cur == "RUB":
+        amount_in_rub = amount
+    elif from_cur in rates:
+        amount_in_rub = amount * rates[from_cur]
+    else:
+        await msg.edit_text(f"❌ Валюта «{from_cur}» не найдена.")
+        return
+
+    if to_cur == "RUB":
+        result = amount_in_rub
+    elif to_cur in rates:
+        result = amount_in_rub / rates[to_cur]
+    else:
+        await msg.edit_text(f"❌ Валюта «{to_cur}» не найдена.")
+        return
+
+    from_name = CURRENCY_NAMES.get(from_cur, from_cur)
+    to_name   = CURRENCY_NAMES.get(to_cur, "Рубль" if to_cur == "RUB" else to_cur)
+
+    # Форматируем результат
+    if result >= 1:
+        result_str = f"{result:,.2f}".replace(",", " ")
+    else:
+        result_str = f"{result:.4f}"
+
+    amount_str = f"{amount:,.2f}".replace(",", " ")
+
+    await msg.edit_text(
+        f"💱 {amount_str} {from_cur} = {result_str} {to_cur}\n"
+        f"({from_name} → {to_name})"
+    )
+
+def setup(app: Application) -> None:
+    app.add_handler(CommandHandler("weather", cmd_weather))
+    app.add_handler(CommandHandler("rate",    cmd_rate))
+    app.add_handler(CommandHandler("rates",    cmd_rates))
+    app.add_handler(CommandHandler("exchange", cmd_exchange))
+    log.info("info_addon | registered: /weather /rate /rates")

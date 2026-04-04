@@ -1,0 +1,146 @@
+"""
+bot_poller.py — основной цикл опроса и отправки напоминаний.
+"""
+from __future__ import annotations
+import asyncio
+import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from telegram.ext import Application
+
+from config import (
+    TZ, UTC, DEFAULT_TZ_KEY,
+    POLL_INTERVAL_SECONDS, IDLE_SLEEP_SECONDS, MAX_SLEEP_SECONDS,
+    ENABLED_ACTIVE, ENABLED_DISABLED,
+    KIND_ONCE, KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY,
+    KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY,
+    now_utc_ts, PollerWake,
+)
+from utils import (
+    parse_hhmm, next_weekday_occurrence, next_weekday_at,
+    next_multi_weekday_at, next_monthly_at, next_yearly_at,
+    decode_weekly_spec, decode_monthly_spec,
+    decode_yearly_spec, decode_multi_weekly_spec,
+)
+from db import Db
+from bot_render import fired_reminder_kb
+from features_addon import is_quiet_now, quiet_hours_end_ts
+from cross_notify import send_vk_message_sync
+
+# ─────────────────────────────────────────────
+#  Poller
+# ─────────────────────────────────────────────
+
+
+async def poller(app: Application) -> None:
+    db: Db = app.bot_data["db"]
+    bot = app.bot
+    wake: PollerWake = app.bot_data["poller_wake"]
+    token = wake.token()
+
+    while True:
+        try:
+            ts = now_utc_ts()
+            due = await db.get_due(ts, limit=50)
+            if due:
+                now_local = datetime.now(tz=TZ)
+                for r in due:
+                    # Determine if recurring for snooze keyboard
+                    is_recurring = r.kind in (KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY, KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY)
+                    kb = fired_reminder_kb(r.id, is_recurring)
+
+                    # Тихие часы: откладываем если сейчас запрещённый период
+                    if is_quiet_now(r.user_id):
+                        end_ts = quiet_hours_end_ts(r.user_id)
+                        delay = (end_ts - ts) if (end_ts and end_ts > ts) else 3600
+                        await db.snooze_by_id_for_user(r.chat_id, r.user_id, r.id, delay)
+                        logging.info("quiet hours | postponed id=%s delay=%ss", r.id, delay)
+                        continue
+
+                    # Send with snooze buttons (NEW)
+                    try:
+                        await bot.send_message(
+                            chat_id=r.chat_id,
+                            text=r.text,
+                            message_thread_id=r.thread_id,
+                            disable_web_page_preview=True,
+                            reply_markup=kb,
+                        )
+                        logging.info(
+                            "send | id=%s chat_id=%s user_id=%s thread_id=%s kind=%s",
+                            r.id, r.chat_id, r.user_id, r.thread_id, r.kind,
+                        )
+                        # Кросс-уведомление в VK
+                        if getattr(r, "vk_peer_id", None):
+                            import asyncio as _asyncio
+                            await _asyncio.to_thread(
+                                send_vk_message_sync, r.text, r.vk_peer_id
+                            )
+                    except Exception as e:
+                        logging.exception("send error | id=%s chat_id=%s err=%r", r.id, r.chat_id, e)
+
+                    # Reschedule
+                    try:
+                        user_tz_key = app.bot_data.get("user_tz", {}).get(r.user_id, DEFAULT_TZ_KEY)
+                        try:
+                            u_tz = ZoneInfo(user_tz_key)
+                        except Exception:
+                            u_tz = TZ
+                        now_u = datetime.now(tz=u_tz)
+
+                        if r.kind == KIND_ONCE:
+                            await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
+                        elif r.kind == KIND_EVERY and r.interval_seconds is not None:
+                            next_ts = max(r.next_run_utc_ts + r.interval_seconds, ts + 1)
+                            await db.update_next_or_disable(r.id, next_run_utc_ts=next_ts, enabled=ENABLED_ACTIVE)
+                        elif r.kind == KIND_WEEKDAYS and r.weekday_time_hhmm is not None:
+                            t = parse_hhmm(r.weekday_time_hhmm)
+                            nxt = next_weekday_occurrence(now_u, t)
+                            await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                        elif r.kind == KIND_WEEKLY and r.weekday_time_hhmm is not None:
+                            wd, t = decode_weekly_spec(r.weekday_time_hhmm)
+                            nxt = next_weekday_at(now_u, wd, t)
+                            await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                        elif r.kind == KIND_MONTHLY and r.weekday_time_hhmm is not None:
+                            day, t = decode_monthly_spec(r.weekday_time_hhmm)
+                            nxt = next_monthly_at(now_u, day, t)
+                            await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                        elif r.kind == KIND_YEARLY and r.weekday_time_hhmm is not None:
+                            mo, d, t = decode_yearly_spec(r.weekday_time_hhmm)
+                            nxt = next_yearly_at(now_u, mo, d, t)
+                            await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                        elif r.kind == KIND_MULTI_WEEKLY and r.weekday_time_hhmm is not None:
+                            wds, t = decode_multi_weekly_spec(r.weekday_time_hhmm)
+                            nxt = next_multi_weekday_at(now_u, wds, t)
+                            await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                        else:
+                            await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
+                    except Exception as e:
+                        logging.exception("reschedule error | id=%s err=%r", r.id, e)
+
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logging.exception("poller error | err=%r", e)
+
+        # Sleep until next reminder (or wake signal)
+        try:
+            ts = now_utc_ts()
+            next_ts = await db.get_next_enabled_run_utc_ts()
+            if next_ts is None:
+                timeout = float(IDLE_SLEEP_SECONDS)
+            else:
+                timeout = float(max(1, min(MAX_SLEEP_SECONDS, int(next_ts) - int(ts))))
+        except Exception as e:
+            logging.exception("poller schedule error | err=%r", e)
+            timeout = float(POLL_INTERVAL_SECONDS)
+        token = await wake.wait(token, timeout)
+
+
+# ─────────────────────────────────────────────
+#  Error handler
+# ─────────────────────────────────────────────
+
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    logging.exception("handler error | err=%r", context.error)

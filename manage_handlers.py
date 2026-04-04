@@ -1,0 +1,232 @@
+"""
+manage_handlers.py — обработчики /del, /del_all, /del_topic, /pause, /resume, /status.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from telegram import Update
+from telegram.constants import ParseMode
+from telegram.ext import ContextTypes
+
+from config import (
+    TZ, UTC, BOT_START_TIME,
+    ENABLED_ACTIVE, ENABLED_PAUSED,
+    now_utc_ts, _user_tz, _extract_context,
+    wake_poller,
+)
+from utils import RU_MONTHS_GEN, escape_md
+from db import Db, ReminderRow
+from bot_helpers import send_to_context, thread_id_from_update
+from bot_render import (
+    render_rows_with_numbers,
+    build_rows_kb_numbered, build_mixed_rows_kb_numbered,
+    reminder_actions_kb,
+)
+
+# Import for cross-reference
+from list_handlers import cmd_list, cmd_list_all
+
+
+# ─── /del, /del_all, /del_topic ──────────────
+
+
+async def cmd_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+    args = context.args
+    if len(args) != 1:
+        await send_to_context(update, context, "Формат: /del ID")
+        return
+    try:
+        rid = int(args[0])
+        if rid <= 0:
+            raise ValueError("id")
+    except ValueError:
+        await send_to_context(update, context, "ID должен быть числом > 0.")
+        return
+    db: Db = context.application.bot_data["db"]
+    ok = await db.disable_by_id_for_user(ctx.chat_id, ctx.user_id, rid)
+    if ok:
+        await wake_poller(context.application)
+    logging.info("del | id=%s chat_id=%s user_id=%s ok=%s", rid, ctx.chat_id, ctx.user_id, ok)
+    if ok:
+        await send_to_context(update, context, f"Напоминание #{rid} отключено.")
+        await cmd_list(update, context)
+    else:
+        await send_to_context(update, context, "Не найдено напоминание с таким ID (или оно создано не вами).")
+
+
+async def cmd_del_all(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+    db: Db = context.application.bot_data["db"]
+    count = await db.disable_all_for_user(ctx.chat_id, ctx.user_id)
+    if count > 0:
+        await wake_poller(context.application)
+    logging.info("del_all | chat_id=%s user_id=%s count=%s", ctx.chat_id, ctx.user_id, count)
+    await send_to_context(update, context, f"Отключено напоминаний: {count}")
+    await cmd_list_all(update, context)
+
+
+async def cmd_del_topic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+    if ctx.thread_id is None:
+        await send_to_context(update, context, "Команда /del_topic работает только внутри темы (forum topic).")
+        return
+    db: Db = context.application.bot_data["db"]
+    count = await db.disable_topic_for_user(ctx.chat_id, ctx.user_id, ctx.thread_id)
+    if count > 0:
+        await wake_poller(context.application)
+    logging.info("del_topic | chat_id=%s user_id=%s thread_id=%s count=%s", ctx.chat_id, ctx.user_id, ctx.thread_id, count)
+    await send_to_context(update, context, f"Отключено напоминаний в этой теме: {count}")
+    await cmd_list(update, context)
+
+
+# ─── /pause, /resume ─────────────────────────
+
+
+async def cmd_pause(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+    args = context.args
+    if len(args) != 1:
+        await send_to_context(update, context, "Формат: /pause ID")
+        return
+    try:
+        rid = int(args[0])
+        if rid <= 0:
+            raise ValueError("id")
+    except ValueError:
+        await send_to_context(update, context, "ID должен быть числом > 0.")
+        return
+    db: Db = context.application.bot_data["db"]
+    ok = await db.pause_by_id_for_user(ctx.chat_id, ctx.user_id, rid)
+    if ok:
+        await wake_poller(context.application)
+    logging.info("pause | id=%s chat_id=%s user_id=%s ok=%s", rid, ctx.chat_id, ctx.user_id, ok)
+    if ok:
+        await send_to_context(update, context, f"⏸ Напоминание #{rid} поставлено на паузу. Возобновить: /resume {rid}")
+    else:
+        await send_to_context(update, context, "Не найдено активное напоминание с таким ID (или оно создано не вами).")
+
+
+async def cmd_resume(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+
+    args = context.args
+    db: Db = context.application.bot_data["db"]
+    user_tz = _user_tz(context.application.bot_data, ctx.user_id)
+
+    if len(args) != 1:
+        paused = await db.list_paused_by_scope(ctx.chat_id, ctx.thread_id)
+        if not paused:
+            await send_to_context(update, context, "Нет напоминаний на паузе. Формат: /resume ID")
+        else:
+            out = "⏸ На паузе:\n" + render_rows_with_numbers(paused, limit=20, tz=user_tz)
+            kb = build_mixed_rows_kb_numbered([], paused, active_limit=0, paused_limit=10)
+            await send_to_context(update, context, escape_md(out), md=True, reply_markup=kb)
+        return
+
+    try:
+        rid = int(args[0])
+        if rid <= 0:
+            raise ValueError("id")
+    except ValueError:
+        await send_to_context(update, context, "ID должен быть числом > 0.")
+        return
+
+    from bot_callbacks import resolve_resume_next_run_utc_ts
+    reminder = await db.get_by_id(rid)
+    next_run_utc_ts = resolve_resume_next_run_utc_ts(reminder, user_tz)
+    ok = await db.resume_by_id_for_user(ctx.chat_id, ctx.user_id, rid, next_run_utc_ts)
+
+    if ok:
+        await wake_poller(context.application)
+
+    logging.info("resume | id=%s chat_id=%s user_id=%s ok=%s", rid, ctx.chat_id, ctx.user_id, ok)
+
+    if ok:
+        if reminder is not None:
+            await send_to_context(
+                update, context,
+                f"▶️ Напоминание #{rid} возобновлено.",
+                reply_markup=reminder_actions_kb(rid, reminder.text, enabled=ENABLED_ACTIVE),
+            )
+        else:
+            await send_to_context(update, context, f"▶️ Напоминание #{rid} возобновлено.")
+    else:
+        await send_to_context(update, context, "Не найдено напоминание на паузе с таким ID (или оно создано не вами).")
+
+
+# ─── /status ─────────────────────────────────
+
+
+async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if chat is None:
+        return
+
+    user = update.effective_user
+    user_tz = _user_tz(context.application.bot_data, int(user.id)) if user is not None else TZ
+
+    try:
+        db: Db = context.application.bot_data["db"]
+        chat_id = int(chat.id)
+        count = await db.count_active_by_chat(chat_id)
+        count_global = await db.count_active_global()
+        next_ts = await db.get_next_enabled_run_utc_ts_by_chat(chat_id)
+        ts = now_utc_ts()
+
+        uptime_delta = datetime.now(tz=UTC) - BOT_START_TIME
+        uptime_total_minutes = int(uptime_delta.total_seconds()) // 60
+        uptime_hours, uptime_minutes = divmod(uptime_total_minutes, 60)
+        uptime_days, uptime_hours = divmod(uptime_hours, 24)
+
+        if uptime_days > 0:
+            uptime_str = f"{uptime_days}д {uptime_hours}ч {uptime_minutes}мин"
+        elif uptime_hours > 0:
+            uptime_str = f"{uptime_hours}ч {uptime_minutes}мин"
+        else:
+            uptime_str = f"{uptime_minutes}мин"
+
+        body_lines = [
+            f"⏰ Активных в этом чате: {count}",
+            f"🌍 Активных всего: {count_global}",
+        ]
+
+        if next_ts is not None:
+            secs_until = next_ts - ts
+            next_dt = datetime.fromtimestamp(next_ts, tz=UTC).astimezone(user_tz)
+            next_str = f"{next_dt.day:02d} {RU_MONTHS_GEN[next_dt.month]} {next_dt.strftime('%H:%M')}"
+            if secs_until <= 0:
+                body_lines.append(f"⚡ Следующее: прямо сейчас — {next_str}")
+            else:
+                total_minutes = secs_until // 60
+                hours, minutes = divmod(total_minutes, 60)
+                when_str = f"через {hours}ч {minutes}мин" if hours > 0 else f"через {minutes}мин"
+                body_lines.append(f"⚡ Следующее: {when_str} — {next_str}")
+        else:
+            body_lines.append("😴 Нет запланированных напоминаний")
+
+        body_lines.append(f"🤖 Uptime: {uptime_str}")
+
+        text = "📊 Статус бота\n─────────────────\n" + "\n".join(body_lines)
+        await send_to_context(update, context, text)
+    except Exception as exc:
+        logging.exception("cmd_status error: %r", exc)
+        err_msg = f"⚠️ Ошибка при получении статуса:\n{type(exc).__name__}: {exc}"
+        try:
+            await send_to_context(update, context, err_msg)
+        except Exception:
+            pass

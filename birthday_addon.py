@@ -1,0 +1,738 @@
+"""
+birthday_addon.py — дни рождения с автоповторением каждый год.
+
+Команды:
+  /birthday_add Имя ДД.ММ — добавить день рождения
+  /birthday_add Имя ДД.ММ.ГГГГ — с годом рождения (покажет сколько лет)
+  /birthdays — список всех дней рождения
+  /birthday_del Имя — удалить
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, date, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes
+
+from config import TZ, UTC, DB_PATH, is_allowed
+
+log = logging.getLogger("birthday_addon")
+
+_ALLOWED_PATH   = Path("/root/telegram_bot/Data/gpt_allowed_user_id.txt")
+_BIRTHDAY_PATH  = Path("/root/telegram_bot/Data/birthdays.json")
+_NOTIFY_HOUR    = 7   # время уведомления
+_NOTIFY_MINUTE  = 0
+
+MONTHS_RU = {
+    1: "января", 2: "февраля", 3: "марта", 4: "апреля",
+    5: "мая", 6: "июня", 7: "июля", 8: "августа",
+    9: "сентября", 10: "октября", 11: "ноября", 12: "декабря",
+}
+
+
+def _allowed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    allowed = context.bot_data.get("gpt_allowed_user_id")
+    if allowed is None:
+        try:
+            allowed = int(_ALLOWED_PATH.read_text(encoding="utf-8").strip())
+            context.bot_data["gpt_allowed_user_id"] = allowed
+        except Exception:
+            return True
+    return int(user_id) == int(allowed)
+
+
+# ── Хранилище ─────────────────────────────────────────────────────────────────
+
+def _load() -> list[dict]:
+    try:
+        return json.loads(_BIRTHDAY_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+def _save(data: list[dict]) -> None:
+    _BIRTHDAY_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# ── Расчёт следующего дня рождения ───────────────────────────────────────────
+
+def _next_birthday_ts(day: int, month: int, tz: ZoneInfo) -> int:
+    """UTC timestamp следующего дня рождения в 09:00 по TZ."""
+    now_local = datetime.now(tz=tz)
+    year      = now_local.year
+
+    try:
+        candidate = datetime(year, month, day, _NOTIFY_HOUR, _NOTIFY_MINUTE, tzinfo=tz)
+    except ValueError:
+        # 29 февраля в невисокосный год — берём 28 февраля
+        candidate = datetime(year, 2, 28, _NOTIFY_HOUR, _NOTIFY_MINUTE, tzinfo=tz)
+
+    if candidate <= now_local:
+        year += 1
+        try:
+            candidate = datetime(year, month, day, _NOTIFY_HOUR, _NOTIFY_MINUTE, tzinfo=tz)
+        except ValueError:
+            candidate = datetime(year, 2, 28, _NOTIFY_HOUR, _NOTIFY_MINUTE, tzinfo=tz)
+
+    return int(candidate.astimezone(UTC).timestamp())
+
+
+def _days_until(day: int, month: int, tz: ZoneInfo) -> int:
+    now_local = datetime.now(tz=tz).date()
+    year      = now_local.year
+    try:
+        bd = date(year, month, day)
+    except ValueError:
+        bd = date(year, 2, 28)
+    if bd < now_local:
+        try:
+            bd = date(year + 1, month, day)
+        except ValueError:
+            bd = date(year + 1, 2, 28)
+    return (bd - now_local).days
+
+
+# ── Команды ───────────────────────────────────────────────────────────────────
+
+async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/birthday_add Имя ДД.ММ или ДД.ММ.ГГГГ"""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args = context.args or []
+    if not args:
+        await update.message.reply_text(
+            "Использование:\n"
+            "/birthday_add Иван 15.03\n"
+            "/birthday_add Иван Иванов 15.03\n"
+            "/birthday_add Иван 15.03.1990 — с годом рождения"
+        )
+        return
+
+    # Ищем дату — последний аргумент вида ДД.ММ или ДД.ММ.ГГГГ
+    import re
+    full_text = " ".join(args).strip()
+    date_match = re.search(r"(\d{1,2}\.\d{1,2}(?:\.\d{4})?)\s*$", full_text)
+    if not date_match:
+        await update.message.reply_text(
+            "Не найдена дата. Пример:\n"
+            "/birthday_add Иван Иванов 15.03\n"
+            "/birthday_add Папа 01.01.1960"
+        )
+        return
+    date_str = date_match.group(1).strip()
+    name     = full_text[:date_match.start()].strip()
+    if not name:
+        await update.message.reply_text("Не указано имя.")
+        return
+
+    # Парсим дату
+    birth_year = None
+    parts = date_str.split(".")
+    if len(parts) == 2:
+        try:
+            day, month = int(parts[0]), int(parts[1])
+        except ValueError:
+            await update.message.reply_text("Неверный формат даты. Пример: 15.03 или 15.03.1990")
+            return
+    elif len(parts) == 3:
+        try:
+            day, month, birth_year = int(parts[0]), int(parts[1]), int(parts[2])
+        except ValueError:
+            await update.message.reply_text("Неверный формат даты. Пример: 15.03.1990")
+            return
+    else:
+        await update.message.reply_text("Неверный формат даты. Пример: 15.03 или 15.03.1990")
+        return
+
+    # Проверяем корректность
+    try:
+        date(2000, month, day)  # проверка месяца и дня
+    except ValueError:
+        await update.message.reply_text(f"Некорректная дата: {day}.{month}")
+        return
+
+    # Создаём напоминание через БД
+    from config import now_utc_ts, wake_poller
+    import sqlite3
+
+    db  = context.application.bot_data.get("db")
+    tz  = TZ
+    if db:
+        try:
+            tz_key = await db.get_user_tz(user_id)
+            tz     = ZoneInfo(tz_key)
+        except Exception:
+            pass
+
+    fire_ts   = _next_birthday_ts(day, month, tz)
+    days_left = _days_until(day, month, tz)
+    chat_id   = update.effective_chat.id
+    thread_id = getattr(update.effective_message, "message_thread_id", None)
+
+    # Текст напоминания
+    if birth_year:
+        age_next = datetime.now(tz=tz).year - birth_year
+        if days_left == 0:
+            age_next_str = f" — исполняется {age_next} лет!"
+        else:
+            age_next_str = f" — исполнится {age_next} лет"
+        text = f"Сегодня:\n\n🎂 {name}"
+    else:
+        text = f"Сегодня:\n\n🎂 {name}"
+
+    # Сохраняем в наш файл
+    birthdays = _load()
+    # Удаляем если уже есть с таким именем
+    birthdays = [b for b in birthdays if b["name"].lower() != name.lower()]
+    birthdays.append({
+        "name":       name,
+        "day":        day,
+        "month":      month,
+        "birth_year": birth_year,
+        "reminder_text": text,
+        "chat_id":    chat_id,
+        "thread_id":  thread_id,
+        "user_id":    user_id,
+    })
+    _save(birthdays)
+
+    # Создаём ежегодное напоминание через yearly
+    if db:
+        from utils import encode_yearly_spec
+        spec = encode_yearly_spec(month, day, f"{_NOTIFY_HOUR:02d}:{_NOTIFY_MINUTE:02d}")
+        rid  = await db.add_yearly(
+            chat_id=chat_id,
+            user_id=user_id,
+            thread_id=thread_id,
+            text=text,
+            yearly_spec=spec,
+            next_run_utc_ts=fire_ts,
+            created_at_utc_ts=now_utc_ts(),
+        )
+        await wake_poller(context.application)
+
+        if days_left == 0:
+            when_str = "сегодня! 🎉"
+        elif days_left == 1:
+            when_str = "завтра"
+        else:
+            when_str = f"через {days_left} дней"
+
+        await update.message.reply_text(
+            f"🎂 Добавлен день рождения!\n"
+            f"Имя: {name}\n"
+            f"Дата: {day} {MONTHS_RU[month]}"
+            + (f" {birth_year} г." if birth_year else "") +
+            f"\nДень рождения: {when_str}\n"
+            f"Напоминание #{rid} создано — буду напоминать каждый год в 07:00"
+        )
+    else:
+        await update.message.reply_text("❌ БД недоступна.")
+
+
+MONTH_NAMES_RU = {
+    "январь": 1, "января": 1, "янв": 1,
+    "февраль": 2, "февраля": 2, "фев": 2,
+    "март": 3, "марта": 3, "мар": 3,
+    "апрель": 4, "апреля": 4, "апр": 4,
+    "май": 5, "мая": 5,
+    "июнь": 6, "июня": 6, "июн": 6,
+    "июль": 7, "июля": 7, "июл": 7,
+    "август": 8, "августа": 8, "авг": 8,
+    "сентябрь": 9, "сентября": 9, "сен": 9,
+    "октябрь": 10, "октября": 10, "окт": 10,
+    "ноябрь": 11, "ноября": 11, "ноя": 11,
+    "декабрь": 12, "декабря": 12, "дек": 12,
+}
+
+async def cmd_birthdays(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/birthdays [месяц] — список дней рождения (опционально фильтр по месяцу)."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    filter_month = None
+    args = context.args or []
+    if args:
+        arg = args[0].lower()
+        if arg.isdigit() and 1 <= int(arg) <= 12:
+            filter_month = int(arg)
+        elif arg in MONTH_NAMES_RU:
+            filter_month = MONTH_NAMES_RU[arg]
+
+    birthdays = _load()
+    if not birthdays:
+        await update.message.reply_text(
+            "Дней рождения нет.\n"
+            "Добавить: /birthday_add Иван 15.03"
+        )
+        return
+
+    if filter_month:
+        birthdays = [b for b in birthdays if b.get("month") == filter_month]
+        if not birthdays:
+            await update.message.reply_text(f"В {MONTHS_RU[filter_month]} дней рождения нет.")
+            return
+
+    tz = TZ
+    db = context.application.bot_data.get("db")
+    if db:
+        try:
+            tz = ZoneInfo(await db.get_user_tz(user_id))
+        except Exception:
+            pass
+
+    # Сортируем по дням до ближайшего
+    sorted_bd = sorted(birthdays, key=lambda b: _days_until(b["day"], b["month"], tz))
+
+    header = f"🎂 Дни рождения за {MONTHS_RU[filter_month]} ({len(sorted_bd)}):" if filter_month else f"🎂 Дни рождения ({len(sorted_bd)}):"
+    lines = [header, ""]
+    for b in sorted_bd:
+        days_left = _days_until(b["day"], b["month"], tz)
+        name      = b["name"]
+        day       = b["day"]
+        month     = b["month"]
+        year      = b.get("birth_year")
+
+        if days_left == 0:
+            when = "сегодня! 🎉"
+        elif days_left == 1:
+            when = f"завтра ({day} {MONTHS_RU[month]})"
+        elif days_left <= 7:
+            when = f"через {days_left} дней ({day} {MONTHS_RU[month]})"
+        elif days_left <= 30:
+            when = f"{day} {MONTHS_RU[month]} — через {days_left} дней"
+        else:
+            when = f"{day} {MONTHS_RU[month]} — через {days_left} дней"
+
+        age_str = ""
+        if year:
+            age = datetime.now(tz=tz).year - year
+            age_str = f" ({age} лет)"
+
+        # Ищем напоминания для этого ДР в БД
+        remind_info = []
+        if db:
+            try:
+                import sqlite3 as _sq
+                from config import DB_PATH, UTC as _UTC
+                conn = _sq.connect(str(DB_PATH))
+                conn.row_factory = _sq.Row
+                # Ищем точное совпадение — имя должно быть после ": " и перед " —" или концом
+                rows = conn.execute(
+                    "SELECT next_run_utc_ts FROM reminders "
+                    "WHERE user_id=? AND enabled=1 AND ("
+                    "text LIKE ? OR text LIKE ?)",
+                    (user_id, f"%: {name} —%", f"%: {name}!%")
+                ).fetchall()
+                conn.close()
+                for r in rows:
+                    dt = datetime.fromtimestamp(r["next_run_utc_ts"], tz=_UTC).astimezone(tz)
+                    remind_info.append(f"    🔔 {dt.strftime('%d.%m %H:%M')}")
+            except Exception:
+                pass
+        lines.append(f"• {name}{age_str} — {when}")
+        lines += remind_info
+
+    await update.message.reply_text("\n".join(lines))
+
+
+async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/birthday_del Имя — удалить день рождения."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    name = " ".join(context.args or []).strip()
+    if not name:
+        await update.message.reply_text("Использование: /birthday_del Иван")
+        return
+
+    birthdays = _load()
+    before    = len(birthdays)
+    deleted = [b for b in _load() if b["name"].lower() == name.lower()]
+    birthdays = [b for b in birthdays if b["name"].lower() != name.lower()]
+
+    if len(birthdays) == before:
+        await update.message.reply_text(f"День рождения «{name}» не найден.")
+        return
+
+    _save(birthdays)
+
+    # Отключаем напоминания в БД
+    if deleted:
+        import sqlite3 as _sq
+        from config import DB_PATH as _DB
+        try:
+            conn = _sq.connect(str(_DB))
+            for b in deleted:
+                conn.execute(
+                    "UPDATE reminders SET enabled=0 WHERE user_id=? AND text LIKE ?",
+                    (user_id, f"%{b['name']}%")
+                )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            log.exception("birthday_del db cleanup: %r", e)
+
+    await update.message.reply_text(f"🗑 День рождения «{name}» удалён.")
+
+
+
+async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/birthday_edit Старое_имя поле=значение — редактировать день рождения.
+    
+    Примеры:
+    /birthday_edit Иван имя=Ваня
+    /birthday_edit Иван дата=20.05
+    /birthday_edit Иван имя=Ваня дата=20.05
+    """
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args = context.args or []
+    if not args:
+        await update.message.reply_text(
+            "Использование:\n"
+            "/birthday_edit Иван имя=Ваня\n"
+            "/birthday_edit ДР Мартышки имя=ДР Андрея\n"
+            "/birthday_edit Иван дата=20.05\n"
+            "/birthday_edit Иван имя=Ваня дата=20.05"
+        )
+        return
+
+    # Ищем поля вида ключ=значение — всё до первого из них это имя
+    import re as _re
+    full_text = " ".join(args).strip()
+    field_match = _re.search(r"\s+(имя|дата)=", full_text)
+    if not field_match:
+        await update.message.reply_text(
+            "Не найдены поля для изменения.\n"
+            "Пример: /birthday_edit ДР Мартышки имя=ДР Андрея"
+        )
+        return
+    old_name = full_text[:field_match.start()].strip()
+    params   = full_text[field_match.start():].strip()
+
+    birthdays = _load()
+    entry = next((b for b in birthdays if b["name"].lower() == old_name.lower()), None)
+    if not entry:
+        await update.message.reply_text(f"День рождения «{old_name}» не найден.\nСписок: /birthdays")
+        return
+
+    # Парсим параметры
+    import re
+    changes = []
+
+    # Новое имя
+    name_match = re.search(r"имя=(\S+)", params, re.IGNORECASE)
+    if name_match:
+        new_name = name_match.group(1).strip()
+        entry["name"] = new_name
+        changes.append(f"имя: {old_name} → {new_name}")
+
+    # Новая дата
+    date_match = re.search(r"дата=(\d{1,2})\.(\d{1,2})", params, re.IGNORECASE)
+    if date_match:
+        new_day   = int(date_match.group(1))
+        new_month = int(date_match.group(2))
+        try:
+            date(2000, new_month, new_day)
+        except ValueError:
+            await update.message.reply_text(f"Некорректная дата: {new_day}.{new_month:02d}")
+            return
+        old_date = f"{entry['day']}.{entry['month']:02d}"
+        entry["day"]   = new_day
+        entry["month"] = new_month
+        changes.append(f"дата: {old_date} → {new_day}.{new_month:02d}")
+
+    if not changes:
+        await update.message.reply_text(
+            "Не удалось распознать что менять.\n"
+            "Пример: /birthday_edit Иван имя=Ваня дата=20.05"
+        )
+        return
+
+    # Обновляем текст напоминания
+    entry["reminder_text"] = f"Сегодня:\n\n🎂 {entry['name']}"
+
+    _save(birthdays)
+
+    # Обновляем напоминание в БД — удаляем старое, создаём новое
+    db = context.application.bot_data.get("db")
+    if db:
+        from config import now_utc_ts, wake_poller, UTC
+        from zoneinfo import ZoneInfo
+        from utils import encode_yearly_spec
+
+        tz = TZ
+        try:
+            tz = ZoneInfo(await db.get_user_tz(user_id))
+        except Exception:
+            pass
+
+        fire_ts = _next_birthday_ts(entry["day"], entry["month"], tz)
+        spec    = encode_yearly_spec(entry["month"], entry["day"], "07:00")
+
+        # Создаём новое напоминание
+        await db.add_yearly(
+            chat_id=entry.get("chat_id", update.effective_chat.id),
+            user_id=user_id,
+            thread_id=entry.get("thread_id"),
+            text=entry["reminder_text"],
+            yearly_spec=spec,
+            next_run_utc_ts=fire_ts,
+            created_at_utc_ts=now_utc_ts(),
+        )
+        await wake_poller(context.application)
+
+    changes_str = "\n".join(f"  • {c}" for c in changes)
+    await update.message.reply_text(
+        f"✅ День рождения обновлён:\n{changes_str}\n\n"
+        f"Теперь: {entry['name']} — {entry['day']} {MONTHS_RU[entry['month']]}"
+    )
+
+
+async def cmd_birthday_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/birthday_remind Имя дней [ЧЧ:ММ] — напоминание за N дней до ДР.
+    
+    Примеры:
+    /birthday_remind Иван 3 — за 3 дня в 08:00
+    /birthday_remind Иван 7 10:00 — за 7 дней в 10:00
+    /birthday_remind Иван 0 09:00 — в день рождения в 09:00
+    """
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+
+    args = context.args or []
+    if len(args) < 2:
+        await update.message.reply_text(
+            "Использование:\n"
+            "/birthday_remind Иван 3 — за 3 дня в 08:00\n"
+            "/birthday_remind Иван 7 10:00 — за 7 дней в 10:00\n"
+            "/birthday_remind Иван 0 09:00 — в день рождения\n"
+            "/birthday_remind Папа 1 — за день до дня рождения"
+        )
+        return
+
+    # Парсим аргументы — имя может быть из нескольких слов
+    import re
+    full_text = " ".join(args).strip()
+
+    # Ищем время ЧЧ:ММ в конце
+    time_match = re.search(r"(\d{1,2}:\d{2})\s*$", full_text)
+    notify_time = "08:00"
+    if time_match:
+        notify_time = time_match.group(1)
+        full_text = full_text[:time_match.start()].strip()
+
+    # Ищем число дней (последнее число)
+    days_match = re.search(r"(\d+)\s*$", full_text)
+    if not days_match:
+        await update.message.reply_text("Не найдено количество дней. Пример: /birthday_remind Иван 3")
+        return
+
+    days_before = int(days_match.group(1))
+    name        = full_text[:days_match.start()].strip()
+
+    if not name:
+        await update.message.reply_text("Не указано имя.")
+        return
+
+    # Находим день рождения
+    birthdays = _load()
+    entry = next((b for b in birthdays if b["name"].lower() == name.lower()), None)
+    if not entry:
+        await update.message.reply_text(
+            f"День рождения «{name}» не найден.\n"
+            f"Список: /birthdays"
+        )
+        return
+
+    # Вычисляем дату напоминания
+    from config import now_utc_ts, wake_poller, UTC
+    from zoneinfo import ZoneInfo
+    from utils import encode_yearly_spec
+
+    db = context.application.bot_data.get("db")
+    tz = TZ
+    if db:
+        try:
+            tz = ZoneInfo(await db.get_user_tz(user_id))
+        except Exception:
+            pass
+
+    day   = entry["day"]
+    month = entry["month"]
+    h, m  = map(int, notify_time.split(":"))
+
+    now_local = datetime.now(tz=tz)
+    year      = now_local.year
+
+    # Находим следующую дату ДР
+    try:
+        bd = datetime(year, month, day, h, m, tzinfo=tz) - timedelta(days=days_before)
+    except ValueError:
+        bd = datetime(year, 2, 28, h, m, tzinfo=tz) - timedelta(days=days_before)
+
+    if bd <= now_local:
+        year += 1
+        try:
+            bd = datetime(year, month, day, h, m, tzinfo=tz) - timedelta(days=days_before)
+        except ValueError:
+            bd = datetime(year, 2, 28, h, m, tzinfo=tz) - timedelta(days=days_before)
+
+    fire_ts   = int(bd.astimezone(UTC).timestamp())
+    chat_id   = update.effective_chat.id
+    thread_id = getattr(update.effective_message, "message_thread_id", None)
+
+    # Текст напоминания
+    if days_before == 0:
+        remind_text = f"Сегодня:\n\n🎂 {name}"
+    elif days_before == 1:
+        remind_text = f"🎂 Завтра день рождения: {name}! ({day} {MONTHS_RU[month]})"
+    else:
+        remind_text = f"🎂 Через {days_before} дней день рождения: {name} ({day} {MONTHS_RU[month]})"
+
+    if db:
+        # Создаём ежегодное напоминание
+        # Дата напоминания = ДР - days_before дней
+        remind_month = bd.month
+        remind_day   = bd.day
+        spec = encode_yearly_spec(remind_month, remind_day, notify_time)
+        rid  = await db.add_yearly(
+            chat_id=chat_id,
+            user_id=user_id,
+            thread_id=thread_id,
+            text=remind_text,
+            yearly_spec=spec,
+            next_run_utc_ts=fire_ts,
+            created_at_utc_ts=now_utc_ts(),
+        )
+        await wake_poller(context.application)
+
+        days_left = (bd.date() - now_local.date()).days
+        if days_left == 0:
+            when = "сегодня"
+        elif days_left == 1:
+            when = "завтра"
+        else:
+            when = f"через {days_left} дней"
+
+        await update.message.reply_text(
+            f"✅ Напоминание #{rid} создано!\n"
+            f"👤 {name} — {day} {MONTHS_RU[month]}\n"
+            f"⏰ За {days_before} дн. в {notify_time}\n"
+            f"📅 Первое напоминание: {when} ({bd.strftime('%d.%m.%Y')})"
+        )
+        log.info("birthday_remind | id=%s user=%s name=%s days_before=%s", rid, user_id, name, days_before)
+    else:
+        await update.message.reply_text("❌ БД недоступна.")
+
+# ── Регистрация ───────────────────────────────────────────────────────────────
+
+def setup(app: Application) -> None:
+    app.add_handler(CommandHandler("birthday_add",    cmd_birthday_add))
+    app.add_handler(CommandHandler("birthdays",       cmd_birthdays))
+    app.add_handler(CommandHandler("birthday_del",    cmd_birthday_del))
+    app.add_handler(CommandHandler("birthday_edit",   cmd_birthday_edit))
+    app.add_handler(CommandHandler("birthday_remind", cmd_birthday_remind))
+    log.info("birthday_addon | registered: /birthday_add /birthdays /birthday_del /birthday_edit /birthday_remind")
+
+
+# ═══ Ежедневная автопроверка ДР ═══
+
+_birthday_auto_state_path = __import__("pathlib").Path("/root/telegram_bot/Data/birthday_auto.json")
+
+async def check_birthdays_daily(app) -> None:
+    """Автопроверка ДР — вызывается job_queue ежедневно в 07:30."""
+    import json
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    TZ_check = ZoneInfo("Europe/Moscow")
+    now = datetime.now(tz=TZ_check)
+
+
+    try:
+        st = json.loads(_birthday_auto_state_path.read_text()) if _birthday_auto_state_path.exists() else {}
+    except Exception:
+        st = {}
+
+    today_str = now.strftime("%Y-%m-%d")
+    if st.get("last", "").startswith(today_str):
+        return
+
+    # Загрузить birthdays
+    bdays_path = __import__("pathlib").Path("/root/telegram_bot/Data/birthdays.json")
+    try:
+        bdays = json.loads(bdays_path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(bdays, list):
+        return
+
+    today_bdays = [b for b in bdays if b.get("day") == now.day and b.get("month") == now.month]
+    if not today_bdays:
+        st["last"] = today_str
+        _birthday_auto_state_path.write_text(json.dumps(st))
+        return
+
+    RU_M = {1:"января",2:"февраля",3:"марта",4:"апреля",5:"мая",6:"июня",
+            7:"июля",8:"августа",9:"сентября",10:"октября",11:"ноября",12:"декабря"}
+    lines = ["\U0001f382 <b>Сегодня:</b>", ""]
+    for b in today_bdays:
+        name = b.get("name", "?")
+        year = b.get("birth_year")
+        age_str = f" ({now.year - year} лет)" if year else ""
+        lines.append(f"\U0001f382 {name}{age_str}")
+    text = "\n".join(lines)
+
+    # Отправить в чат из birthdays.json
+    chat_ids_sent = set()
+    for b in today_bdays:
+        cid = b.get("chat_id")
+        tid = b.get("thread_id")
+        if cid and cid not in chat_ids_sent:
+            try:
+                await app.bot.send_message(
+                    chat_id=cid,
+                    message_thread_id=tid,
+                    text=text,
+                    parse_mode="HTML",
+                )
+                chat_ids_sent.add(cid)
+            except Exception as e:
+                __import__("logging").getLogger("birthday_auto").error("send error: %r", e)
+
+    st["last"] = today_str
+    _birthday_auto_state_path.write_text(json.dumps(st))
+
+
+async def schedule_birthday_check(app: Application) -> None:
+    """Запускает фоновую задачу проверки ДР каждый день в 07:30 MSK."""
+    import asyncio
+    from datetime import datetime as _dt
+
+    async def _loop():
+        while True:
+            now = _dt.now(tz=TZ)
+            target = now.replace(hour=7, minute=30, second=0, microsecond=0)
+            if now >= target:
+                target = target + __import__("datetime").timedelta(days=1)
+            wait = (target - now).total_seconds()
+            log.info("birthday_check | next run in %.0f seconds (%s)", wait, target.strftime("%d.%m %H:%M"))
+            await asyncio.sleep(wait)
+            try:
+                await check_birthdays_daily(app)
+            except Exception as e:
+                log.exception("birthday_check error: %r", e)
+
+    app.bot_data["birthday_check_task"] = asyncio.create_task(_loop())
+    log.info("birthday_addon | scheduled daily check at 07:30")

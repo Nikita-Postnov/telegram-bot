@@ -1,0 +1,275 @@
+"""
+test_parsers.py — unit-тесты для bot_parsers.py
+
+Запуск: cd /root/telegram_bot && ./venv/bin/python -m pytest test_parsers.py -v
+"""
+from __future__ import annotations
+
+import pytest
+from datetime import datetime, timedelta, time
+from zoneinfo import ZoneInfo
+
+TZ = ZoneInfo("Europe/Moscow")
+
+
+# ── Helpers ──────────────────────────────────────────────
+
+def _now():
+    return datetime.now(tz=TZ)
+
+
+# ── parse_natural_when_and_text ──────────────────────────
+
+from bot_parsers import parse_natural_when_and_text
+
+
+class TestParseNaturalOnce:
+    """Одноразовые напоминания."""
+
+    def test_iso_date_time(self):
+        dt, text = parse_natural_when_and_text(
+            ["2026-12-31", "23:59", "Новый", "год"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        assert dt.year == 2026 and dt.month == 12 and dt.day == 31
+        assert dt.hour == 23 and dt.minute == 59
+        assert text == "Новый год"
+
+    def test_iso_date_no_time(self):
+        dt, text = parse_natural_when_and_text(
+            ["2026-12-25", "Рождество"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        assert dt.month == 12 and dt.day == 25
+        assert dt.hour == 12  # default time
+        assert text == "Рождество"
+
+    def test_through_minutes(self):
+        before = _now()
+        dt, text = parse_natural_when_and_text(
+            ["через", "30", "минут", "тест"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        after = _now()
+        expected_min = before + timedelta(minutes=30)
+        expected_max = after + timedelta(minutes=30)
+        assert expected_min <= dt <= expected_max
+        assert text == "тест"
+
+    def test_through_hours(self):
+        before = _now()
+        dt, text = parse_natural_when_and_text(
+            ["через", "2", "часа", "встреча"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        diff = (dt - _now()).total_seconds()
+        assert 7100 < diff < 7300  # ~2 hours
+        assert text == "встреча"
+
+    def test_through_half_hour(self):
+        before = _now()
+        dt, text = parse_natural_when_and_text(
+            ["через", "полчаса", "кофе"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        diff = (dt - before).total_seconds()
+        assert 1790 < diff < 1810
+        assert text == "кофе"
+
+    def test_through_one_and_half_hours(self):
+        before = _now()
+        dt, text = parse_natural_when_and_text(
+            ["через", "полтора", "часа", "обед"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        diff = (dt - before).total_seconds()
+        assert 5390 < diff < 5410  # ~90 min
+        assert text == "обед"
+
+    def test_through_week(self):
+        before = _now()
+        dt, text = parse_natural_when_and_text(
+            ["через", "неделю", "проверка"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        diff = (dt - before).total_seconds()
+        assert 604700 < diff < 604900  # ~7 days
+        assert text == "проверка"
+
+    def test_through_n_weeks(self):
+        before = _now()
+        dt, text = parse_natural_when_and_text(
+            ["через", "2", "недели", "дедлайн"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        diff = (dt - before).total_seconds()
+        assert 1209500 < diff < 1209700
+        assert text == "дедлайн"
+
+    def test_empty_args_raises(self):
+        with pytest.raises(ValueError):
+            parse_natural_when_and_text(
+                [], default_text="", require_text=True, user_tz=TZ,
+            )
+
+    def test_no_text_raises(self):
+        with pytest.raises(ValueError):
+            parse_natural_when_and_text(
+                ["через", "5", "минут"],
+                default_text="", require_text=True, user_tz=TZ,
+            )
+
+    def test_default_text_used(self):
+        dt, text = parse_natural_when_and_text(
+            ["через", "5", "минут"],
+            default_text="fallback", require_text=True, user_tz=TZ,
+        )
+        assert text == "fallback"
+
+    def test_in_english(self):
+        before = _now()
+        dt, text = parse_natural_when_and_text(
+            ["in", "10", "minutes", "test"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        diff = (dt - before).total_seconds()
+        assert 590 < diff < 610
+        assert text == "test"
+
+
+# ── parse_every_interval_and_text ────────────────────────
+
+from bot_parsers import parse_every_interval_and_text
+
+
+class TestParseEveryInterval:
+    """Повторяющиеся интервальные напоминания."""
+
+    def test_every_30_minutes(self):
+        sec, anchor, text = parse_every_interval_and_text(
+            ["каждые", "30", "минут", "пить", "воду"],
+            default_text="", require_text=True,
+        )
+        assert sec == 1800
+        assert text == "пить воду"
+
+    def test_every_hour(self):
+        sec, anchor, text = parse_every_interval_and_text(
+            ["каждый", "час", "разминка"],
+            default_text="", require_text=True,
+        )
+        assert sec == 3600
+        assert text == "разминка"
+
+    def test_every_2_hours(self):
+        sec, anchor, text = parse_every_interval_and_text(
+            ["каждые", "2", "часа", "перерыв"],
+            default_text="", require_text=True,
+        )
+        assert sec == 7200
+        assert text == "перерыв"
+
+    def test_every_day(self):
+        sec, anchor, text = parse_every_interval_and_text(
+            ["каждый", "день", "зарядка"],
+            default_text="", require_text=True,
+        )
+        assert sec == 86400
+        assert text == "зарядка"
+
+    def test_no_text_raises(self):
+        with pytest.raises(ValueError):
+            parse_every_interval_and_text(
+                ["каждые", "5", "минут"],
+                default_text="", require_text=True,
+            )
+
+
+# ── parse_weekly_weekday_time_and_text ───────────────────
+
+from bot_parsers import parse_weekly_weekday_time_and_text
+
+
+class TestParseWeekly:
+    """Еженедельные напоминания по дню недели."""
+
+    def test_sunday(self):
+        wd, t, text = parse_weekly_weekday_time_and_text(
+            ["каждое", "воскресенье", "10:00", "уборка"],
+            default_text="", require_text=True,
+        )
+        assert wd == 6  # Sunday
+        assert t == time(10, 0)
+        assert text == "уборка"
+
+    def test_monday_short(self):
+        wd, t, text = parse_weekly_weekday_time_and_text(
+            ["каждый", "пн", "09:00", "планёрка"],
+            default_text="", require_text=True,
+        )
+        assert wd == 0  # Monday
+        assert t == time(9, 0)
+        assert text == "планёрка"
+
+
+# ── parse_multi_weekly_time_and_text ─────────────────────
+
+from bot_parsers import parse_multi_weekly_time_and_text
+
+
+class TestParseMultiWeekly:
+    """Напоминания по нескольким дням недели."""
+
+    def test_mon_wed_fri(self):
+        weekdays, t, text = parse_multi_weekly_time_and_text(
+            ["каждые", "пн,ср,пт", "09:00", "тренировка"],
+            default_text="", require_text=True,
+        )
+        assert sorted(weekdays) == [0, 2, 4]
+        assert t == time(9, 0)
+        assert text == "тренировка"
+
+
+# ── parse_monthly_day_time_and_text ──────────────────────
+
+from bot_parsers import parse_monthly_day_time_and_text
+
+
+class TestParseMonthly:
+    """Ежемесячные напоминания."""
+
+    def test_15th(self):
+        day, t, text = parse_monthly_day_time_and_text(
+            ["каждый", "15", "числа", "10:00", "аренда"],
+            default_text="", require_text=True,
+        )
+        assert day == 15
+        assert t == time(10, 0)
+        assert text == "аренда"
+
+
+# ── parse_yearly_spec_and_text ───────────────────────────
+
+from bot_parsers import parse_yearly_spec_and_text
+
+
+class TestParseYearly:
+    """Ежегодные напоминания."""
+
+    def test_new_year(self):
+        mo, day, t, text = parse_yearly_spec_and_text(
+            ["каждый", "год", "1", "января", "12:00", "Новый", "год"],
+            default_text="", require_text=True,
+        )
+        assert mo == 1 and day == 1
+        assert t == time(12, 0)
+        assert text == "Новый год"
+
+    def test_march_8(self):
+        mo, day, t, text = parse_yearly_spec_and_text(
+            ["каждый", "год", "8", "марта", "09:00", "поздравить"],
+            default_text="", require_text=True,
+        )
+        assert mo == 3 and day == 8
+        assert t == time(9, 0)
+        assert text == "поздравить"
