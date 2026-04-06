@@ -237,10 +237,22 @@ async def cmd_ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_tz = _user_tz(context.application.bot_data, int(user.id)) if user else TZ
     now_local = datetime.now(tz=user_tz)
     now_utc = datetime.now(tz=UTC)
+    import subprocess as _sp
+    _raw = _sp.run(["systemctl", "show", "united_bot", "--property=ActiveEnterTimestamp"],
+                   capture_output=True, text=True).stdout.strip()
+    _since = _raw.split("=", 1)[-1].strip() if "=" in _raw else "?"
+    try:
+        _started = datetime.strptime(_since.rsplit(" ", 1)[0], "%a %Y-%m-%d %H:%M:%S")
+        _delta = now_local.replace(tzinfo=None) - _started
+        _h, _r = divmod(int(_delta.total_seconds()), 3600)
+        _up = f"{_h}ч {_r // 60}м"
+    except Exception:
+        _up = _since
     text = "\n".join([
-        "✅ OK",
+        "✅  OK",
         f"Local: {now_local.strftime('%Y-%m-%d %H:%M:%S')} ({user_tz.key})",
         f"UTC:   {now_utc.strftime('%Y-%m-%d %H:%M:%S')} (UTC)",
+        f"Uptime: {_up}",
     ])
     await send_to_context(update, context, text)
 
