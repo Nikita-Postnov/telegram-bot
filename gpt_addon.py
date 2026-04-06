@@ -268,8 +268,10 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not is_allowed(user_id, context.bot_data):
         return
     if not _is_chat_active(context, user_id):
+        log.info("on_message | user=%s | chat NOT active, skip", user_id)
         return
     text = (update.effective_message.text or "").strip()
+    log.info("on_message | user=%s | chat ACTIVE, processing: %r", user_id, text[:30])
     if not text or text.startswith("/"):
         return
     msg = await update.message.reply_text("⏳ Думаю...")
@@ -448,5 +450,5 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("gpt_model",    cmd_gpt_model))
     app.add_handler(CommandHandler("translate",   cmd_translate))
     app.add_handler(CommandHandler("summarize",   cmd_summarize))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message), group=-1)
     log.info("gpt_addon | registered: /gpt /chat /chat_clear /chat_off /chat_system /gpt_model")
