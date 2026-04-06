@@ -16,3 +16,7 @@ if [ "$FILE_COUNT" -lt 3 ]; then send_tg "Бэкап $DATE не создан (ф
 find /root/telegram_bot/Data/backups -maxdepth 1 -type d -mtime +7 -exec rm -rf {} +
 send_tg "Бэкап $DATE: $FILE_COUNT файлов, БД OK"
 echo "Backup done: $BACKUP_DIR"
+
+# Ротация: удаляем бэкапы старше 5 дней
+find /root/telegram_bot/Data/backups -mindepth 1 -maxdepth 1 -type d -mtime +5 -exec rm -rf {} \;
+echo "[$(date)] Cleanup: removed backups older than 5 days"
