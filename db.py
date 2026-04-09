@@ -33,6 +33,8 @@ class ReminderRow:
     created_at_utc_ts: int
     source: str = "tg"
     vk_peer_id: Optional[int] = None
+    attachment_file_id: Optional[str] = None
+    attachment_type: Optional[str] = None
 
 
 class Db:
@@ -68,6 +70,8 @@ class Db:
             created_at_utc_ts=int(r["created_at_utc_ts"]),
             source=str(r["source"]) if "source" in keys else "tg",
             vk_peer_id=int(r["vk_peer_id"]) if "vk_peer_id" in keys and r["vk_peer_id"] is not None else None,
+            attachment_file_id=str(r["attachment_file_id"]) if "attachment_file_id" in keys and r["attachment_file_id"] is not None else None,
+            attachment_type=str(r["attachment_type"]) if "attachment_type" in keys and r["attachment_type"] is not None else None,
         )
 
     def _exec_fetchall(self, sql: str, params: tuple) -> list:
@@ -131,6 +135,11 @@ class Db:
                 self._exec,
                 "CREATE INDEX IF NOT EXISTS idx_reminders_chat ON reminders(chat_id, enabled);",
             )
+            for _col, _def in [("attachment_file_id", "TEXT NULL"), ("attachment_type", "TEXT NULL")]:
+                try:
+                    await asyncio.to_thread(self._exec, f"ALTER TABLE reminders ADD COLUMN {_col} {_def};")
+                except Exception:
+                    pass
             await asyncio.to_thread(
                 self._exec,
                 """
@@ -285,8 +294,9 @@ class Db:
     _INSERT_SQL = (
         "INSERT INTO reminders "
         "(chat_id, user_id, thread_id, text, kind, interval_seconds, weekday_time_hhmm, "
-        "next_run_utc_ts, enabled, created_at_utc_ts, source, vk_peer_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?);"
+        "next_run_utc_ts, enabled, created_at_utc_ts, source, vk_peer_id, "
+        "attachment_file_id, attachment_type) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?);"
     )
 
     @staticmethod
@@ -304,84 +314,98 @@ class Db:
         self, chat_id: int, user_id: int, thread_id: Optional[int],
         text: str, next_run_utc_ts: int, created_at_utc_ts: int,
         source: str = "tg", vk_peer_id: Optional[int] = None,
+        attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
         vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_ONCE, None, None,
             next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+            attachment_file_id, attachment_type,
         ))
 
     async def add_every(
         self, chat_id: int, user_id: int, thread_id: Optional[int],
         text: str, interval_seconds: int, next_run_utc_ts: int, created_at_utc_ts: int,
         source: str = "tg", vk_peer_id: Optional[int] = None,
+        attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
         vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_EVERY, interval_seconds, None,
             next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+            attachment_file_id, attachment_type,
         ))
 
     async def add_weekdays(
         self, chat_id: int, user_id: int, thread_id: Optional[int],
         text: str, weekday_time_hhmm: str, next_run_utc_ts: int, created_at_utc_ts: int,
         source: str = "tg", vk_peer_id: Optional[int] = None,
+        attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
         vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_WEEKDAYS, None, weekday_time_hhmm,
             next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+            attachment_file_id, attachment_type,
         ))
 
     async def add_weekly(
         self, chat_id: int, user_id: int, thread_id: Optional[int],
         text: str, weekly_spec: str, next_run_utc_ts: int, created_at_utc_ts: int,
         source: str = "tg", vk_peer_id: Optional[int] = None,
+        attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
         vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_WEEKLY, None, weekly_spec,
             next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+            attachment_file_id, attachment_type,
         ))
 
     async def add_monthly(
         self, chat_id: int, user_id: int, thread_id: Optional[int],
         text: str, monthly_spec: str, next_run_utc_ts: int, created_at_utc_ts: int,
         source: str = "tg", vk_peer_id: Optional[int] = None,
+        attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
         vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_MONTHLY, None, monthly_spec,
             next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+            attachment_file_id, attachment_type,
         ))
 
     async def add_yearly(
         self, chat_id: int, user_id: int, thread_id: Optional[int],
         text: str, yearly_spec: str, next_run_utc_ts: int, created_at_utc_ts: int,
         source: str = "tg", vk_peer_id: Optional[int] = None,
+        attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
         vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_YEARLY, None, yearly_spec,
             next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+            attachment_file_id, attachment_type,
         ))
 
     async def add_multi_weekly(
         self, chat_id: int, user_id: int, thread_id: Optional[int],
         text: str, multi_weekly_spec: str, next_run_utc_ts: int, created_at_utc_ts: int,
         source: str = "tg", vk_peer_id: Optional[int] = None,
+        attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
         vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_MULTI_WEEKLY, None, multi_weekly_spec,
             next_run_utc_ts, created_at_utc_ts, source, vk_pid,
+            attachment_file_id, attachment_type,
         ))
 
     # -- updates -------------------------------------------------------

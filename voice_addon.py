@@ -195,6 +195,58 @@ async def _ai_response(text: str, context: ContextTypes.DEFAULT_TYPE) -> str:
         return f"❌ Ошибка AI: {e}"
 
 
+
+def _is_transient_tg_error(exc: Exception) -> bool:
+    name = type(exc).__name__
+    try:
+        text = f"{name}: {repr(exc)}"
+    except Exception:
+        text = name
+    return (
+        name in {"NetworkError", "TimedOut", "RetryAfter"}
+        or "httpx.ConnectError" in text
+        or "ConnectError" in text
+    )
+
+
+async def _safe_reply_text(message, text_value: str, **kwargs):
+    try:
+        return await message.reply_text(text_value, **kwargs)
+    except Exception as e:
+        if _is_transient_tg_error(e):
+            try:
+                log.warning("voice safe reply skipped: %r", e)
+            except Exception:
+                pass
+            return None
+        raise
+
+
+async def _safe_send_or_edit(message, msg, text_value: str, **kwargs):
+    if msg is not None:
+        try:
+            await msg.edit_text(text_value, **kwargs)
+            return msg
+        except Exception as e:
+            if not _is_transient_tg_error(e):
+                raise
+            try:
+                log.warning("voice safe edit failed, fallback to reply: %r", e)
+            except Exception:
+                pass
+
+    try:
+        return await message.reply_text(text_value, **kwargs)
+    except Exception as e:
+        if _is_transient_tg_error(e):
+            try:
+                log.warning("voice fallback reply skipped: %r", e)
+            except Exception:
+                pass
+            return msg
+        raise
+
+
 async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     message = update.message
@@ -212,7 +264,7 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text("❌ Голосовое слишком длинное (макс 5 минут).")
         return
 
-    msg = await message.reply_text("🎤 Слушаю...")
+    msg = await _safe_reply_text(message, "🎤 Слушаю...")
     tmp_path = None
 
     try:
@@ -221,11 +273,11 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             tmp_path = tmp.name
         await tg_file.download_to_drive(tmp_path)
 
-        await msg.edit_text("🎤 Распознаю речь...")
+        msg = await _safe_send_or_edit(message, msg, "🎤 Распознаю речь...")
         text = await _transcribe(tmp_path)
 
         if not text:
-            await msg.edit_text("❌ Не удалось распознать речь.")
+            msg = await _safe_send_or_edit(message, msg, "❌ Не удалось распознать речь.")
             return
 
         log.info("voice transcribed | user=%s | text=%r", user.id, text[:100])
@@ -233,7 +285,7 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         cmd = _detect_command(text)
 
         if cmd:
-            await msg.edit_text(
+            msg = await _safe_send_or_edit(message, msg, 
                 f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n⚡ Выполняю: <code>{_safe_html(cmd)}</code>",
                 parse_mode=ParseMode.HTML,
             )
@@ -270,17 +322,17 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                             if weather and weather[0].islower():
                                 weather = weather[0].upper() + weather[1:]
 
-                            await msg.edit_text(
+                            msg = await _safe_send_or_edit(message, msg, 
                                 f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n🌤 {_safe_html(weather)}",
                                 parse_mode=ParseMode.HTML,
                             )
                         else:
-                            await msg.edit_text(
+                            msg = await _safe_send_or_edit(message, msg, 
                                 f"⚠️ Не удалось получить погоду для {_safe_html(city)}",
                                 parse_mode=ParseMode.HTML,
                             )
                 except Exception as e:
-                    await msg.edit_text(
+                    msg = await _safe_send_or_edit(message, msg, 
                         f"⚠️ Ошибка погоды: <code>{_safe_html(e)}</code>",
                         parse_mode=ParseMode.HTML,
                     )
@@ -295,24 +347,24 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     context,
                     keep_history=False,
                 )
-                await msg.edit_text(
+                msg = await _safe_send_or_edit(message, msg, 
                     f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n💬 {_safe_html(answer)}",
                     parse_mode=ParseMode.HTML,
                 )
         else:
-            await msg.edit_text(
+            msg = await _safe_send_or_edit(message, msg, 
                 f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n⏳ Думаю...",
                 parse_mode=ParseMode.HTML,
             )
             answer = await _ai_response(text, context)
-            await msg.edit_text(
+            msg = await _safe_send_or_edit(message, msg, 
                 f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n💬 {_safe_html(answer)}",
                 parse_mode=ParseMode.HTML,
             )
 
     except Exception as e:
         log.exception("on_voice error: %r", e)
-        await msg.edit_text(f"❌ Ошибка: {_safe_html(e)}")
+        msg = await _safe_send_or_edit(message, msg, f"❌ Ошибка: {_safe_html(e)}")
 
     finally:
         try:

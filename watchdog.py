@@ -63,7 +63,7 @@ def _is_service_active(name: str) -> bool:
         return True  # не бьём тревогу если systemctl недоступен
 
 
-_HEALTHCHECK_PATH = Path("/root/telegram_bot/healthcheck.txt")
+_HEALTHCHECK_PATH = Path("/root/telegram_bot/Data/healthcheck.txt")
 _HEALTHCHECK_MAX_AGE = 300  # 5 minutes
 
 
