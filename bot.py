@@ -214,6 +214,18 @@ def build_app(token: str) -> Application:
     app.add_handler(CommandHandler("backup", cmd_backup))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_edit_text_message))
 
+    import bug_addon
+    bug_addon.register(app)
+    import testdata_addon
+    testdata_addon.register(app)
+    import bva_equiv_addon
+    bva_equiv_addon.register(app)
+    import pairwise_addon
+    pairwise_addon.register(app)
+    import idea_addon
+    idea_addon.register(app)
+    import rewrite_addon
+    rewrite_addon.register(app)
     import catchall_addon
     catchall_addon.setup(app, group=1)
     app.add_error_handler(on_error)

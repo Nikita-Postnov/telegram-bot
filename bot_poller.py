@@ -59,13 +59,32 @@ async def poller(app: Application) -> None:
 
                     # Send with snooze buttons (NEW)
                     try:
-                        await bot.send_message(
-                            chat_id=r.chat_id,
-                            text=r.text,
-                            message_thread_id=r.thread_id,
-                            disable_web_page_preview=True,
-                            reply_markup=kb,
-                        )
+                        _fid = getattr(r, "attachment_file_id", None)
+                        _ftype = getattr(r, "attachment_type", None)
+                        if _fid and _ftype == "photo":
+                            await bot.send_photo(
+                                chat_id=r.chat_id, photo=_fid,
+                                caption=r.text or None,
+                                message_thread_id=r.thread_id, reply_markup=kb,
+                            )
+                        elif _fid and _ftype == "document":
+                            await bot.send_document(
+                                chat_id=r.chat_id, document=_fid,
+                                caption=r.text or None,
+                                message_thread_id=r.thread_id, reply_markup=kb,
+                            )
+                        elif _fid and _ftype == "video":
+                            await bot.send_video(
+                                chat_id=r.chat_id, video=_fid,
+                                caption=r.text or None,
+                                message_thread_id=r.thread_id, reply_markup=kb,
+                            )
+                        else:
+                            await bot.send_message(
+                                chat_id=r.chat_id, text=r.text,
+                                message_thread_id=r.thread_id,
+                                disable_web_page_preview=True, reply_markup=kb,
+                            )
                         logging.info(
                             "send | id=%s chat_id=%s user_id=%s thread_id=%s kind=%s",
                             r.id, r.chat_id, r.user_id, r.thread_id, r.kind,

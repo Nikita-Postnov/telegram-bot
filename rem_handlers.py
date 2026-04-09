@@ -215,6 +215,18 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     args = context.args
     reply_src = getattr(ctx.message, "reply_to_message", None)
     replied_text = _message_text_or_caption(reply_src)
+    _attachment_file_id = None
+    _attachment_type = None
+    if reply_src:
+        if reply_src.photo:
+            _attachment_file_id = reply_src.photo[-1].file_id
+            _attachment_type = "photo"
+        elif reply_src.document:
+            _attachment_file_id = reply_src.document.file_id
+            _attachment_type = "document"
+        elif reply_src.video:
+            _attachment_file_id = reply_src.video.file_id
+            _attachment_type = "video"
     db: Db = context.application.bot_data["db"]
     created = now_utc_ts()
     user_tz = _user_tz(context.application.bot_data, ctx.user_id)
@@ -234,6 +246,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 chat_id=ctx.chat_id, user_id=ctx.user_id, thread_id=ctx.thread_id,
                 text=yearly_text, yearly_spec=spec,
                 next_run_utc_ts=next_utc, created_at_utc_ts=created,
+                attachment_file_id=_attachment_file_id, attachment_type=_attachment_type,
             )
             await wake_poller(context.application)
             await send_to_context(
@@ -268,6 +281,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 chat_id=ctx.chat_id, user_id=ctx.user_id, thread_id=ctx.thread_id,
                 text=text, interval_seconds=int(sec),
                 next_run_utc_ts=next_utc, created_at_utc_ts=created,
+                attachment_file_id=_attachment_file_id, attachment_type=_attachment_type,
             )
             await wake_poller(context.application)
             await send_to_context(
@@ -292,6 +306,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 chat_id=ctx.chat_id, user_id=ctx.user_id, thread_id=ctx.thread_id,
                 text=monthly_text, monthly_spec=spec,
                 next_run_utc_ts=next_utc, created_at_utc_ts=created,
+                attachment_file_id=_attachment_file_id, attachment_type=_attachment_type,
             )
             await wake_poller(context.application)
             await send_to_context(
@@ -318,6 +333,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 chat_id=ctx.chat_id, user_id=ctx.user_id, thread_id=ctx.thread_id,
                 text=mw_text, multi_weekly_spec=spec,
                 next_run_utc_ts=next_utc, created_at_utc_ts=created,
+                attachment_file_id=_attachment_file_id, attachment_type=_attachment_type,
             )
             await send_to_context(
                 update,
@@ -352,6 +368,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 chat_id=ctx.chat_id, user_id=ctx.user_id, thread_id=ctx.thread_id,
                 text=weekly_text, weekly_spec=spec,
                 next_run_utc_ts=next_utc, created_at_utc_ts=created,
+                attachment_file_id=_attachment_file_id, attachment_type=_attachment_type,
             )
             await wake_poller(context.application)
             await send_to_context(
@@ -537,6 +554,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         text=final_text,
         next_run_utc_ts=int(dt_local.astimezone(UTC).timestamp()),
         created_at_utc_ts=created,
+        attachment_file_id=_attachment_file_id, attachment_type=_attachment_type,
     )
     await wake_poller(context.application)
     import undo_addon

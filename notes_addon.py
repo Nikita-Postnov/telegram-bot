@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import asyncio
 import re
 from datetime import datetime
 from pathlib import Path
@@ -66,6 +67,42 @@ def _next_id(notes: list[dict]) -> int:
 def _extract_tags(text: str) -> list[str]:
     return list({t.lower() for t in re.findall(r"#(\w+)", text)})
 
+
+
+async def _ai_suggest_tags(text: str) -> list[str]:
+    """Предлагает теги через Groq если пользователь не указал их сам."""
+    try:
+        from groq import AsyncGroq
+        import asyncio as _asyncio
+        with open("/root/telegram_bot/Data/groq_key.txt") as fh:
+            key = fh.read().strip()
+        client = AsyncGroq(api_key=key, timeout=10.0)
+        resp = await _asyncio.wait_for(
+            client.chat.completions.create(
+                model="llama-3.3-70b-versatile",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Придумай 1-3 коротких тега на русском языке для заметки. "
+                            "Теги — одно слово, строчными буквами, без #. "
+                            "Верни ТОЛЬКО теги через запятую, без пояснений. "
+                            "Пример: работа, задача, срочно"
+                        )
+                    },
+                    {"role": "user", "content": text[:500]}
+                ],
+                max_tokens=30,
+                temperature=0.3,
+            ),
+            timeout=12.0,
+        )
+        raw = resp.choices[0].message.content.strip()
+        tags = [t.strip().lower().replace("#", "").replace(" ", "_")
+                for t in raw.split(",") if t.strip()]
+        return [t for t in tags if t and len(t) <= 30][:3]
+    except Exception:
+        return []
 
 def _clean_text(text: str) -> str:
     """Текст без тегов для отображения."""
@@ -133,12 +170,46 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     import undo_addon
     undo_addon.record(user_id, "note_create", {"id": note["id"]}, f"Заметка #{note['id']}: {text[:40]}")
 
-    tags_str = " ".join(f"#{t}" for t in tags) if tags else "без тегов"
-    await update.message.reply_text(
-        f"📝 Заметка #{note['id']} сохранена\n"
-        f"Теги: {tags_str}",
-        reply_markup=_notes_keyboard(note["id"], False),
-    )
+    if tags:
+        tags_str = " ".join(f"#{t}" for t in tags)
+        await update.message.reply_text(
+            f"📝 Заметка #{note['id']} сохранена\n"
+            f"Теги: {tags_str}",
+            reply_markup=_notes_keyboard(note["id"], False),
+        )
+    else:
+        sent = await update.message.reply_text(
+            f"📝 Заметка #{note['id']} сохранена\n"
+            f"Теги: определяю...",
+            reply_markup=_notes_keyboard(note["id"], False),
+        )
+        ai_tags = await _ai_suggest_tags(text)
+        if ai_tags:
+            notes2 = _load()
+            for n in notes2:
+                if n["id"] == note["id"]:
+                    n["tags"] = ai_tags
+                    break
+            _save(notes2)
+            tags_str = " ".join(f"#{t}" for t in ai_tags)
+            try:
+                await sent.edit_text(
+                    f"📝 Заметка #{note['id']} сохранена\n"
+                    f"Теги: {tags_str} ✨",
+                    reply_markup=_notes_keyboard(note["id"], False),
+                )
+            except Exception:
+                pass
+        else:
+            try:
+                await sent.edit_text(
+                    f"📝 Заметка #{note['id']} сохранена\n"
+                    f"Теги: без тегов",
+                    reply_markup=_notes_keyboard(note["id"], False),
+                )
+            except Exception:
+                pass
+
     log.info("note created | id=%s user=%s tags=%s", note["id"], user_id, tags)
 
 

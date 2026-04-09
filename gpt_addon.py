@@ -60,28 +60,64 @@ def _active_provider() -> str:
     return "none"
 
 
-# ── Хранилище состояния ───────────────────────────────────────────────────────
+# ── Хранилище состояния (персистентное) ──────────────────────────────────────
+import json as _json
+from pathlib import Path as _Path
 
-def _get_history(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> list:
-    return context.bot_data.setdefault("gpt_history", {}).setdefault(user_id, [])
+_CHAT_DB_PATH = _Path("/root/telegram_bot/Data/chat_history.json")
+_MAX_HISTORY = 20
 
-def _set_history(context: ContextTypes.DEFAULT_TYPE, user_id: int, history: list) -> None:
+def _load_chat_db() -> dict:
+    try:
+        return _json.loads(_CHAT_DB_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {"history": {}, "system": {}}
+
+def _save_chat_db(db: dict) -> None:
+    try:
+        _CHAT_DB_PATH.write_text(_json.dumps(db, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+def _get_history(context, user_id: int) -> list:
+    cache = context.bot_data.setdefault("gpt_history", {})
+    if user_id not in cache:
+        db = _load_chat_db()
+        cache[user_id] = db["history"].get(str(user_id), [])
+    return cache.setdefault(user_id, [])
+
+def _set_history(context, user_id: int, history: list) -> None:
+    if len(history) > _MAX_HISTORY * 2:
+        history = history[-_MAX_HISTORY * 2:]
     context.bot_data.setdefault("gpt_history", {})[user_id] = history
+    db = _load_chat_db()
+    db["history"][str(user_id)] = history
+    _save_chat_db(db)
 
-def _clear_history(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> None:
+def _clear_history(context, user_id: int) -> None:
     context.bot_data.setdefault("gpt_history", {})[user_id] = []
+    db = _load_chat_db()
+    db["history"].pop(str(user_id), None)
+    _save_chat_db(db)
 
-def _is_chat_active(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> bool:
+def _is_chat_active(context, user_id: int) -> bool:
     return context.bot_data.setdefault("gpt_chat_active", {}).get(user_id, False)
 
-def _set_chat_active(context: ContextTypes.DEFAULT_TYPE, user_id: int, val: bool) -> None:
+def _set_chat_active(context, user_id: int, val: bool) -> None:
     context.bot_data.setdefault("gpt_chat_active", {})[user_id] = val
 
-def _get_system(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> str:
-    return context.bot_data.setdefault("gpt_system", {}).get(user_id, DEFAULT_SYSTEM_PROMPT)
+def _get_system(context, user_id: int) -> str:
+    cache = context.bot_data.setdefault("gpt_system", {})
+    if user_id not in cache:
+        db = _load_chat_db()
+        cache[user_id] = db["system"].get(str(user_id), DEFAULT_SYSTEM_PROMPT)
+    return cache.get(user_id, DEFAULT_SYSTEM_PROMPT)
 
-def _set_system(context: ContextTypes.DEFAULT_TYPE, user_id: int, text: str) -> None:
+def _set_system(context, user_id: int, text: str) -> None:
     context.bot_data.setdefault("gpt_system", {})[user_id] = text
+    db = _load_chat_db()
+    db["system"][str(user_id)] = text
+    _save_chat_db(db)
 
 def _get_model(context: ContextTypes.DEFAULT_TYPE) -> tuple[str, str]:
     """Возвращает (provider, model_name)."""
@@ -393,13 +429,38 @@ async def cmd_summarize(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
         return
 
+    # Если текст похож на URL — скачиваем страницу
+    if text.startswith("http://") or text.startswith("https://"):
+        url = text.split()[0]
+        msg = await update.message.reply_text("⏳ Загружаю страницу...")
+        try:
+            import aiohttp, re as _re
+            headers = {"User-Agent": "Mozilla/5.0"}
+            async with aiohttp.ClientSession(headers=headers) as session:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                    html = await resp.text(errors="ignore")
+            html = _re.sub(r"<(script|style)[^>]*>.*?</(script|style)>", "", html, flags=_re.S|_re.I)
+            text = _re.sub(r"<[^>]+>", " ", html)
+            text = _re.sub(r"[ \t]{2,}", " ", text)
+            text = _re.sub(r"\n{3,}", "\n\n", text).strip()
+            text = text[:6000]
+            if len(text) < 100:
+                await msg.edit_text("❌ Не удалось извлечь текст со страницы.")
+                return
+        except Exception as e:
+            await msg.edit_text(f"❌ Ошибка загрузки: {e}")
+            return
+    else:
+        msg = None
+
     if len(text) < 100:
         await update.message.reply_text(
             "Текст слишком короткий для резюме."
         )
         return
 
-    msg = await update.message.reply_text("⏳ Делаю резюме...")
+    if msg is None:
+        msg = await update.message.reply_text("⏳ Делаю резюме...")
 
     prompt = (
         f"Сделай краткое резюме следующего текста на русском языке. "
