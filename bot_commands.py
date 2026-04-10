@@ -88,6 +88,10 @@ async def cmd_start_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         from bot import cmd_rem
         await cmd_rem(update, context)
 
+async def cmd_dash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text("📊 Дашборд: http://45.15.252.19:8080/dash/")
+
+
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     part1 = "\n".join([
         "━━━ Напоминания ━━━",
@@ -226,6 +230,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/status · /stats · /backup · /export",
         "/server · /uptime · /log",
         "/ping_bot · /ping_meet · /meet",
+        "/dash — ссылка на веб-дашборд",
         "",
         "━━━ Inline ━━━",
         "@npostnov_notesbot — в любом чате",
