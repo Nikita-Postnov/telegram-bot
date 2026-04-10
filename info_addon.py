@@ -90,6 +90,13 @@ def _get_weather(city: str) -> Optional[str]:
         area     = data["nearest_area"][0]
         city_name = area["areaName"][0]["value"]
         country   = area["country"][0]["value"]
+        _COUNTRY_RU = {"Russia": "Россия", "United States of America": "США",
+            "United Kingdom": "Великобритания", "Germany": "Германия",
+            "France": "Франция", "Italy": "Италия", "Spain": "Испания",
+            "Japan": "Япония", "China": "Китай", "Turkey": "Турция",
+            "Belarus": "Беларусь", "Ukraine": "Украина", "Kazakhstan": "Казахстан",
+            "Georgia": "Грузия", "Armenia": "Армения", "Azerbaijan": "Азербайджан"}
+        country = _COUNTRY_RU.get(country, country)
         temp_c    = cur["temp_C"]
         feels     = cur["FeelsLikeC"]
         desc      = _translate_weather(cur["weatherDesc"][0]["value"])
