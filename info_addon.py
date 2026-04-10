@@ -53,6 +53,30 @@ def _allowed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
     return int(user_id) == int(allowed)
 
 
+_WEATHER_RU = {
+    "clear": "Ясно", "sunny": "Солнечно",
+    "partly cloudy": "Переменная облачность", "cloudy": "Облачно",
+    "overcast": "Пасмурно", "mist": "Туман", "fog": "Туман",
+    "light rain": "Небольшой дождь", "moderate rain": "Умеренный дождь",
+    "heavy rain": "Сильный дождь", "light drizzle": "Морось",
+    "patchy rain possible": "Возможен дождь", "patchy rain nearby": "Местами дождь",
+    "light snow": "Небольшой снег", "moderate snow": "Умеренный снег",
+    "heavy snow": "Сильный снег", "snow": "Снег",
+    "light snow shower": "Небольшой снег", "snow shower": "Снегопад",
+    "blizzard": "Метель", "blowing snow": "Позёмка",
+    "thunderstorm": "Гроза", "light rain shower": "Небольшой ливень",
+    "rain shower": "Ливень", "patchy light snow": "Местами лёгкий снег",
+    "patchy light rain": "Местами лёгкий дождь",
+    "moderate or heavy snow showers": "Сильный снегопад",
+    "light freezing rain": "Лёгкий ледяной дождь", "freezing rain": "Ледяной дождь",
+    "sleet": "Мокрый снег", "ice pellets": "Град",
+    "patchy snow possible": "Возможен снег",
+    "patchy light rain with thunder": "Местами дождь с грозой",
+}
+
+def _translate_weather(desc: str) -> str:
+    return _WEATHER_RU.get(desc.lower().strip(), desc)
+
 def _get_weather(city: str) -> Optional[str]:
     try:
         city_en  = CITY_TRANSLATE.get(city.lower(), city)
@@ -68,7 +92,7 @@ def _get_weather(city: str) -> Optional[str]:
         country   = area["country"][0]["value"]
         temp_c    = cur["temp_C"]
         feels     = cur["FeelsLikeC"]
-        desc      = cur["weatherDesc"][0]["value"]
+        desc      = _translate_weather(cur["weatherDesc"][0]["value"])
         humidity  = cur["humidity"]
         wind_kmph = cur["windspeedKmph"]
 
@@ -77,7 +101,7 @@ def _get_weather(city: str) -> Optional[str]:
         for i, day in enumerate(data["weather"][:3]):
             max_t = day["maxtempC"]
             min_t = day["mintempC"]
-            d     = day["hourly"][4]["weatherDesc"][0]["value"] if day.get("hourly") else ""
+            d     = _translate_weather(day["hourly"][4]["weatherDesc"][0]["value"]) if day.get("hourly") else ""
             forecast_lines.append(f"  {days[i]}: {min_t}…{max_t}°C, {d}")
 
         return "\n".join([
