@@ -2,11 +2,15 @@ import json
 import os
 import logging
 from datetime import datetime
+from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes, MessageHandler, filters, CallbackQueryHandler
 
 logger = logging.getLogger(__name__)
+
 NOTES_PATH = os.path.join(os.path.dirname(__file__), "Data", "notes.json")
+_GROQ_KEY = Path("/root/telegram_bot/Data/groq_key.txt")
+
 
 def _load_notes() -> list:
     if os.path.exists(NOTES_PATH):
@@ -14,29 +18,59 @@ def _load_notes() -> list:
             return json.load(f)
     return []
 
+
 def _save_notes(notes: list):
     with open(NOTES_PATH, "w", encoding="utf-8") as f:
         json.dump(notes, f, ensure_ascii=False, indent=2)
 
-async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message or not update.message.text:
-        return
-    text = update.message.text.strip()
-    if not text:
-        return
-    # Skip if chat mode is active for this user
-    user_id = update.effective_user.id
-    thread_id = getattr(update.message, "message_thread_id", None) or 0
-    if context.bot_data.get("gpt_chat_active", {}).get(f"{user_id}:{thread_id}", False):
-        return
-    pending_keys = [k for k in context.user_data if k.startswith("pending_")]
-    if pending_keys:
-        return
 
+async def _classify(text: str) -> dict:
+    """Через AI определяет тип: note/reminder/todo. Возвращает {"type": ..., "text": ...}."""
+    try:
+        key = _GROQ_KEY.read_text(encoding="utf-8").strip()
+    except Exception:
+        return {"type": "note", "text": text}
+
+    prompt = f"""Определи тип сообщения. Ответь ТОЛЬКО одним JSON без пояснений.
+
+Правила:
+- "reminder" — если есть указание на время, дату, дедлайн, слова "напомни", "завтра", "через", "в понедельник", "утром", "вечером" и т.п.
+- "todo" — если это задача, действие, просьба что-то сделать, слова "купить", "сделать", "починить", "позвонить", "написать" и т.п., НО без указания времени.
+- "note" — всё остальное: мысли, идеи, факты, информация.
+
+Текст: "{text}"
+
+Формат ответа:
+{{"type": "note|reminder|todo", "text": "оригинальный текст"}}"""
+
+    try:
+        from groq import AsyncGroq
+        client = AsyncGroq(api_key=key)
+        resp = await client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=150,
+            temperature=0.0,
+        )
+        raw = resp.choices[0].message.content.strip()
+        # Пытаемся распарсить JSON
+        raw = raw.strip("`").strip()
+        if raw.startswith("json"):
+            raw = raw[4:].strip()
+        result = json.loads(raw)
+        if result.get("type") in ("note", "reminder", "todo"):
+            return result
+    except Exception as e:
+        logger.debug("classify error: %r", e)
+
+    return {"type": "note", "text": text}
+
+
+async def _save_as_note(update, context, text):
+    """Сохранить как заметку."""
     notes = _load_notes()
     existing_ids = [n.get("id", 0) for n in notes if isinstance(n.get("id"), int)]
     new_id = max(existing_ids, default=0) + 1
-
     note = {
         "id": new_id,
         "text": text,
@@ -47,16 +81,65 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }
     notes.append(note)
     _save_notes(notes)
-
     keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("\U0001f5d1 \u0423\u0434\u0430\u043b\u0438\u0442\u044c", callback_data=f"catchall_del:{new_id}")
+        InlineKeyboardButton("🗑 Удалить", callback_data=f"catchall_del:{new_id}")
     ]])
-    preview = text[:60] + ("\u2026" if len(text) > 60 else "")
+    preview = text[:60] + ("…" if len(text) > 60 else "")
     await update.message.reply_text(
-        f"\U0001f4dd \u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u043e \u0432 \u0437\u0430\u043c\u0435\u0442\u043a\u0438:\n<i>{preview}</i>",
+        f"📝 Заметка:\n<i>{preview}</i>",
         parse_mode="HTML",
-        reply_markup=keyboard
+        reply_markup=keyboard,
     )
+
+
+async def _save_as_todo(update, context, text):
+    """Сохранить как задачу."""
+    try:
+        from todo_addon import cmd_todo_add
+        context.args = text.split()
+        await cmd_todo_add(update, context)
+    except Exception as e:
+        logger.error("todo save error: %r", e)
+        await _save_as_note(update, context, text)
+
+
+async def _save_as_reminder(update, context, text):
+    """Перенаправить в /remind (AI парсер даты)."""
+    try:
+        from remind_addon import cmd_remind
+        context.args = text.split()
+        await cmd_remind(update, context)
+    except Exception as e:
+        logger.error("remind save error: %r", e)
+        await _save_as_note(update, context, text)
+
+
+async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text:
+        return
+    text = update.message.text.strip()
+    if not text:
+        return
+
+    user_id = update.effective_user.id
+    thread_id = getattr(update.message, "message_thread_id", None) or 0
+    if context.bot_data.get("gpt_chat_active", {}).get(f"{user_id}:{thread_id}", False):
+        return
+    pending_keys = [k for k in context.user_data if k.startswith("pending_")]
+    if pending_keys:
+        return
+
+    # AI классификация
+    result = await _classify(text)
+    msg_type = result.get("type", "note")
+
+    if msg_type == "reminder":
+        await _save_as_reminder(update, context, text)
+    elif msg_type == "todo":
+        await _save_as_todo(update, context, text)
+    else:
+        await _save_as_note(update, context, text)
+
 
 async def catchall_del_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -64,9 +147,8 @@ async def catchall_del_callback(update: Update, context: ContextTypes.DEFAULT_TY
     try:
         note_id = int(query.data.split(":")[1])
     except (ValueError, IndexError):
-        await query.edit_message_text("\u274c \u041e\u0448\u0438\u0431\u043a\u0430: \u043d\u0435\u0432\u0435\u0440\u043d\u044b\u0439 \u0438\u043d\u0434\u0435\u043a\u0441.")
+        await query.edit_message_text("❌ Ошибка: неверный индекс.")
         return
-
     notes = _load_notes()
     note = next((n for n in notes if n.get("id") == note_id), None)
     if note:
@@ -77,14 +159,15 @@ async def catchall_del_callback(update: Update, context: ContextTypes.DEFAULT_TY
         except Exception:
             pass
     else:
-        await query.edit_message_text("\u274c \u0417\u0430\u043c\u0435\u0442\u043a\u0430 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u0430 (\u0443\u0436\u0435 \u0443\u0434\u0430\u043b\u0435\u043d\u0430?).")
+        await query.edit_message_text("❌ Заметка не найдена (уже удалена?).")
+
 
 def setup(app, group: int = 0):
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, catchall_handler),
-        group=group
+        group=group,
     )
     app.add_handler(
         CallbackQueryHandler(catchall_del_callback, pattern=r"^catchall_del:\d+$"),
-        group=-1
+        group=-1,
     )
