@@ -30,7 +30,7 @@ _GROQ_KEY_PATH = Path("/root/telegram_bot/Data/groq_key.txt")
 VOICE_COMMAND_TRIGGERS = {
     # Напоминания
     r"^(напомни|напоминание|remind|reminder)\b": "/rem",
-    r"^(список напоминаний|покажи напоминания)\b": "/list",
+    r"^(список напоминаний|покажи напоминания|list)\b": "/list",
     r"^(все напоминания)\b": "/list_all",
 
     # Заметки
@@ -40,13 +40,32 @@ VOICE_COMMAND_TRIGGERS = {
     r"^(спроси|спросить|gpt|чат)\b": "/gpt",
 
     # Статус
-    r"^(статус|сервер|server)\b": "/server",
+    r"^(статус|сервер|server|status)\b": "/server",
 
     # Погода
     r"^(погода)\b": "/weather",
     r"^(какая\s+(?:сейчас\s+)?погода)\b": "/weather",
     r"^(расскажи\s+про\s+погоду)\b": "/weather",
     r"^(что\s+с\s+погодой)\b": "/weather",
+    r"^(дайджест|digest)": "/digest",
+    r"^(ближайшие напоминания)": "/next",
+    r"^(план на сегодня)": "/today_plan",
+    r"^(план на неделю|напоминания на неделю)": "/week",
+    r"^(удали напоминание|удалить напоминание)": "/del",
+    r"^(удали заметку|удалить заметку)": "/note_del",
+    r"^(удали задачу|удалить задачу)": "/todo_del",
+    r"^(пауза|поставь на паузу)": "/pause",
+    r"^(возобнови|продолжи)": "/resume",
+    r"^(информация|подробности)": "/info",
+    r"^(покажи заметку|заметка номер)": "/note_show",
+    r"^(покажи заметки|все заметки|мои заметки|notes)": "/notes",
+    r"^(найди заметку|поиск заметки)": "/note_find",
+    r"^(добавь задачу|новая задача)": "/todo_add",
+    r"^(покажи задачи|мои задачи|список задач|todo)": "/todo",
+    r"^(выполни задачу|задача готова)": "/todo_done",
+    r"^(переведи|перевод|translate)": "/translate",
+    r"^(перепиши|переписать)": "/rewrite",
+    r"^(курс|курсы|rates)": "/rate",
 }
 
 
@@ -85,9 +104,10 @@ async def _transcribe(audio_path: str) -> Optional[str]:
         with open(audio_path, "rb") as f:
             response = await client.audio.transcriptions.create(
                 file=(os.path.basename(audio_path), f),
-                model="whisper-large-v3-turbo",
+                model="whisper-large-v3",
                 language="ru",
                 response_format="text",
+                prompt="напомни, заметка, дайджест, погода, список, удали, задачи, статус, переведи, перепиши",
             )
         return str(response).strip() if response else None
     except Exception as e:
@@ -97,7 +117,7 @@ async def _transcribe(audio_path: str) -> Optional[str]:
 
 def _detect_command(text: str) -> Optional[str]:
     """Если текст похож на команду — возвращает команду с аргументами."""
-    t = text.strip().lower()
+    t = text.strip().lower().strip(".-– ")
 
     # Погода — ловим и по ключевому слову в любом месте фразы
     if "погод" in t:
@@ -310,6 +330,10 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 await cmd_note(update, context)
                 handled = True
 
+            elif cmd_name == "digest":
+                from digest_addon import cmd_digest
+                await cmd_digest(update, context)
+                handled = True
             elif cmd_name == "weather":
                 city = " ".join(cmd_args) if cmd_args else "Moscow"
                 try:

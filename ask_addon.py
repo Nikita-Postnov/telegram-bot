@@ -59,7 +59,7 @@ async def _transcribe_voice(file_id: str, context: ContextTypes.DEFAULT_TYPE) ->
         with open(tmp_path, "rb") as f:
             response = await client.audio.transcriptions.create(
                 file=(os.path.basename(tmp_path), f),
-                model="whisper-large-v3-turbo",
+                model="whisper-large-v3",
                 language="ru",
                 response_format="text",
             )
