@@ -198,13 +198,75 @@ async def cmd_gpt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
         return
-    text = " ".join(context.args or []).strip()
-    if not text:
-        await update.message.reply_text("Использование: /gpt твой вопрос")
+    question = " ".join(context.args or []).strip()
+    reply = update.message.reply_to_message
+
+    # Без текста и без реплая — подсказка
+    if not reply and not question:
+        await update.message.reply_text(
+            "Использование:\n"
+            "• /gpt вопрос — прямой вопрос\n"
+            "• Реплай на сообщение + /gpt — анализ\n"
+            "• Реплай на фото + /gpt — описание фото\n"
+            "• Реплай на голосовое + /gpt — транскрипция"
+        )
         return
+
     msg = await update.message.reply_text("⏳ Думаю...")
-    answer = await _ask(user_id, text, context, keep_history=False)
-    await msg.edit_text(answer)
+
+    # Без реплая или реплай на пустое (топик) — простой вопрос
+    reply_has_content = reply and (reply.text or reply.caption or reply.photo or reply.voice)
+    if not reply_has_content and question:
+        answer = await _ask(user_id, question, context, keep_history=False)
+        await msg.edit_text(answer)
+        return
+
+    # Реплай на фото
+    if reply.photo:
+        from pathlib import Path as _P
+        openai_key = _P("/root/telegram_bot/Data/openai_key.txt").read_text(encoding="utf-8").strip() if _P("/root/telegram_bot/Data/openai_key.txt").exists() else ""
+        if not openai_key:
+            await msg.edit_text("❌ Для анализа фото нужен OpenAI ключ с балансом.")
+            return
+        try:
+            from ask_addon import _describe_photo
+            await msg.edit_text("🖼 Анализирую фото...")
+            answer = await _describe_photo(reply.photo[-1].file_id, question, context)
+            await msg.edit_text(answer)
+        except Exception as e:
+            await msg.edit_text(f"❌ Ошибка анализа фото: {e}")
+        return
+
+    # Реплай на голосовое
+    if reply.voice:
+        try:
+            from ask_addon import _transcribe_voice
+            voice_text = await _transcribe_voice(reply.voice.file_id, context)
+            if not voice_text:
+                await msg.edit_text("❌ Не удалось распознать голосовое.")
+                return
+            if question:
+                prompt = f"Текст голосового:\n{voice_text}\n\nВопрос: {question}"
+            else:
+                prompt = f"Транскрипция голосового:\n{voice_text}\n\nКратко объясни о чём речь."
+            answer = await _ask(user_id, prompt, context, keep_history=False)
+            await msg.edit_text(f"🎤 Распознано: {voice_text}\n\n💬 {answer}")
+        except Exception as e:
+            await msg.edit_text(f"❌ Ошибка: {e}")
+        return
+
+    # Реплай на текст
+    reply_text = reply.text or reply.caption or ""
+    if reply_text:
+        if question:
+            prompt = f"Сообщение:\n{reply_text}\n\nВопрос: {question}"
+        else:
+            prompt = f"Кратко объясни или резюмируй:\n{reply_text}"
+        answer = await _ask(user_id, prompt, context, keep_history=False)
+        await msg.edit_text(answer)
+        return
+
+    await msg.edit_text("❌ Не могу обработать этот тип сообщения.")
 
 
 async def cmd_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
