@@ -100,11 +100,11 @@ def _clear_history(context, user_id: int) -> None:
     db["history"].pop(str(user_id), None)
     _save_chat_db(db)
 
-def _is_chat_active(context, user_id: int) -> bool:
-    return context.bot_data.setdefault("gpt_chat_active", {}).get(user_id, False)
+def _is_chat_active(context, user_id: int, thread_id: int = 0) -> bool:
+    return context.bot_data.setdefault("gpt_chat_active", {}).get(f"{user_id}:{thread_id}", False)
 
-def _set_chat_active(context, user_id: int, val: bool) -> None:
-    context.bot_data.setdefault("gpt_chat_active", {})[user_id] = val
+def _set_chat_active(context, user_id: int, val: bool, thread_id: int = 0) -> None:
+    context.bot_data.setdefault("gpt_chat_active", {})[f"{user_id}:{thread_id}"] = val
 
 def _get_system(context, user_id: int) -> str:
     cache = context.bot_data.setdefault("gpt_system", {})
@@ -211,9 +211,10 @@ async def cmd_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
         return
+    thread_id = getattr(update.message, "message_thread_id", None) or 0
     text = " ".join(context.args or []).strip()
     if not text:
-        _set_chat_active(context, user_id, True)
+        _set_chat_active(context, user_id, True, thread_id)
         history = _get_history(context, user_id)
         provider, model = _get_model(context)
         await update.message.reply_text(
@@ -222,7 +223,7 @@ async def cmd_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"Выйти: /chat_off | Очистить: /chat_clear"
         )
         return
-    _set_chat_active(context, user_id, True)
+    _set_chat_active(context, user_id, True, thread_id)
     msg = await update.message.reply_text("⏳ Думаю...")
     answer = await _ask(user_id, text, context, keep_history=True)
     history_len = len(_get_history(context, user_id)) // 2
@@ -241,7 +242,8 @@ async def cmd_chat_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
         return
-    _set_chat_active(context, user_id, False)
+    thread_id = getattr(update.message, "message_thread_id", None) or 0
+    _set_chat_active(context, user_id, False, thread_id)
     await update.message.reply_text("🔇 Режим чата выключен.")
 
 
@@ -303,7 +305,8 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
         return
-    if not _is_chat_active(context, user_id):
+    thread_id = getattr(update.effective_message, "message_thread_id", None) or 0
+    if not _is_chat_active(context, user_id, thread_id):
         log.info("on_message | user=%s | chat NOT active, skip", user_id)
         return
     text = (update.effective_message.text or "").strip()

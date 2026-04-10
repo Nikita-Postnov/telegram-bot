@@ -26,7 +26,8 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     # Skip if chat mode is active for this user
     user_id = update.effective_user.id
-    if context.bot_data.get("gpt_chat_active", {}).get(user_id, False):
+    thread_id = getattr(update.message, "message_thread_id", None) or 0
+    if context.bot_data.get("gpt_chat_active", {}).get(f"{user_id}:{thread_id}", False):
         return
     pending_keys = [k for k in context.user_data if k.startswith("pending_")]
     if pending_keys:
