@@ -245,5 +245,5 @@ async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # ── Регистрация ───────────────────────────────────────────────────────────────
 
 def setup(app: Application) -> None:
-    app.add_handler(CommandHandler("ask", cmd_ask))
-    log.info("ask_addon | registered: /ask")
+    # /ask removed — функционал перенесён в /gpt
+    log.info("ask_addon | /ask disabled, use /gpt instead")
