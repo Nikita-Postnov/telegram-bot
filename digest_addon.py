@@ -208,6 +208,14 @@ async def _send_digest(app: Application, user_id: int, chat_id: int, user_cfg: d
         now_local = datetime.now(tz=tz)
         rows      = _get_todays_reminders(user_id, tz)
         text      = _format_digest(rows, tz, now_local)
+        # Погода
+        try:
+            from info_addon import _get_weather
+            weather = await asyncio.get_event_loop().run_in_executor(None, _get_weather, "Москва")
+            if weather:
+                text += "\n\n" + weather
+        except Exception as e:
+            log.error("digest weather error: %r", e)
         thread_id = user_cfg.get("thread_id") if user_cfg else None
         await app.bot.send_message(
             chat_id=chat_id,
@@ -296,6 +304,14 @@ async def cmd_digest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     birthday_lines = _get_upcoming_birthdays(tz)
     todo_lines     = _get_digest_todos()
     text           = _format_digest(rows, tz, now_local, birthday_lines, todo_lines)
+    # Погода
+    try:
+        from info_addon import _get_weather
+        weather = await asyncio.get_event_loop().run_in_executor(None, _get_weather, "Москва")
+        if weather:
+            text += "\n\n" + weather
+    except Exception as e:
+        log.error("cmd_digest weather error: %r", e)
     await update.message.reply_text(text)
 
     # Сохраняем chat_id для автоматической отправки
