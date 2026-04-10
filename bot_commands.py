@@ -148,7 +148,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     part2 = "\n".join([
         "━━━ AI ━━━",
         "/gpt вопрос — без истории",
-        "/chat — диалог с историей",
+        "/chat — включить режим диалога (пишешь без /chat, выход: /chat_off)",
         "/chat_clear — очистить историю",
         "/chat_off — выключить диалог",
         "/chat_system текст — системный промпт",
