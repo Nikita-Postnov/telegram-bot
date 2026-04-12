@@ -223,11 +223,6 @@ async def cmd_gpt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     # Реплай на фото
     if reply.photo:
-        from pathlib import Path as _P
-        openai_key = _P("/root/telegram_bot/Data/openai_key.txt").read_text(encoding="utf-8").strip() if _P("/root/telegram_bot/Data/openai_key.txt").exists() else ""
-        if not openai_key:
-            await msg.edit_text("❌ Для анализа фото нужен OpenAI ключ с балансом.")
-            return
         try:
             from ask_addon import _describe_photo
             await msg.edit_text("🖼 Анализирую фото...")
