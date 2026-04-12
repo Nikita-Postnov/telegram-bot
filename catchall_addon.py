@@ -1,4 +1,5 @@
 import json
+from html import escape as _esc
 import os
 import logging
 from datetime import datetime
@@ -84,7 +85,7 @@ async def _save_as_note(update, context, text):
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("🗑 Удалить", callback_data=f"catchall_del:{new_id}")
     ]])
-    preview = text[:60] + ("…" if len(text) > 60 else "")
+    preview = _esc(text[:60]) + ("…" if len(text) > 60 else "")
     await update.message.reply_text(
         f"📝 Заметка:\n<i>{preview}</i>",
         parse_mode="HTML",
