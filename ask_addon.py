@@ -73,13 +73,13 @@ async def _transcribe_voice(file_id: str, context: ContextTypes.DEFAULT_TYPE) ->
 # ── Описание фото через AI ────────────────────────────────────────────────────
 
 async def _describe_photo(file_id: str, question: str, context: ContextTypes.DEFAULT_TYPE) -> str:
-    """Анализ фото через OpenAI Vision (если есть ключ)."""
-    key = _read_key(_OPENAI_KEY_PATH)
+    """Анализ фото через Groq Vision (meta-llama/llama-4-scout-17b-16e-instruct)."""
+    key = _read_key(_GROQ_KEY_PATH)
     if not key:
-        return "❌ Для анализа фото нужен OpenAI ключ с поддержкой Vision."
+        return "❌ Нет Groq API ключа."
     try:
         import base64
-        from openai import AsyncOpenAI
+        from groq import AsyncGroq
         tg_file = await context.bot.get_file(file_id)
         with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
             tmp_path = tmp.name
@@ -87,15 +87,14 @@ async def _describe_photo(file_id: str, question: str, context: ContextTypes.DEF
         with open(tmp_path, "rb") as f:
             img_b64 = base64.b64encode(f.read()).decode()
         os.unlink(tmp_path)
-
-        client = AsyncOpenAI(api_key=key)
-        prompt = question if question else "Что изображено на фото? Опиши кратко."
+        client = AsyncGroq(api_key=key)
+        prompt = question if question else "Что изображено на фото? Опиши кратко на русском."
         response = await client.chat.completions.create(
-            model="gpt-4o-mini",
+            model="meta-llama/llama-4-scout-17b-16e-instruct",
             messages=[{
                 "role": "user",
                 "content": [
-                    {"type": "text",      "text": prompt},
+                    {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
                 ],
             }],
