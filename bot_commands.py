@@ -88,6 +88,14 @@ async def cmd_start_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         from bot import cmd_rem
         await cmd_rem(update, context)
 
+async def cmd_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("📝 Открыть", url="http://45.15.252.19:8080/miniapp")
+    ]])
+    await update.message.reply_text("📝 Заметки и задачи:", reply_markup=keyboard)
+
+
 async def cmd_dash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text("📊 Дашборд: http://45.15.252.19:8080/dash/")
 

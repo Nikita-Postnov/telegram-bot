@@ -92,7 +92,7 @@ from bot_render import (
 # ─────────────────────────────────────────────
 from bot_commands import (
     _save_user_chat, cmd_start_inline,
-    cmd_help, cmd_dash, cmd_ping, cmd_ping_meet, cmd_meet,
+    cmd_help, cmd_app, cmd_dash, cmd_ping, cmd_ping_meet, cmd_meet,
     cmd_start, cmd_stop, cmd_tz, cmd_export, cmd_clone, cmd_info,
 )
 
@@ -185,6 +185,7 @@ def build_app(token: str) -> Application:
     )
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CommandHandler("app", cmd_app))
     app.add_handler(CommandHandler("dash", cmd_dash))
     app.add_handler(CommandHandler("ping_bot", cmd_ping))
     app.add_handler(CommandHandler("ping_meet", cmd_ping_meet))
