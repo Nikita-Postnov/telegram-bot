@@ -228,6 +228,8 @@ def build_app(token: str) -> Application:
     idea_addon.register(app)
     import rewrite_addon
     rewrite_addon.register(app)
+    import tts_addon
+    tts_addon.setup(app)
     import catchall_addon
     catchall_addon.setup(app, group=1)
     app.add_error_handler(on_error)
