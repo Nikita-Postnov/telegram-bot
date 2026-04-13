@@ -274,6 +274,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/ping_bot · /ping_meet · /meet",
         "/dash — веб-дашборд 📊",
         "/app — заметки и задачи (веб-интерфейс)",
+        "/tts текст — озвучить текст (или реплай)",
+        "/voice_set м|ж — сменить голос TTS",
         "",
         "━━━ 🔍 Inline ━━━",
         "",
