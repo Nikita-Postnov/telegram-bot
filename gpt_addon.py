@@ -562,6 +562,46 @@ async def cmd_summarize(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         log.exception("summarize error: %r", e)
         await msg.edit_text(f"❌ Ошибка: {e}")
 
+
+async def cmd_gpt_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/gpt_voice — как /gpt, но ответ озвучивается."""
+    msg = update.message
+    question = " ".join(context.args) if context.args else ""
+    if not question:
+        await msg.reply_text("Использование: /gpt_voice вопрос")
+        return
+    status = await msg.reply_text("⏳ Думаю...")
+    try:
+        answer = await _ask(update.effective_user.id, question, context)
+        await status.edit_text(answer)
+        from tts_addon import _tts
+        import os
+        path = await _tts(answer[:2000])
+        if path:
+            with open(path, "rb") as f:
+                await msg.reply_voice(voice=f)
+            os.unlink(path)
+    except Exception as e:
+        await status.edit_text(f"❌ Ошибка: {e}")
+
+
+async def cmd_vision(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/vision — анализ фото/документа. Реплай на фото."""
+    msg = update.message
+    reply = msg.reply_to_message
+    question = " ".join(context.args) if context.args else "Подробно опиши что на фото. Если есть текст — распознай его. Если таблица — выведи данные."
+    if not reply or not reply.photo:
+        await msg.reply_text("Реплай на фото + /vision [вопрос]\nПо умолчанию распознаёт текст и таблицы.")
+        return
+    status = await msg.reply_text("🔍 Анализирую...")
+    try:
+        from ask_addon import _describe_photo
+        answer = await _describe_photo(reply.photo[-1].file_id, question, context)
+        await status.edit_text(answer)
+    except Exception as e:
+        await status.edit_text(f"❌ Ошибка: {e}")
+
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("gpt",          cmd_gpt))
     app.add_handler(CommandHandler("chat",         cmd_chat))
@@ -571,5 +611,8 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("gpt_model",    cmd_gpt_model))
     app.add_handler(CommandHandler("translate",   cmd_translate))
     app.add_handler(CommandHandler("summarize",   cmd_summarize))
+    app.add_handler(CommandHandler("tldr",        cmd_summarize))
+    app.add_handler(CommandHandler("gpt_voice",  cmd_gpt_voice))
+    app.add_handler(CommandHandler("vision",     cmd_vision))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message), group=-1)
     log.info("gpt_addon | registered: /gpt /chat /chat_clear /chat_off /chat_system /gpt_model")

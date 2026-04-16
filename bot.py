@@ -230,6 +230,8 @@ def build_app(token: str) -> Application:
     rewrite_addon.register(app)
     import tts_addon
     tts_addon.setup(app)
+    import code_addon
+    code_addon.setup(app)
     import catchall_addon
     catchall_addon.setup(app, group=1)
     app.add_error_handler(on_error)
