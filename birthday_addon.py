@@ -109,14 +109,39 @@ async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             "Использование:\n"
             "/birthday_add Иван 15.03\n"
             "/birthday_add Иван Иванов 15.03\n"
-            "/birthday_add Иван 15.03.1990 — с годом рождения"
+            "/birthday_add Иван 15.03.1990 — с годом рождения\n"
+            "/birthday_add Маша 5 июня — русский формат\n"
+            "/birthday_add Папа 1 января 1960 — с годом"
         )
         return
 
     # Ищем дату — последний аргумент вида ДД.ММ или ДД.ММ.ГГГГ
     import re
     full_text = " ".join(args).strip()
-    date_match = re.search(r"(\d{1,2}\.\d{1,2}(?:\.\d{4})?)\s*$", full_text)
+
+    # Поддержка русских месяцев: "5 июня", "15 марта 1990"
+    _MONTHS_RU = {
+        "января": 1, "февраля": 2, "марта": 3, "апреля": 4,
+        "мая": 5, "июня": 6, "июля": 7, "августа": 8,
+        "сентября": 9, "октября": 10, "ноября": 11, "декабря": 12,
+        "январь": 1, "февраль": 2, "март": 3, "апрель": 4,
+        "май": 5, "июнь": 6, "июль": 7, "август": 8,
+        "сентябрь": 9, "октябрь": 10, "ноябрь": 11, "декабрь": 12,
+    }
+    ru_match = re.search(r"(\d{1,2})\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|январь|февраль|март|апрель|май|июнь|июль|август|сентябрь|октябрь|ноябрь|декабрь)(?:\s+(\d{4}))?\s*$", full_text, re.IGNORECASE)
+    if ru_match:
+        _day = int(ru_match.group(1))
+        _month = _MONTHS_RU[ru_match.group(2).lower()]
+        _year = int(ru_match.group(3)) if ru_match.group(3) else None
+        date_str = f"{_day:02d}.{_month:02d}" + (f".{_year}" if _year else "")
+        name = full_text[:ru_match.start()].strip()
+        if not name:
+            await update.message.reply_text("Не указано имя.")
+            return
+        date_match = re.search(r"(\d{1,2}\.\d{1,2}(?:\.\d{4})?)\s*$", name + " " + date_str)
+
+    if not ru_match:
+        date_match = re.search(r"(\d{1,2}\.\d{1,2}(?:\.\d{4})?)\s*$", full_text)
     if not date_match:
         await update.message.reply_text(
             "Не найдена дата. Пример:\n"

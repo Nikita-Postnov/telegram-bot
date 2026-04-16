@@ -123,7 +123,10 @@ async def cmd_next(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_tz = _user_tz(context.application.bot_data, int(user.id)) if user is not None else TZ
     scope_tid = thread_id_from_update(update)
     db: Db = context.application.bot_data["db"]
-    rows = await db.list_next_by_scope(int(chat.id), scope_tid, limit=5)
+    all_rows = await db.list_next_by_scope(int(chat.id), scope_tid, limit=20)
+    import time as _t
+    _max_ts = int(_t.time()) + 30 * 86400  # 30 дней вперёд
+    rows = [r for r in all_rows if r[8] <= _max_ts][:5]  # next_run_utc_ts is index 8
 
     if not rows:
         msg = "Активных напоминаний в общем чате нет." if scope_tid is None else "Активных напоминаний в этой теме нет."
