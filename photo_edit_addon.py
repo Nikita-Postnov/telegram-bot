@@ -34,6 +34,18 @@ async def _stability_edit(image_bytes: bytes, prompt: str, mode: str = "search-a
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as out_tmp:
         out_path = out_tmp.name
     try:
+        # Parse "замени X на Y" or use prompt as both
+        import re as _re
+        _sr = _re.search(r"замени\s+(.+?)\s+на\s+(.+)", prompt, _re.IGNORECASE)
+        if _sr:
+            _search_part = _sr.group(1).strip()
+            _replace_part = _sr.group(2).strip()
+        elif "убери" in prompt.lower() or "удали" in prompt.lower():
+            _search_part = _re.sub(r"^(убери|удали)\s+", "", prompt, flags=_re.IGNORECASE).strip()
+            _replace_part = "clean empty background, nothing"
+        else:
+            _search_part = prompt
+            _replace_part = prompt
         cmd = [
             "proxychains4", "-q", "curl", "-s",
             "-X", "POST",
@@ -41,7 +53,8 @@ async def _stability_edit(image_bytes: bytes, prompt: str, mode: str = "search-a
             "-H", f"Authorization: Bearer {key}",
             "-H", "Accept: image/*",
             "-F", f"image=@{img_path}",
-            "-F", f"prompt={prompt}",
+            "-F", f"prompt={_replace_part}",
+            "-F", f"search_prompt={_search_part}",
             "-F", "output_format=png",
             "-o", out_path,
             "--max-time", "60",
