@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import tempfile
 
 from telegram import Update
@@ -10,7 +11,27 @@ from telegram.ext import CommandHandler, ContextTypes
 
 log = logging.getLogger(__name__)
 
-VOICE = "ru-RU-SvetlanaNeural"  # или ru-RU-DmitryNeural
+VOICE = "ru-RU-SvetlanaNeural"
+
+_TRANSLIT = {
+    "interface": "интерфейс", "application": "апликейшн",
+    "programming": "программинг", "service": "сервис",
+    "server": "сервер", "database": "датабейс",
+    "framework": "фреймворк", "function": "функция",
+    "request": "реквест", "response": "респонс",
+}
+
+
+def _transliterate(word: str) -> str:
+    return _TRANSLIT.get(word.lower(), word)
+
+
+def _clean_for_tts(text: str) -> str:
+    """Убираем английский в скобках и транслитерируем длинные англ. слова."""
+    clean = re.sub(r'\([A-Za-z\s]+\)', '', text)
+    clean = re.sub(r'[A-Za-z]{4,}', lambda m: _transliterate(m.group()), clean)
+    clean = re.sub(r'\s{2,}', ' ', clean).strip()
+    return clean or text
 
 
 async def _tts(text: str) -> str | None:
@@ -19,7 +40,8 @@ async def _tts(text: str) -> str | None:
         import edge_tts
         tmp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
         tmp.close()
-        communicate = edge_tts.Communicate(text, VOICE)
+        clean = _clean_for_tts(text)
+        communicate = edge_tts.Communicate(clean, VOICE)
         await communicate.save(tmp.name)
         if os.path.getsize(tmp.name) < 100:
             os.unlink(tmp.name)
@@ -31,12 +53,11 @@ async def _tts(text: str) -> str | None:
 
 
 async def cmd_tts(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/tts текст — озвучить текст."""
     log.info("TTS called! args=%r", context.args)
-    """Команда /tts текст — озвучить текст."""
     msg = update.message
     text = " ".join(context.args) if context.args else ""
 
-    # Реплай на сообщение
     if not text and msg.reply_to_message and msg.reply_to_message.text:
         text = msg.reply_to_message.text
 
@@ -67,7 +88,7 @@ async def cmd_tts(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_voice_set(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Команда /voice_set м|ж — сменить голос TTS."""
+    """/voice_set м|ж — сменить голос TTS."""
     global VOICE
     arg = (context.args[0] if context.args else "").lower()
     if arg in ("м", "m", "male", "дмитрий"):
