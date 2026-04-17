@@ -1,0 +1,169 @@
+"""/photo_edit — редактирование фото через Stability AI."""
+from __future__ import annotations
+import asyncio
+import base64
+import logging
+import os
+import tempfile
+
+from telegram import Update
+from telegram.ext import CommandHandler, ContextTypes
+
+log = logging.getLogger(__name__)
+
+_KEY_PATH = "/root/telegram_bot/Data/stability_key.txt"
+
+
+def _get_key() -> str:
+    try:
+        return open(_KEY_PATH).read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+async def _stability_edit(image_bytes: bytes, prompt: str, mode: str = "search-and-replace") -> bytes | None:
+    """Вызов Stability AI API для редактирования."""
+    key = _get_key()
+    if not key:
+        return None
+
+    import subprocess, tempfile
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as img_tmp:
+        img_tmp.write(image_bytes)
+        img_path = img_tmp.name
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as out_tmp:
+        out_path = out_tmp.name
+    try:
+        cmd = [
+            "proxychains4", "-q", "curl", "-s",
+            "-X", "POST",
+            "https://api.stability.ai/v2beta/stable-image/edit/search-and-replace",
+            "-H", f"Authorization: Bearer {key}",
+            "-H", "Accept: image/*",
+            "-F", f"image=@{img_path}",
+            "-F", f"prompt={prompt}",
+            "-F", "output_format=png",
+            "-o", out_path,
+            "--max-time", "60",
+        ]
+        subprocess.run(cmd, capture_output=True, timeout=65)
+        if os.path.getsize(out_path) > 500:
+            with open(out_path, "rb") as f:
+                return f.read()
+        else:
+            with open(out_path, "r") as f:
+                log.error("Stability edit error: %s", f.read()[:200])
+            return None
+    except Exception as e:
+        log.exception("Stability edit error: %r", e)
+        return None
+    finally:
+        for p in (img_path, out_path):
+            try: os.unlink(p)
+            except: pass
+
+
+async def _stability_generate(prompt: str) -> bytes | None:
+    """Генерация изображения по текстовому описанию."""
+    key = _get_key()
+    if not key:
+        return None
+
+    import subprocess, json, tempfile
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+        out_path = tmp.name
+    try:
+        cmd = [
+            "proxychains4", "-q", "curl", "-s",
+            "-X", "POST",
+            "https://api.stability.ai/v2beta/stable-image/generate/core",
+            "-H", f"Authorization: Bearer {key}",
+            "-H", "Accept: image/*",
+            "-F", f"prompt={prompt}",
+            "-F", "output_format=png",
+            "-o", out_path,
+            "--max-time", "60",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=65)
+        if os.path.getsize(out_path) > 500:
+            with open(out_path, "rb") as f:
+                return f.read()
+        else:
+            with open(out_path, "r") as f:
+                log.error("Stability generate error: %s", f.read()[:200])
+            return None
+    except Exception as e:
+        log.exception("Stability generate error: %r", e)
+        return None
+    finally:
+        try: os.unlink(out_path)
+        except: pass
+
+
+async def cmd_photo_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/photo_edit — редактирование фото через AI."""
+    msg = update.message
+    prompt = " ".join(context.args) if context.args else ""
+    reply = msg.reply_to_message
+
+    if not _get_key():
+        await msg.reply_text("❌ Нет ключа Stability AI. Положи в Data/stability_key.txt")
+        return
+
+    # Реплай на фото — редактирование
+    if reply and reply.photo and prompt:
+        status = await msg.reply_text("🎨 Редактирую фото...")
+        try:
+            tg_file = await context.bot.get_file(reply.photo[-1].file_id)
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+                tmp_path = tmp.name
+            await tg_file.download_to_drive(tmp_path)
+            with open(tmp_path, "rb") as f:
+                image_bytes = f.read()
+            os.unlink(tmp_path)
+
+            result = await _stability_edit(image_bytes, prompt)
+            if result:
+                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+                    tmp.write(result)
+                    out_path = tmp.name
+                with open(out_path, "rb") as f:
+                    await msg.reply_photo(photo=f, caption=f"🎨 {prompt[:100]}")
+                os.unlink(out_path)
+                await status.delete()
+            else:
+                await status.edit_text("❌ Не удалось отредактировать.")
+        except Exception as e:
+            await status.edit_text(f"❌ Ошибка: {e}")
+        return
+
+    # Без реплая на фото — генерация
+    if prompt and not (reply and reply.photo):
+        status = await msg.reply_text("🎨 Генерирую изображение...")
+        result = await _stability_generate(prompt)
+        if result:
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+                tmp.write(result)
+                out_path = tmp.name
+            with open(out_path, "rb") as f:
+                await msg.reply_photo(photo=f, caption=f"🎨 {prompt[:100]}")
+            os.unlink(out_path)
+            await status.delete()
+        else:
+            await status.edit_text("❌ Не удалось сгенерировать.")
+        return
+
+    await msg.reply_text(
+        "🎨 Редактирование фото через AI\n\n"
+        "Генерация:\n"
+        "  /photo_edit кот в космосе\n\n"
+        "Редактирование (реплай на фото):\n"
+        "  /photo_edit замени фон на горы\n"
+        "  /photo_edit сделай волосы рыжими\n"
+        "  /photo_edit добавь солнечные очки"
+    )
+
+
+def setup(app):
+    app.add_handler(CommandHandler("photo_edit", cmd_photo_edit))
+    app.add_handler(CommandHandler("pe", cmd_photo_edit))  # short alias

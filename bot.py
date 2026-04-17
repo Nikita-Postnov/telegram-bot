@@ -232,6 +232,8 @@ def build_app(token: str) -> Application:
     tts_addon.setup(app)
     import code_addon
     code_addon.setup(app)
+    import photo_edit_addon
+    photo_edit_addon.setup(app)
     import catchall_addon
     catchall_addon.setup(app, group=1)
     app.add_error_handler(on_error)
