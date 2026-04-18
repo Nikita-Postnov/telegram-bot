@@ -279,6 +279,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/backup · /export · /log",
         "/ping_bot · /ping_meet · /meet",
         "/dash — веб-дашборд 📊",
+        "/admin — панель управления (только для админа)",
         "/app — заметки и задачи (веб-интерфейс)",
         "/tts текст — озвучить текст (или реплай)",
         "/gpt_voice вопрос — AI ответ + озвучка",
