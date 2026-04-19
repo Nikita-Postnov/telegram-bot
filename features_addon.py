@@ -100,26 +100,6 @@ async def cmd_quietoff(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     else:
         await update.message.reply_text("Тихие часы не были установлены.")
 
-
-# ─── /backup ──────────────────────────────────────────────────────────────────
-
-async def cmd_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/backup — отправить файл базы данных"""
-    if not DB_PATH.exists():
-        await update.message.reply_text("База данных не найдена.")
-        return
-    try:
-        with open(DB_PATH, "rb") as f:
-            await context.bot.send_document(
-                chat_id=update.effective_chat.id,
-                document=f,
-                filename="reminders.db",
-                caption=f"📦 Backup БД · {datetime.now(tz=TZ).strftime('%d.%m.%Y %H:%M')}",
-                message_thread_id=getattr(update.effective_message, "message_thread_id", None),
-            )
-        log.info("backup sent | user=%s", update.effective_user.id)
-    except Exception as e:
-        log.exception("cmd_backup error: %r", e)
         await update.message.reply_text(f"Ошибка: {e}")
 
 
@@ -237,9 +217,8 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # ─── Регистрация хендлеров ────────────────────────────────────────────────────
 
 def setup(app: Application) -> None:
-    app.add_handler(CommandHandler("backup",   cmd_backup))
     app.add_handler(CommandHandler("stats",    cmd_stats))
     # /search перенесён в smart_search_addon.py
     app.add_handler(CommandHandler("quieton",  cmd_quieton))
     app.add_handler(CommandHandler("quietoff", cmd_quietoff))
-    log.info("features_addon | registered: /backup /stats /quieton /quietoff")
+    log.info("features_addon | registered: /stats /quieton /quietoff")
