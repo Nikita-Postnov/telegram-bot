@@ -66,6 +66,28 @@ VOICE_COMMAND_TRIGGERS = {
     r"^(переведи|перевод|translate)": "/translate",
     r"^(перепиши|переписать)": "/rewrite",
     r"^(курс|курсы|rates)": "/rate",
+    # Расширения
+    r"^(не забудь|скажи мне|скажи потом|напомнишь)": "/rem",
+    r"^(добавь в список|запомни|сохрани)": "/note",
+    r"^(таймер|поставь таймер|засеки)": "/timer",
+    r"^(рассчитай|посчитай|вычисли|калькулятор)": "/calc",
+    r"^(конвертируй|переведи валюту|обменяй)": "/exchange",
+    r"^(озвучь|скажи|произнеси)": "/tts",
+    r"^(сгенерируй код|напиши код|код для)": "/code",
+    r"^(сгенерируй картинку|сгенерируй изображение|нарисуй)": "/photo_edit",
+    r"^(день рождения|др\s+)": "/birthday_add",
+    r"^(все дни рождения|дни рождения|birthdays)": "/birthdays",
+    r"^(бэкап|сделай бэкап|backup)": "/backup",
+    r"^(статистика|stats)": "/stats",
+    r"^(спроси голосом|gpt голосом|ответь голосом)": "/gpt_voice",
+    r"^(случайный выбор|выбери случайно|random)": "/random",
+    r"^(словарь|слова|мой словарь)": "/words",
+    r"^(новое слово|добавь слово)": "/word",
+    r"^(выполнено|готово|закрой задачу)": "/todo_done",
+    r"^(резюме|суммаризируй|summarize)": "/summarize",
+    r"^(анализ фото|проанализируй фото|vision)": "/vision",
+    r"^(включи тихие часы|тихие часы|quieton)": "/quieton",
+    r"^(отключи тихие часы|quietoff)": "/quietoff",
 }
 
 
@@ -107,7 +129,7 @@ async def _transcribe(audio_path: str) -> Optional[str]:
                 model="whisper-large-v3",
                 language="ru",
                 response_format="text",
-                prompt="напомни, заметка, дайджест, погода, список, удали, задачи, статус, переведи, перепиши",
+                prompt="напомни, не забудь, заметка, запомни, таймер, рассчитай, конвертируй, озвучь, код, нарисуй, день рождения, бэкап, статистика, резюме, дайджест, погода, курс, список, удали, задачи, статус, переведи, перепиши, тихие часы",
             )
         return str(response).strip() if response else None
     except Exception as e:
@@ -318,22 +340,64 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             context.args = cmd_args
 
             handled = False
-
-            if cmd_name == "rem" and cmd_args:
-                from bot import cmd_rem
-                await cmd_rem(update, context)
-                handled = True
-
-            elif cmd_name == "note" and cmd_args:
-                # Если у вас обработчик называется иначе, замените cmd_note на фактическое имя функции.
-                from notes_addon import cmd_note
-                await cmd_note(update, context)
-                handled = True
-
-            elif cmd_name == "digest":
-                from digest_addon import cmd_digest
-                await cmd_digest(update, context)
-                handled = True
+            # Универсальный диспетчер: словарь команд → (модуль, функция)
+            COMMAND_MAP = {
+                "rem": ("bot", "cmd_rem"),
+                "note": ("notes_addon", "cmd_note"),
+                "digest": ("digest_addon", "cmd_digest"),
+                "list": ("rem_handlers", "cmd_list"),
+                "list_all": ("rem_handlers", "cmd_list_all"),
+                "next": ("rem_handlers", "cmd_next"),
+                "today_plan": ("rem_handlers", "cmd_today_plan"),
+                "week": ("rem_handlers", "cmd_week"),
+                "del": ("rem_handlers", "cmd_del"),
+                "note_del": ("notes_addon", "cmd_note_del"),
+                "note_show": ("notes_addon", "cmd_note_show"),
+                "note_find": ("notes_addon", "cmd_note_find"),
+                "notes": ("notes_addon", "cmd_notes"),
+                "todo": ("todo_addon", "cmd_todo"),
+                "todo_add": ("todo_addon", "cmd_todo_add"),
+                "todo_done": ("todo_addon", "cmd_todo_done"),
+                "todo_del": ("todo_addon", "cmd_todo_del"),
+                "pause": ("rem_handlers", "cmd_pause"),
+                "resume": ("rem_handlers", "cmd_resume"),
+                "info": ("rem_handlers", "cmd_info"),
+                "gpt": ("gpt_addon", "cmd_gpt"),
+                "gpt_voice": ("gpt_addon", "cmd_gpt_voice"),
+                "server": ("system_addon", "cmd_server"),
+                "stats": ("features_addon", "cmd_stats"),
+                "backup": ("bot", "cmd_backup"),
+                "rate": ("info_addon", "cmd_rate"),
+                "translate": ("features_addon", "cmd_translate"),
+                "rewrite": ("rewrite_addon", "cmd_rewrite"),
+                "timer": ("features_addon", "cmd_timer"),
+                "calc": ("features_addon", "cmd_calc"),
+                "exchange": ("info_addon", "cmd_exchange"),
+                "tts": ("tts_addon", "cmd_tts"),
+                "code": ("code_addon", "cmd_code"),
+                "photo_edit": ("photo_edit_addon", "cmd_photo_edit"),
+                "birthday_add": ("birthday_addon", "cmd_birthday_add"),
+                "birthdays": ("birthday_addon", "cmd_birthdays"),
+                "random": ("features_addon", "cmd_random"),
+                "words": ("word_addon", "cmd_words"),
+                "word": ("word_addon", "cmd_word"),
+                "summarize": ("file_summary_addon", "cmd_summarize"),
+                "quieton": ("features_addon", "cmd_quieton"),
+                "quietoff": ("features_addon", "cmd_quietoff"),
+            }
+            if cmd_name in COMMAND_MAP:
+                mod_name, fn_name = COMMAND_MAP[cmd_name]
+                try:
+                    import importlib
+                    mod = importlib.import_module(mod_name)
+                    fn = getattr(mod, fn_name, None)
+                    if fn:
+                        await fn(update, context)
+                        handled = True
+                    else:
+                        log.warning("voice dispatcher: %s.%s not found", mod_name, fn_name)
+                except Exception as e:
+                    log.exception("voice dispatcher error (%s): %r", cmd_name, e)
             elif cmd_name == "weather":
                 city = " ".join(cmd_args) if cmd_args else "Moscow"
                 try:
