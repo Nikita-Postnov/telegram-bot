@@ -561,7 +561,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     undo_addon.record(ctx.user_id, "rem_create", {"id": rid, "chat_id": ctx.chat_id}, f"#{rid}: {final_text[:50]}")
     await send_to_context(
         update, context,
-        f"✅ Напоминание на {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}).",
+        f"✅  Напоминание #{rid} на {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}):\n{final_text}",
         reply_markup=reminder_actions_kb(rid, final_text, include_hide=True),
     )
     await try_delete_user_command(update, context)
