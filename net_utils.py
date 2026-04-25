@@ -1,0 +1,132 @@
+"""net_utils.py — retry с exponential backoff и Circuit Breaker."""
+from __future__ import annotations
+import asyncio
+import logging
+import time
+from functools import wraps
+from typing import Any, Callable, Optional
+
+log = logging.getLogger(__name__)
+
+
+# ═══ Retry с exponential backoff ═══
+async def retry_with_backoff(
+    coro_func: Callable,
+    *args,
+    max_attempts: int = 3,
+    base_delay: float = 1.0,
+    max_delay: float = 30.0,
+    exceptions: tuple = (Exception,),
+    **kwargs,
+) -> Any:
+    """
+    Вызывает coro_func(*args, **kwargs) с retry и exponential backoff.
+    Задержки: base_delay, base_delay*2, base_delay*4, ... до max_delay.
+    """
+    last_exc = None
+    for attempt in range(max_attempts):
+        try:
+            return await coro_func(*args, **kwargs)
+        except exceptions as e:
+            last_exc = e
+            if attempt == max_attempts - 1:
+                log.warning("retry failed after %d attempts: %r", max_attempts, e)
+                raise
+            delay = min(base_delay * (2 ** attempt), max_delay)
+            log.info("retry attempt %d/%d after %.1fs (err: %r)", attempt + 1, max_attempts, delay, e)
+            await asyncio.sleep(delay)
+    if last_exc:
+        raise last_exc
+
+
+# ═══ Circuit Breaker ═══
+class CircuitBreaker:
+    """
+    3 состояния:
+      - CLOSED: всё работает, запросы идут
+      - OPEN: сервис упал, запросы блокируются до recovery_timeout
+      - HALF_OPEN: пробный запрос после recovery_timeout
+    """
+    STATE_CLOSED = "closed"
+    STATE_OPEN = "open"
+    STATE_HALF_OPEN = "half_open"
+
+    def __init__(
+        self,
+        name: str = "default",
+        failure_threshold: int = 5,
+        recovery_timeout: float = 900.0,  # 15 мин
+    ):
+        self.name = name
+        self.failure_threshold = failure_threshold
+        self.recovery_timeout = recovery_timeout
+        self.failures = 0
+        self.state = self.STATE_CLOSED
+        self.opened_at: Optional[float] = None
+
+    def _transition(self, new_state: str) -> None:
+        if self.state != new_state:
+            log.info("CircuitBreaker[%s] %s -> %s", self.name, self.state, new_state)
+        self.state = new_state
+        if new_state == self.STATE_OPEN:
+            self.opened_at = time.time()
+        elif new_state == self.STATE_CLOSED:
+            self.failures = 0
+            self.opened_at = None
+
+    def can_proceed(self) -> bool:
+        if self.state == self.STATE_CLOSED:
+            return True
+        if self.state == self.STATE_OPEN:
+            if self.opened_at and (time.time() - self.opened_at) >= self.recovery_timeout:
+                self._transition(self.STATE_HALF_OPEN)
+                return True
+            return False
+        # HALF_OPEN: один пробный запрос разрешён
+        return True
+
+    def record_success(self) -> None:
+        if self.state == self.STATE_HALF_OPEN:
+            self._transition(self.STATE_CLOSED)
+        else:
+            self.failures = 0
+
+    def record_failure(self) -> None:
+        self.failures += 1
+        if self.state == self.STATE_HALF_OPEN:
+            self._transition(self.STATE_OPEN)
+        elif self.failures >= self.failure_threshold:
+            self._transition(self.STATE_OPEN)
+
+    async def call(self, coro_func: Callable, *args, **kwargs) -> Any:
+        """Выполняет coro с учётом состояния breaker."""
+        if not self.can_proceed():
+            raise RuntimeError(f"CircuitBreaker[{self.name}] OPEN — сервис недоступен")
+        try:
+            result = await coro_func(*args, **kwargs)
+            self.record_success()
+            return result
+        except Exception:
+            self.record_failure()
+            raise
+
+
+# Глобальные breaker-ы — по одному на внешний сервис
+GROQ_BREAKER = CircuitBreaker(name="groq", failure_threshold=5, recovery_timeout=900)
+STABILITY_BREAKER = CircuitBreaker(name="stability", failure_threshold=3, recovery_timeout=600)
+
+
+def get_breaker_status() -> dict:
+    """Для /admin — статус всех breaker-ов."""
+    return {
+        "groq": {
+            "state": GROQ_BREAKER.state,
+            "failures": GROQ_BREAKER.failures,
+            "opened_at": GROQ_BREAKER.opened_at,
+        },
+        "stability": {
+            "state": STABILITY_BREAKER.state,
+            "failures": STABILITY_BREAKER.failures,
+            "opened_at": STABILITY_BREAKER.opened_at,
+        },
+    }

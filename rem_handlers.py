@@ -545,8 +545,29 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
 
     if dt_local <= datetime.now(tz=user_tz):
-        await send_to_context(update, context, f"Время должно быть в будущем ({user_tz.key}).")
-        return
+        # Возможно парсер неправильно понял "2 часа дня" как 02:00 — пробуем AI
+        thinking_msg = await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="⏳  Уточняю время через AI...",
+            message_thread_id=thread_id_from_update(update),
+        )
+        try:
+            dt_local, text = await _ai_parse_reminder(" ".join(args), user_tz, replied_text)
+            try:
+                if thinking_msg:
+                    await context.bot.delete_message(chat_id=thinking_msg.chat_id, message_id=thinking_msg.message_id)
+            except Exception:
+                pass
+        except Exception:
+            if thinking_msg:
+                try: await thinking_msg.edit_text(f"❌  Время должно быть в будущем ({user_tz.key}).")
+                except Exception: await send_to_context(update, context, f"❌  Время должно быть в будущем ({user_tz.key}).")
+            else:
+                await send_to_context(update, context, f"Время должно быть в будущем ({user_tz.key}).")
+            return
+        if dt_local <= datetime.now(tz=user_tz):
+            await send_to_context(update, context, f"Время должно быть в будущем ({user_tz.key}).")
+            return
 
     final_text = f"Напоминаю: {text}"
     rid = await db.add_once(
@@ -561,7 +582,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     undo_addon.record(ctx.user_id, "rem_create", {"id": rid, "chat_id": ctx.chat_id}, f"#{rid}: {final_text[:50]}")
     await send_to_context(
         update, context,
-        f"✅  Напоминание #{rid} на {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}):\n{final_text}",
+        f"✅  Напоминание на {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}):\n{final_text}\n\nID: {rid}",
         reply_markup=reminder_actions_kb(rid, final_text, include_hide=True),
     )
     await try_delete_user_command(update, context)

@@ -163,19 +163,24 @@ async def _ask(
     messages = [{"role": "system", "content": system}] + history + [{"role": "user", "content": user_text}]
 
     try:
-        if provider == "groq":
-            from groq import AsyncGroq
-            client   = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH))
-            response = await client.chat.completions.create(
+        async def _do_request():
+            if provider == "groq":
+                from groq import AsyncGroq
+                client = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH))
+            else:
+                from openai import AsyncOpenAI
+                client = AsyncOpenAI(api_key=_read_key(_OPENAI_KEY_PATH))
+            return await client.chat.completions.create(
                 model=model, messages=messages, max_tokens=MAX_TOKENS, temperature=0.7,
+            )
+        from net_utils import GROQ_BREAKER, retry_with_backoff
+        if provider == "groq":
+            response = await GROQ_BREAKER.call(
+                retry_with_backoff, _do_request,
+                max_attempts=3, base_delay=1.0, max_delay=10.0,
             )
         else:
-            from openai import AsyncOpenAI
-            client   = AsyncOpenAI(api_key=_read_key(_OPENAI_KEY_PATH))
-            response = await client.chat.completions.create(
-                model=model, messages=messages, max_tokens=MAX_TOKENS, temperature=0.7,
-            )
-
+            response = await retry_with_backoff(_do_request, max_attempts=3, base_delay=1.0)
         answer = response.choices[0].message.content.strip()
 
         if keep_history:

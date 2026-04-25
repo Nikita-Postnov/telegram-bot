@@ -152,6 +152,8 @@ async def post_init(app: Application) -> None:
 
 
 async def post_shutdown(app: Application) -> None:
+    logging.info("shutdown | starting graceful shutdown...")
+    # 1. Останавливаем poller
     task: Optional[asyncio.Task] = app.bot_data.get("poller_task")
     if task is not None:
         task.cancel()
@@ -159,10 +161,28 @@ async def post_shutdown(app: Application) -> None:
             await task
         except asyncio.CancelledError:
             pass
+    # 2. Ждём завершения активных задач (AI-запросов, генерации, etc.)
+    # Собираем все таски кроме текущей и системных
+    current = asyncio.current_task()
+    pending = [t for t in asyncio.all_tasks() if t is not current and not t.done()]
+    if pending:
+        logging.info("shutdown | waiting for %d pending tasks (max 10s)...", len(pending))
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*pending, return_exceptions=True),
+                timeout=10.0,
+            )
+            logging.info("shutdown | all tasks completed")
+        except asyncio.TimeoutError:
+            logging.warning("shutdown | timeout — cancelling %d remaining tasks", sum(1 for t in pending if not t.done()))
+            for t in pending:
+                if not t.done():
+                    t.cancel()
+    # 3. Закрываем БД
     db = app.bot_data.get("db")
     if isinstance(db, Db):
         await db.aclose()
-    logging.info("shutdown | poller stopped")
+    logging.info("shutdown | complete")
 
 
 def build_app(token: str) -> Application:
@@ -230,6 +250,12 @@ def build_app(token: str) -> Application:
     rewrite_addon.register(app)
     import tts_addon
     tts_addon.setup(app)
+    import tts_url_addon
+    tts_url_addon.setup(app)
+    import extras_addon
+    extras_addon.setup(app)
+    import quickmenu_addon
+    quickmenu_addon.setup(app)
     import code_addon
     code_addon.setup(app)
     import photo_edit_addon
