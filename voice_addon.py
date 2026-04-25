@@ -29,7 +29,7 @@ _GROQ_KEY_PATH = Path("/root/telegram_bot/Data/groq_key.txt")
 
 VOICE_COMMAND_TRIGGERS = {
     # Напоминания
-    r"^(напомни|напоминание|remind|reminder)\b": "/rem",
+    r"^(напомни|напомню|напомнить|напоминание|помни|помню|remind|reminder)\b": "/rem",
     r"^(список напоминаний|покажи напоминания|list)\b": "/list",
     r"^(все напоминания)\b": "/list_all",
 
@@ -59,7 +59,7 @@ VOICE_COMMAND_TRIGGERS = {
     r"^(информация|подробности)": "/info",
     r"^(покажи заметку|заметка номер)": "/note_show",
     r"^(покажи заметки|все заметки|мои заметки|notes)": "/notes",
-    r"^(найди заметку|поиск заметки)": "/note_find",
+    r"^(найди заметку|найди заметки|поиск заметки|поищи заметку|найди в заметках|поиск в заметках|найди про|поищи про)": "/note_find",
     r"^(добавь задачу|новая задача)": "/todo_add",
     r"^(покажи задачи|мои задачи|список задач|todo)": "/todo",
     r"^(выполни задачу|задача готова)": "/todo_done",
@@ -324,6 +324,48 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
         log.info("voice transcribed | user=%s | text=%r", user.id, text[:100])
 
+        # Voice pending для /q — свободная форма через AI
+        voice_pending = context.user_data.get("quick_voice_pending")
+        if voice_pending:
+            try:
+                from rem_handlers import _ai_parse_reminder
+                from datetime import datetime as _dt
+                from zoneinfo import ZoneInfo as _ZI
+                db = context.application.bot_data.get("db")
+                tz_key = "Europe/Moscow"
+                if db:
+                    try: tz_key = await db.get_user_tz(user_id)
+                    except Exception: pass
+                tz = _ZI(tz_key)
+                dt_local, rem_text = await _ai_parse_reminder(text, tz, "")
+                if dt_local <= _dt.now(tz=tz):
+                    msg = await _safe_send_or_edit(message, msg, f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n❌ Время в прошлом.", parse_mode=ParseMode.HTML)
+                    context.user_data.pop("quick_voice_pending", None)
+                    return
+                from datetime import timezone
+                fire_ts = int(dt_local.astimezone(timezone.utc).timestamp())
+                from time import time as _now
+                rid = await db.add_once(
+                    chat_id=voice_pending["chat_id"],
+                    user_id=user_id,
+                    thread_id=voice_pending.get("thread_id"),
+                    text=rem_text,
+                    next_run_utc_ts=fire_ts,
+                    created_at_utc_ts=int(_now()),
+                )
+                from config import wake_poller
+                await wake_poller(context.application)
+                context.user_data.pop("quick_voice_pending", None)
+                label = dt_local.strftime("%d.%m.%Y %H:%M")
+                msg = await _safe_send_or_edit(
+                    message, msg,
+                    f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n✅ Напоминание #{rid}\n📅 {label} — {_safe_html(rem_text)}",
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+            except Exception as e:
+                log.exception("voice quick_pending error: %r", e)
+                context.user_data.pop("quick_voice_pending", None)
         cmd = _detect_command(text)
 
         if cmd:
