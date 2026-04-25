@@ -349,6 +349,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 await q.delete_message()
             except TelegramError:
                 pass
+            # Присылаем обновлённый список после удаления
+            try:
+                from list_handlers import cmd_list
+                await cmd_list(update, context)
+            except Exception as _e:
+                logging.warning("refresh list after del failed: %r", _e)
         return
 
     if action == "snooze":

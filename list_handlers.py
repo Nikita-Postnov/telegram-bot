@@ -126,7 +126,7 @@ async def cmd_next(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     all_rows = await db.list_next_by_scope(int(chat.id), scope_tid, limit=20)
     import time as _t
     _max_ts = int(_t.time()) + 30 * 86400  # 30 дней вперёд
-    rows = [r for r in all_rows if r[8] <= _max_ts][:5]  # next_run_utc_ts is index 8
+    rows = [r for r in all_rows if r.next_run_utc_ts <= _max_ts][:5]
 
     if not rows:
         msg = "Активных напоминаний в общем чате нет." if scope_tid is None else "Активных напоминаний в этой теме нет."

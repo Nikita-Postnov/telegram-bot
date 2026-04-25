@@ -256,6 +256,8 @@ def build_app(token: str) -> Application:
     extras_addon.setup(app)
     import quickmenu_addon
     quickmenu_addon.setup(app)
+    import gift_addon
+    gift_addon.setup(app)
     import code_addon
     code_addon.setup(app)
     import photo_edit_addon

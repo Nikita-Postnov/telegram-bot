@@ -237,6 +237,9 @@ async def cmd_quick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             InlineKeyboardButton("📅 Через неделю",  callback_data="quick:week"),
             InlineKeyboardButton("📆 Своя дата",  callback_data="quick:custom"),
         ],
+        [
+            InlineKeyboardButton("🎤 Голосом / текстом",  callback_data="quick:voice"),
+        ],
     ])
     await update.message.reply_text(
         "⚡ Быстрое напоминание — выбери когда:",
@@ -295,6 +298,21 @@ async def on_quick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         t = now_local + timedelta(weeks=1)
         fire_ts = int(t.astimezone(UTC).timestamp())
         label   = "через неделю"
+    elif action == "voice":
+        # Ждём голосовое или текст со свободной формой "когда + что"
+        context.user_data["quick_voice_pending"] = {
+            "chat_id":   q.message.chat.id,
+            "thread_id": q.message.message_thread_id,
+            "at":        now_ts,
+        }
+        await q.edit_message_text(
+            "🎤 Запиши голосовое или напиши текстом, например:\n"
+            "<code>завтра в 14:00 позвонить Маше</code>\n"
+            "<code>через 30 минут чайник</code>\n"
+            "<code>в пятницу к вечеру отчёт</code>",
+            parse_mode="HTML",
+        )
+        return
     elif action == "custom":
         # Ждём ввода даты — особый pending
         context.user_data["quick_custom_pending"] = {
@@ -336,6 +354,50 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if update.message is None:
         return
     # Сначала проверяем custom_pending (ждём дату от пользователя)
+    # Сначала проверяем voice_pending — свободная форма через AI
+    voice_pending = context.user_data.get("quick_voice_pending")
+    if voice_pending:
+        from telegram.ext import ApplicationHandlerStop
+        text = (update.message.text or "").strip()
+        if not text or text.startswith("/"):
+            return
+        from config import now_utc_ts as _now_utc_ts
+        if _now_utc_ts() - voice_pending["at"] > 300:
+            context.user_data.pop("quick_voice_pending", None)
+            return
+        context.user_data.pop("quick_voice_pending", None)
+        # Парсим через AI _ai_parse_reminder
+        try:
+            from rem_handlers import _ai_parse_reminder
+            db = context.application.bot_data.get("db")
+            tz_key = "Europe/Moscow"
+            if db:
+                try: tz_key = await db.get_user_tz(user_id)
+                except Exception: pass
+            tz = ZoneInfo(tz_key)
+            dt_local, rem_text = await _ai_parse_reminder(text, tz, "")
+            if dt_local <= datetime.now(tz=tz):
+                await update.message.reply_text("❌ Время в прошлом. Попробуй ещё раз.")
+                raise ApplicationHandlerStop
+            fire_ts = int(dt_local.astimezone(UTC).timestamp())
+            rid = await db.add_once(
+                chat_id=voice_pending["chat_id"],
+                user_id=user_id,
+                thread_id=voice_pending.get("thread_id"),
+                text=rem_text,
+                next_run_utc_ts=fire_ts,
+                created_at_utc_ts=_now_utc_ts(),
+            )
+            from config import wake_poller
+            await wake_poller(context.application)
+            label = dt_local.strftime("%d.%m.%Y %H:%M")
+            await update.message.reply_text(
+                f"✅ Напоминание #{rid} создано!\n📅 {label} — {rem_text}"
+            )
+        except Exception as e:
+            log.exception("quick voice parse error: %r", e)
+            await update.message.reply_text(f"❌ Ошибка: {e}")
+        raise ApplicationHandlerStop
     custom_pending = context.user_data.get("quick_custom_pending")
     if custom_pending:
         from telegram.ext import ApplicationHandlerStop
