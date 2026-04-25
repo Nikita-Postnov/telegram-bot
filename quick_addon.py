@@ -235,6 +235,7 @@ async def cmd_quick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         ],
         [
             InlineKeyboardButton("📅 Через неделю",  callback_data="quick:week"),
+            InlineKeyboardButton("📆 Своя дата",  callback_data="quick:custom"),
         ],
     ])
     await update.message.reply_text(
@@ -294,6 +295,21 @@ async def on_quick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         t = now_local + timedelta(weeks=1)
         fire_ts = int(t.astimezone(UTC).timestamp())
         label   = "через неделю"
+    elif action == "custom":
+        # Ждём ввода даты — особый pending
+        context.user_data["quick_custom_pending"] = {
+            "chat_id":   q.message.chat.id,
+            "thread_id": q.message.message_thread_id,
+            "at":        now_ts,
+        }
+        await q.edit_message_text(
+            "📆 Введи дату и время напоминания, например:\n"
+            "<code>2026-05-15 14:30</code>\n"
+            "или <code>15.05.2026 14:30</code>\n"
+            "или <code>15.05 14:30</code> (текущий год)",
+            parse_mode="HTML",
+        )
+        return
     else:
         return
 
@@ -319,6 +335,78 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     if update.message is None:
         return
+    # Сначала проверяем custom_pending (ждём дату от пользователя)
+    custom_pending = context.user_data.get("quick_custom_pending")
+    if custom_pending:
+        from telegram.ext import ApplicationHandlerStop
+        text = (update.message.text or "").strip()
+        if not text or text.startswith("/"):
+            return
+        import re as _re
+        from datetime import datetime as _dt
+        from config import now_utc_ts as _now_utc_ts
+        if _now_utc_ts() - custom_pending["at"] > 300:
+            context.user_data.pop("quick_custom_pending", None)
+            return
+        db = context.application.bot_data.get("db")
+        tz_key = "Europe/Moscow"
+        if db:
+            try: tz_key = await db.get_user_tz(user_id)
+            except Exception: pass
+        tz = ZoneInfo(tz_key)
+        now_local = datetime.now(tz=tz)
+        dt_local = None
+        # Нормализуем время: 1500 → 15:00, 15 00 → 15:00, 15 → 15:00
+        text = _re.sub(r"\b(\d{1,2})\s+(\d{2})\b", r"\1:\2", text)
+        text = _re.sub(r"\b(\d{2})(\d{2})\b(?!\.)", r"\1:\2", text)
+        text = _re.sub(r"(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}(?:\.\d{4})?)\s+(\d{1,2})$", r"\1 \2:00", text)
+        m1 = _re.match(r"^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})$", text)
+        if m1:
+            y, mo, d, h, mi = map(int, m1.groups())
+            try: dt_local = _dt(y, mo, d, h, mi, tzinfo=tz)
+            except ValueError: pass
+        if dt_local is None:
+            m2 = _re.match(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2}):(\d{2})$", text)
+            if m2:
+                d, mo, y, h, mi = map(int, m2.groups())
+                try: dt_local = _dt(y, mo, d, h, mi, tzinfo=tz)
+                except ValueError: pass
+        if dt_local is None:
+            m3 = _re.match(r"^(\d{1,2})\.(\d{1,2})\s+(\d{1,2}):(\d{2})$", text)
+            if m3:
+                d, mo, h, mi = map(int, m3.groups())
+                year = now_local.year
+                try:
+                    cand = _dt(year, mo, d, h, mi, tzinfo=tz)
+                    if cand <= now_local:
+                        cand = _dt(year + 1, mo, d, h, mi, tzinfo=tz)
+                    dt_local = cand
+                except ValueError: pass
+        if dt_local is None:
+            await update.message.reply_text(
+                "❌ Не понял дату. Форматы:\n"
+                "• 2026-05-15 14:30\n"
+                "• 15.05.2026 14:30\n"
+                "• 15.05 14:30"
+            )
+            raise ApplicationHandlerStop
+        if dt_local <= now_local:
+            await update.message.reply_text("❌ Время должно быть в будущем.")
+            raise ApplicationHandlerStop
+        fire_ts = int(dt_local.astimezone(UTC).timestamp())
+        label = dt_local.strftime("%d.%m.%Y %H:%M")
+        context.user_data["quick_pending"] = {
+            "fire_ts":   fire_ts,
+            "label":     label,
+            "chat_id":   custom_pending["chat_id"],
+            "thread_id": custom_pending.get("thread_id"),
+            "at":        _now_utc_ts(),
+        }
+        context.user_data.pop("quick_custom_pending", None)
+        await update.message.reply_text(
+            f"⚡ Напоминание на {label}.\n\nНапиши текст напоминания:"
+        )
+        raise ApplicationHandlerStop
     pending = context.user_data.get("quick_pending")
     log.info("on_quick_text | user=%s | pending=%s | text=%r", user_id, bool(pending), (update.message.text or "")[:30])
     if not pending:
@@ -378,6 +466,9 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     except Exception as e:
         log.exception("quick create error: %r", e)
         await update.message.reply_text(f"❌ Ошибка: {e}")
+    # Блокируем catchall — не сохранять текст напоминания как заметку
+    from telegram.ext import ApplicationHandlerStop
+    raise ApplicationHandlerStop
 
 
 # ── /calc ─────────────────────────────────────────────────────────────────────

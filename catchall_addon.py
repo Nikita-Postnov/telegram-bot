@@ -124,9 +124,21 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     user_id = update.effective_user.id
     thread_id = getattr(update.message, "message_thread_id", None) or 0
+    # Игнорируем топики где пользователь не хочет автосохранения
+    IGNORED_THREADS = {606}
+    if thread_id in IGNORED_THREADS:
+        return
+    # Игнорируем тексты кнопок quickmenu (попадают как обычные сообщения)
+    IGNORED_TEXTS = {
+        "🔔 Напомнить", "📋 Напоминания", "🌤 Погода",
+        "💱 Курсы", "🤖 GPT", "📊 Статистика",
+        "🎮 Игра", "⏱ Таймер", "🧮 Калькулятор",
+    }
+    if update.message.text.strip() in IGNORED_TEXTS:
+        return
     if context.bot_data.get("gpt_chat_active", {}).get(f"{user_id}:{thread_id}", False):
         return
-    pending_keys = [k for k in context.user_data if k.startswith("pending_")]
+    pending_keys = [k for k in context.user_data if k.startswith("pending_") or k.endswith("_pending")]
     if pending_keys:
         return
 

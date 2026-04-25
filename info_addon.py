@@ -83,7 +83,7 @@ def _get_weather(city: str) -> Optional[str]:
         city_enc = urllib.parse.quote(city_en)
         url = f"https://wttr.in/{city_enc}?format=j1"
         req = urllib.request.Request(url, headers={"User-Agent": "curl/7.68.0"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read())
 
         cur      = data["current_condition"][0]
@@ -128,7 +128,7 @@ def _get_rates() -> Optional[dict]:
     try:
         url = "https://api.exchangerate-api.com/v4/latest/RUB"
         req = urllib.request.Request(url, headers={"User-Agent": "curl/7.68.0"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read())
         raw = data.get("rates", {})
         return {code: (1.0 / rate) for code, rate in raw.items() if rate > 0}

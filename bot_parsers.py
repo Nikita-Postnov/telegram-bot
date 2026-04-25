@@ -212,6 +212,62 @@ def parse_every_interval_and_text(
     raise ValueError("format")
 
 
+
+def _convert_colloquial_time(args: list[str]) -> list[str]:
+    """Преобразует разговорное время в HH:MM.
+    Примеры:
+      "2 часа дня" → "14:00"
+      "7 вечера" → "19:00"
+      "9 утра" → "09:00"
+      "11 ночи" → "23:00"
+      "2 часа дня" → "14:00"
+      "в два часа дня" → "в 14:00"
+    """
+    if not args:
+        return args
+    text = " ".join(args)
+    import re as _re
+    NUMBER_WORDS = {
+        "один": 1, "одного": 1, "одну": 1,
+        "два": 2, "две": 2, "двух": 2,
+        "три": 3, "трёх": 3, "трех": 3,
+        "четыре": 4, "четырех": 4, "четырёх": 4,
+        "пять": 5, "пяти": 5,
+        "шесть": 6, "шести": 6,
+        "семь": 7, "семи": 7,
+        "восемь": 8, "восьми": 8,
+        "девять": 9, "девяти": 9,
+        "десять": 10, "десяти": 10,
+        "одиннадцать": 11, "одиннадцати": 11,
+        "двенадцать": 12, "двенадцати": 12,
+    }
+    PERIOD_SHIFT = {
+        "утра": lambda h: h if h < 12 else h - 12,
+        "дня": lambda h: h + 12 if h < 12 else h,
+        "вечера": lambda h: h + 12 if h < 12 else h,
+        "ночи": lambda h: h + 12 if 0 < h < 6 else (0 if h == 12 else h),
+    }
+    # Паттерн: (число/слово) [час/часа/часов] (утра/дня/вечера/ночи)
+    num_pattern = r"(\d{1,2}|" + "|".join(NUMBER_WORDS.keys()) + r")"
+    pattern = _re.compile(
+        num_pattern + r"\s*(?:час|часа|часов|часу)?\s+(утра|дня|вечера|ночи)\b",
+        _re.IGNORECASE
+    )
+    def _repl(m):
+        num_token = m.group(1).lower()
+        period = m.group(2).lower()
+        try:
+            hour = int(num_token) if num_token.isdigit() else NUMBER_WORDS.get(num_token)
+        except Exception:
+            return m.group(0)
+        if hour is None or not (0 <= hour <= 23):
+            return m.group(0)
+        new_hour = PERIOD_SHIFT[period](hour)
+        return f"{new_hour:02d}:00"
+    new_text = pattern.sub(_repl, text)
+    return new_text.split()
+
+
 def parse_natural_when_and_text(
     args: list[str],
     *,
@@ -222,6 +278,7 @@ def parse_natural_when_and_text(
     if not args:
         raise ValueError("args")
     args = normalize_args_optional_at(args)
+    args = _convert_colloquial_time(args)
     now_local = datetime.now(tz=user_tz)
 
     def _finalize(dt_local: datetime, text_tokens: list[str]) -> tuple[datetime, str]:

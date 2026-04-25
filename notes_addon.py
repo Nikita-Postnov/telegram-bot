@@ -214,41 +214,15 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_notes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/notes [#тег] — список заметок."""
+    """/notes [#тег] — список заметок с пагинацией."""
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
         return
-
-    args    = context.args or []
-    notes   = _load()
+    args = context.args or []
     tag_filter = None
-
     if args and args[0].startswith("#"):
         tag_filter = args[0][1:].lower()
-        notes = [n for n in notes if tag_filter in n.get("tags", [])]
-
-    if not notes:
-        msg = f"Заметок с тегом #{tag_filter} нет." if tag_filter else "Заметок нет. Создай: /note текст"
-        await update.message.reply_text(msg)
-        return
-
-    # Сначала закреплённые
-    pinned   = [n for n in notes if n.get("pinned")]
-    unpinned = [n for n in notes if not n.get("pinned")]
-    sorted_notes = pinned + unpinned
-
-    parts = []
-    if tag_filter:
-        parts.append(f"🏷 Заметки #{tag_filter} ({len(sorted_notes)}):\n")
-    else:
-        parts.append(f"📒 Все заметки ({len(sorted_notes)}):\n")
-
-    for n in sorted_notes[:30]:
-        parts.append(_fmt_note(n, short=True))
-        parts.append("")
-
-    parts.append("Открыть: /note_show ID | Редактировать: /note_edit ID текст")
-    await update.message.reply_text("\n".join(parts))
+    await _send_notes_page(update, context, page=0, tag_filter=tag_filter)
 
 
 async def cmd_note_show(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -490,6 +464,68 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 # ── Регистрация ───────────────────────────────────────────────────────────────
 
+
+PAGE_SIZE = 10
+
+async def _send_notes_page(update, context, page=0, tag_filter=None, edit=False):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    notes = _load()
+    if tag_filter:
+        notes = [n for n in notes if tag_filter in n.get("tags", [])]
+    if not notes:
+        msg = f"Заметок с тегом #{tag_filter} нет." if tag_filter else "Заметок нет. Создай: /note текст"
+        if edit and update.callback_query:
+            await update.callback_query.edit_message_text(msg)
+        else:
+            await update.message.reply_text(msg)
+        return
+    pinned = [n for n in notes if n.get("pinned")]
+    unpinned = [n for n in notes if not n.get("pinned")]
+    sorted_notes = pinned + unpinned
+    total = len(sorted_notes)
+    total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = max(0, min(page, total_pages - 1))
+    start = page * PAGE_SIZE
+    end = start + PAGE_SIZE
+    page_notes = sorted_notes[start:end]
+    parts = []
+    header = f"\U0001f3f7 Заметки #{tag_filter}" if tag_filter else "\U0001f4d2 Все заметки"
+    parts.append(f"{header} ({total}, стр. {page+1}/{total_pages}):\n")
+    for n in page_notes:
+        parts.append(_fmt_note(n, short=True))
+        parts.append("")
+    parts.append("Открыть: /note_show ID | Редактировать: /note_edit ID текст")
+    text = "\n".join(parts)
+    nav_row = []
+    tag_token = tag_filter or "all"
+    if page > 0:
+        nav_row.append(InlineKeyboardButton("◀ Назад", callback_data=f"notes_page:{page-1}:{tag_token}"))
+    if page < total_pages - 1:
+        nav_row.append(InlineKeyboardButton("Вперёд ▶", callback_data=f"notes_page:{page+1}:{tag_token}"))
+    kb = InlineKeyboardMarkup([nav_row]) if nav_row else None
+    if edit and update.callback_query:
+        await update.callback_query.edit_message_text(text, reply_markup=kb)
+    else:
+        await update.message.reply_text(text, reply_markup=kb)
+
+
+async def on_notes_page_callback(update, context):
+    q = update.callback_query
+    if q is None or not q.data or not q.data.startswith("notes_page:"):
+        return
+    await q.answer()
+    parts = q.data.split(":", 2)
+    if len(parts) < 3:
+        return
+    try:
+        page = int(parts[1])
+    except ValueError:
+        return
+    tag_token = parts[2]
+    tag_filter = None if tag_token == "all" else tag_token
+    await _send_notes_page(update, context, page=page, tag_filter=tag_filter, edit=True)
+
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("note",       cmd_note))
     app.add_handler(CommandHandler("notes",      cmd_notes))
@@ -501,4 +537,5 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("note_tags",  cmd_note_tags))
     app.add_handler(CommandHandler("note_remind", cmd_note_remind))
     app.add_handler(CallbackQueryHandler(on_callback, pattern="^note_"), group=-1)
+    app.add_handler(CallbackQueryHandler(on_notes_page_callback, pattern="^notes_page:"))
     log.info("notes_addon | registered: /note /notes /note_find /note_edit /note_del /note_pin /note_tags")
