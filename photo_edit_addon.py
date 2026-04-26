@@ -116,6 +116,55 @@ async def _stability_generate(prompt: str) -> bytes | None:
         except: pass
 
 
+async def _pollinations_generate(prompt: str) -> bytes | None:
+    """Free fallback image generator via pollinations.ai (no API key, via curl+proxychains).
+
+    Adds a random seed query param to bypass Cloudflare's 1-year cache,
+    which can serve stale empty bodies for prompts that briefly failed
+    on the upstream side.
+    """
+    import random  # cache-buster seed
+    import subprocess
+    import urllib.parse
+    encoded = urllib.parse.quote(prompt, safe="")
+    seed = random.randint(1, 10_000_000)
+    url = (
+        f"https://image.pollinations.ai/prompt/{encoded}"
+        f"?width=1024&height=1024&nologo=true&seed={seed}"
+    )
+    out_fd, out_path = tempfile.mkstemp(suffix=".png")
+    os.close(out_fd)
+    try:
+        cmd = [
+            "proxychains4", "-q", "curl", "-s", "-L",
+            url,
+            "-o", out_path,
+            "--max-time", "180",
+        ]
+        # Run blocking curl in a thread so we don't block the event loop.
+        await asyncio.to_thread(subprocess.run, cmd, capture_output=True, timeout=200)
+        size = os.path.getsize(out_path)
+        if size < 1024:
+            log.warning("pollinations: response too small (%d bytes), seed=%s", size, seed)
+            return None
+        with open(out_path, "rb") as f:
+            data = f.read()
+        # Sanity check: must be PNG or JPEG
+        if not (data[:4] == b"\x89PNG" or data[:3] == b"\xff\xd8\xff"):
+            log.warning("pollinations: not an image (first bytes: %r)", data[:16])
+            return None
+        log.info("pollinations: generated %d bytes (seed=%s)", len(data), seed)
+        return data
+    except Exception as e:
+        log.warning("pollinations error: %r", e)
+        return None
+    finally:
+        try:
+            os.unlink(out_path)
+        except OSError:
+            pass
+
+
 async def cmd_photo_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/photo_edit — редактирование фото через AI."""
     msg = update.message
@@ -156,17 +205,33 @@ async def cmd_photo_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     # Без реплая на фото — генерация
     if prompt and not (reply and reply.photo):
         status = await msg.reply_text("🎨 Генерирую изображение...")
-        result = await _stability_generate(prompt)
+        result = None
+        provider = None
+        # 1. Try Stability AI (paid, high quality)
+        try:
+            result = await _stability_generate(prompt)
+            if result:
+                provider = "stability"
+        except Exception as e:
+            log.info("stability unavailable, falling back: %r", e)
+        # 2. Fallback to pollinations.ai (free, no key required)
+        if not result:
+            await status.edit_text("🎨 Генерирую изображение (запасной канал)…")
+            result = await _pollinations_generate(prompt)
+            if result:
+                provider = "pollinations"
         if result:
             with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
                 tmp.write(result)
                 out_path = tmp.name
+            badge = "🎨" if provider == "stability" else "🌻"
             with open(out_path, "rb") as f:
-                await msg.reply_photo(photo=f, caption=f"🎨 {prompt[:100]}")
+                await msg.reply_photo(photo=f, caption=f"{badge} {prompt[:100]}")
             os.unlink(out_path)
             await status.delete()
+            log.info("photo gen ok via %s for user=%s", provider, update.effective_user.id)
         else:
-            await status.edit_text("❌ Не удалось сгенерировать.")
+            await status.edit_text("❌ Не удалось сгенерировать (оба провайдера недоступны).")
         return
 
     await msg.reply_text(
