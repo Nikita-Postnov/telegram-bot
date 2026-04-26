@@ -12,6 +12,7 @@ gpt_addon.py — ChatGPT / Groq интеграция для TG-бота.
   /gpt_model назв  — переключить модель
 """
 from __future__ import annotations
+from net_utils import groq_call
 
 import logging
 from config import is_allowed
@@ -440,7 +441,7 @@ async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         if provider == "groq":
             from groq import AsyncGroq
             client   = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH))
-            response = await client.chat.completions.create(
+            response = await groq_call(client.chat.completions.create, 
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=1000,
@@ -538,7 +539,7 @@ async def cmd_summarize(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         if provider == "groq":
             from groq import AsyncGroq
             client   = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH))
-            response = await client.chat.completions.create(
+            response = await groq_call(client.chat.completions.create, 
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=500,

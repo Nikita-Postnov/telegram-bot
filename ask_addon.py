@@ -7,6 +7,7 @@ ask_addon.py — команда /ask для анализа любого сооб
   reply на сообщение с текстом /ask вопрос — то же самое
 """
 from __future__ import annotations
+from net_utils import groq_call
 
 import logging
 import os
@@ -57,7 +58,7 @@ async def _transcribe_voice(file_id: str, context: ContextTypes.DEFAULT_TYPE) ->
         await tg_file.download_to_drive(tmp_path)
         client = AsyncGroq(api_key=key)
         with open(tmp_path, "rb") as f:
-            response = await client.audio.transcriptions.create(
+            response = await groq_call(client.audio.transcriptions.create, 
                 file=(os.path.basename(tmp_path), f),
                 model="whisper-large-v3",
                 language="ru",
@@ -89,7 +90,7 @@ async def _describe_photo(file_id: str, question: str, context: ContextTypes.DEF
         os.unlink(tmp_path)
         client = AsyncGroq(api_key=key)
         prompt = question if question else "Что изображено на фото? Опиши кратко на русском."
-        response = await client.chat.completions.create(
+        response = await groq_call(client.chat.completions.create, 
             model="meta-llama/llama-4-scout-17b-16e-instruct",
             messages=[{
                 "role": "user",
@@ -115,7 +116,7 @@ async def _ask_ai(prompt: str) -> str:
         if groq_key:
             from groq import AsyncGroq
             client   = AsyncGroq(api_key=groq_key)
-            response = await client.chat.completions.create(
+            response = await groq_call(client.chat.completions.create, 
                 model="llama-3.3-70b-versatile",
                 messages=[
                     {"role": "system", "content": "Ты умный помощник. Отвечай кратко и по делу на русском языке."},

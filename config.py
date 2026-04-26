@@ -57,6 +57,7 @@ KIND_WEEKLY = "weekly"
 KIND_MONTHLY = "monthly"
 KIND_YEARLY = "yearly"
 KIND_MULTI_WEEKLY = "multi_weekly"
+KIND_CRON = "cron"
 
 
 def now_utc_ts() -> int:

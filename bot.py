@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, time
 from pathlib import Path
 from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo
+import html
+import traceback
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ParseMode
@@ -109,6 +111,7 @@ from bot_callbacks import (
 #  Poller + Error (bot_poller.py)
 # ─────────────────────────────────────────────
 from bot_parsers import parse_natural_when_and_text
+from bot_commands import cmd_add_cron
 from bot_poller import poller, on_error
 
 
@@ -213,6 +216,7 @@ def build_app(token: str) -> Application:
     app.add_handler(CommandHandler("rem", cmd_rem))
     app.add_handler(CommandHandler("rem_every", cmd_add_every))
     app.add_handler(CommandHandler("rem_weekdays", cmd_add_weekdays))
+    app.add_handler(CommandHandler("rem_cron", cmd_add_cron))
     app.add_handler(CommandHandler("list", cmd_list))
     app.add_handler(CommandHandler("remember", cmd_list))
     app.add_handler(CommandHandler("remember_all", cmd_list_all))
@@ -499,4 +503,5 @@ async def cmd_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                 await update.message.reply_text(f"⚠️ Ошибка отправки {fp.name}: {e}")
 
     await update.message.reply_text(f"✅ Бэкап отправлен: {sent} файлов.")
+
 

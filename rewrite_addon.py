@@ -2,6 +2,7 @@ import asyncio
 from telegram import Update
 from telegram.ext import ContextTypes, CommandHandler
 from groq import AsyncGroq
+from net_utils import groq_call
 
 async def _get_groq_key():
     try:
@@ -20,7 +21,7 @@ async def _rewrite_style(client, text, name, prompt):
     for attempt in range(2):
         try:
             resp = await asyncio.wait_for(
-                client.chat.completions.create(
+                groq_call(client.chat.completions.create, 
                     model="llama-3.3-70b-versatile",
                     messages=[
                         {"role": "system", "content": prompt},

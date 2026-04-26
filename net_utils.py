@@ -112,7 +112,36 @@ class CircuitBreaker:
 
 
 # Глобальные breaker-ы — по одному на внешний сервис
+
+def with_breaker(breaker: CircuitBreaker):
+    """Decorate an async function so its calls go through `breaker`."""
+    def decorator(coro_func):
+        async def wrapper(*args, **kwargs):
+            try:
+                return await breaker.call(coro_func, *args, **kwargs)
+            except RuntimeError as e:
+                # Breaker OPEN — log and re-raise as a transparent signal
+                if 'CircuitBreaker' in str(e) and 'OPEN' in str(e):
+                    log.warning('breaker[%s] blocked call to %s', breaker.name, coro_func.__name__)
+                raise
+        wrapper.__name__ = coro_func.__name__
+        wrapper.__doc__ = coro_func.__doc__
+        return wrapper
+    return decorator
+
+
 GROQ_BREAKER = CircuitBreaker(name="groq", failure_threshold=5, recovery_timeout=900)
+
+async def groq_call(method, *args, **kwargs):
+    """Call any AsyncGroq bound-method through GROQ_BREAKER.
+
+    Usage:
+        await groq_call(client.chat.completions.create, model=..., messages=...)
+        await groq_call(client.audio.transcriptions.create, file=..., model=...)
+    """
+    return await GROQ_BREAKER.call(method, *args, **kwargs)
+
+
 STABILITY_BREAKER = CircuitBreaker(name="stability", failure_threshold=3, recovery_timeout=600)
 
 

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, time
 from pathlib import Path as _Path
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
+from croniter import croniter
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
@@ -23,7 +24,7 @@ from config import (
     KIND_ONCE, KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY,
     KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY,
     now_utc_ts, _user_tz, _extract_context,
-    wake_poller,
+    wake_poller,    KIND_CRON,
 )
 from utils import (
     RU_MONTHS_GEN, _format_interval, utc_ts_to_local_str,
@@ -668,4 +669,70 @@ async def cmd_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context,
         "\n".join(lines),
         reply_markup=reminder_actions_kb(rid, r.text, enabled=r.enabled),
+    )
+
+
+async def cmd_add_cron(update, context) -> None:
+    """/rem_cron <m> <h> <dom> <mon> <dow> <text> — cron-style recurring reminder."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    msg = update.effective_message
+    if msg is None:
+        return
+    raw = (msg.text or "").strip()
+    parts = raw.split(maxsplit=6)
+    if len(parts) < 7:
+        await msg.reply_text(
+            "Использование: /rem_cron <минута> <час> <день_месяца> <месяц> <день_недели> <текст>\n"
+            "Примеры:\n"
+            "  /rem_cron 0 9 * * 1-5 утренний стендап (будни 09:00)\n"
+            "  /rem_cron */15 * * * * проверять логи (каждые 15 мин)\n"
+            "  /rem_cron 0 18 * * 5 еженедельный отчёт (пятница 18:00)\n"
+            "  /rem_cron 30 7 1 * * первое число, отчёт (1 число, 07:30)",
+        )
+        return
+    expr = " ".join(parts[1:6])
+    text = parts[6].strip()
+    try:
+        ok = croniter.is_valid(expr)
+    except Exception:
+        ok = False
+    if not ok:
+        await msg.reply_text(f"❌ Неверное cron-выражение: <code>{expr}</code>", parse_mode="HTML")
+        return
+
+    user_id = update.effective_user.id
+    chat_id = update.effective_chat.id
+    thread_id = msg.message_thread_id
+
+    # Resolve user TZ (best-effort)
+    try:
+        tz_key = await db.get_user_tz(user_id)
+    except Exception:
+        tz_key = "Europe/Moscow"
+    try:
+        user_tz = ZoneInfo(tz_key)
+    except Exception:
+        user_tz = ZoneInfo("Europe/Moscow")
+
+    now_local = datetime.now(tz=user_tz)
+    try:
+        nxt = croniter(expr, now_local).get_next(datetime)
+    except Exception as e:
+        await msg.reply_text(f"❌ Не удалось вычислить следующее срабатывание: {e}")
+        return
+
+    next_utc_ts = int(nxt.astimezone(ZoneInfo("UTC")).timestamp())
+    created = now_utc_ts()
+    db: Db = context.application.bot_data["db"]
+    new_id = await db.add_cron(
+        chat_id, user_id, thread_id, text, expr, next_utc_ts, created,
+    )
+    pretty = nxt.strftime("%d.%m.%Y %H:%M")
+    await msg.reply_text(
+        f"✅ Cron-напоминание #{new_id} создано\n"
+        f"Расписание: <code>{expr}</code>\n"
+        f"Следующее срабатывание: <b>{pretty}</b> ({tz_key})\n"
+        f"Текст: {text}",
+        parse_mode="HTML",
     )

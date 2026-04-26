@@ -5,6 +5,7 @@ file_summary_addon.py — автоматический анализ файлов
 Срабатывает автоматически при отправке файла боту.
 """
 from __future__ import annotations
+from net_utils import groq_call
 
 import json
 import logging
@@ -103,7 +104,7 @@ async def _summarize_with_ai(text: str, filename: str, context: ContextTypes.DEF
         if groq_key:
             from groq import AsyncGroq
             client   = AsyncGroq(api_key=groq_key)
-            response = await client.chat.completions.create(
+            response = await groq_call(client.chat.completions.create, 
                 model="llama-3.3-70b-versatile",
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=800,
