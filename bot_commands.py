@@ -92,13 +92,13 @@ async def cmd_start_inline(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 async def cmd_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("📝 Открыть", url="http://45.15.252.19:8080/miniapp")
+        InlineKeyboardButton("📝 Открыть", url="https://t.me/npostnov_notesbot/notes")
     ]])
     await update.message.reply_text("📝 Заметки и задачи:", reply_markup=keyboard)
 
 
 async def cmd_dash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text("📊 Дашборд: http://45.15.252.19:8080/dash/")
+    await update.message.reply_text("📊 Дашборд: https://ultravds-bot.tail06d969.ts.net/dash/")
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -186,7 +186,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/tldr — то же что /summarize",
         "/vision — распознать текст/таблицы с фото (реплай)",
         "/code — генерация и проверка кода (AI)",
-        "/photo_edit текст — генерация фото через AI",
+        "/photo_edit текст — генерация фото (🎨 Stability + 🌻 fallback)",
         "/photo_edit (реплай) — редактирование фото через AI",
         "/pe — короткий алиас для /photo_edit",
         "  /summarize https://habr.com/ru/post/12345/",
@@ -308,6 +308,13 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/today — UPD за сегодня",
         "/tomorrow — UPD за завтра",
         "/data — данные UPD",
+        "",
+        "━━━ 🛡 Админ ━━━",
+        "",
+        "/admin — панель ссылок (Dashboard, Grafana, Bots Monitor)",
+        "/tunnel — публичный HTTPS-URL (Tailscale Funnel)",
+        "/dash — короткая ссылка на дашборд",
+        "/app — открыть Mini App (заметки/задачи)",
         "/shop — список покупок",
         "",
         "━━━ ⚙️ Система ━━━",

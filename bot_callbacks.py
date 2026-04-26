@@ -195,6 +195,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     data = q.data or ""
+    # foreign callback prefixes — skip so that addon-registered handlers receive them
+    if data.startswith(("tunnel:",)):
+        return
     chat_id = int(chat.id)
     user_id = int(user.id)
     user_tz = _user_tz(context.application.bot_data, user_id)
