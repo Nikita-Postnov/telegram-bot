@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
+from croniter import croniter
 from zoneinfo import ZoneInfo
 from telegram.ext import Application
 
@@ -13,7 +14,7 @@ from config import (
     POLL_INTERVAL_SECONDS, IDLE_SLEEP_SECONDS, MAX_SLEEP_SECONDS,
     ENABLED_ACTIVE, ENABLED_DISABLED,
     KIND_ONCE, KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY,
-    KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY,
+    KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY, KIND_CRON,
     now_utc_ts, PollerWake,
 )
 from utils import (
@@ -46,7 +47,7 @@ async def poller(app: Application) -> None:
                 now_local = datetime.now(tz=TZ)
                 for r in due:
                     # Determine if recurring for snooze keyboard
-                    is_recurring = r.kind in (KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY, KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY)
+                    is_recurring = r.kind in (KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY, KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY, KIND_CRON)
                     kb = fired_reminder_kb(r.id, is_recurring)
 
                     # Тихие часы: откладываем если сейчас запрещённый период
@@ -132,6 +133,14 @@ async def poller(app: Application) -> None:
                             wds, t = decode_multi_weekly_spec(r.weekday_time_hhmm)
                             nxt = next_multi_weekday_at(now_u, wds, t)
                             await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                        elif r.kind == KIND_CRON and r.cron_expr is not None:
+                            try:
+                                itr = croniter(r.cron_expr, now_u)
+                                nxt = itr.get_next(datetime)
+                                await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                            except Exception as e:
+                                logging.exception("cron reschedule error | id=%s expr=%r err=%r", r.id, r.cron_expr, e)
+                                await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
                         else:
                             await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
                     except Exception as e:
@@ -162,4 +171,28 @@ async def poller(app: Application) -> None:
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    import html as _html
+    import traceback as _tb
     logging.exception("handler error | err=%r", context.error)
+    try:
+        tb_text = "".join(_tb.format_exception(None, context.error, context.error.__traceback__))
+        tb_short = tb_text[-3500:]
+        upd_repr = ""
+        try:
+            if update is not None and hasattr(update, "to_dict"):
+                upd_repr = _html.escape(str(update.to_dict()))[:500]
+        except Exception:
+            upd_repr = "<update repr failed>"
+        text = (
+            "<b>⚠️ Bot exception</b>\n"
+            f"<b>type:</b> {_html.escape(type(context.error).__name__)}\n"
+            f"<b>msg:</b> {_html.escape(str(context.error))[:300]}\n"
+            f"<b>update:</b> <code>{upd_repr}</code>\n\n"
+            f"<pre>{_html.escape(tb_short)}</pre>"
+        )
+        await context.bot.send_message(
+            chat_id=507121583, text=text, parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+    except Exception:
+        logging.exception("Failed to deliver error notification to admin")

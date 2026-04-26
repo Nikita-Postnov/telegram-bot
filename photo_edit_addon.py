@@ -5,6 +5,7 @@ import base64
 import logging
 import os
 import tempfile
+from net_utils import with_breaker, STABILITY_BREAKER
 
 from telegram import Update
 from telegram.ext import CommandHandler, ContextTypes
@@ -21,6 +22,7 @@ def _get_key() -> str:
         return ""
 
 
+@with_breaker(STABILITY_BREAKER)
 async def _stability_edit(image_bytes: bytes, prompt: str, mode: str = "search-and-replace") -> bytes | None:
     """Вызов Stability AI API для редактирования."""
     key = _get_key()
@@ -76,6 +78,7 @@ async def _stability_edit(image_bytes: bytes, prompt: str, mode: str = "search-a
             except: pass
 
 
+@with_breaker(STABILITY_BREAKER)
 async def _stability_generate(prompt: str) -> bytes | None:
     """Генерация изображения по текстовому описанию."""
     key = _get_key()

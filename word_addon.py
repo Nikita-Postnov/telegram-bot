@@ -8,6 +8,7 @@ word_addon.py — личный словарь с AI-объяснением.
   /word_quiz         — бот спрашивает значение случайного слова
 """
 from __future__ import annotations
+from net_utils import groq_call
 
 import json
 from groq import AsyncGroq
@@ -55,7 +56,7 @@ async def _explain_word(word: str) -> dict:
         f"Отвечай только JSON, без пояснений."
     )
 
-    response = await client.chat.completions.create(
+    response = await groq_call(client.chat.completions.create, 
         model="llama-3.3-70b-versatile",
         messages=[{"role": "user", "content": prompt}],
         max_tokens=300,
@@ -350,7 +351,7 @@ async def cmd_spell(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = await update.message.reply_text("🔍 Проверяю правописание...")
     try:
         client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip())
-        response = await client.chat.completions.create(
+        response = await groq_call(client.chat.completions.create, 
             model="llama-3.3-70b-versatile",
             messages=[{
                 "role": "user",

@@ -11,6 +11,7 @@ bug_addon.py — /bug: оформление баг-репорта через AI 
 Ожидание: кнопка должна быть неактивна
 """
 from __future__ import annotations
+from net_utils import groq_call
 
 import re
 import logging
@@ -89,7 +90,7 @@ async def cmd_bug(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     try:
         resp = await asyncio.wait_for(
-            client.chat.completions.create(
+            groq_call(client.chat.completions.create, 
                 model="llama-3.3-70b-versatile",
                 messages=[
                     {"role": "system", "content": _SYSTEM_PROMPT},

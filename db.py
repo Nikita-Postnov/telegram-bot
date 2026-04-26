@@ -9,7 +9,7 @@ from typing import Optional
 from config import (
     ENABLED_ACTIVE, ENABLED_PAUSED, ENABLED_DISABLED,
     KIND_ONCE, KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY,
-    KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY,
+    KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY, KIND_CRON,
     DEFAULT_TZ_KEY, now_utc_ts,
 )
 
@@ -35,6 +35,7 @@ class ReminderRow:
     vk_peer_id: Optional[int] = None
     attachment_file_id: Optional[str] = None
     attachment_type: Optional[str] = None
+    cron_expr: Optional[str] = None
 
 
 class Db:
@@ -72,6 +73,7 @@ class Db:
             vk_peer_id=int(r["vk_peer_id"]) if "vk_peer_id" in keys and r["vk_peer_id"] is not None else None,
             attachment_file_id=str(r["attachment_file_id"]) if "attachment_file_id" in keys and r["attachment_file_id"] is not None else None,
             attachment_type=str(r["attachment_type"]) if "attachment_type" in keys and r["attachment_type"] is not None else None,
+            cron_expr=str(r["cron_expr"]) if "cron_expr" in keys and r["cron_expr"] is not None else None,
         )
 
     def _exec_fetchall(self, sql: str, params: tuple) -> list:
@@ -409,6 +411,27 @@ class Db:
         ))
 
     # -- updates -------------------------------------------------------
+
+    async def add_cron(
+        self, chat_id: int, user_id: int, thread_id: Optional[int],
+        text: str, cron_expr: str, next_run_utc_ts: int, created_at_utc_ts: int,
+        source: str = "tg", vk_peer_id: Optional[int] = None,
+        attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
+    ) -> int:
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        sql = (
+            "INSERT INTO reminders "
+            "(chat_id, user_id, thread_id, text, kind, interval_seconds, weekday_time_hhmm, "
+            "next_run_utc_ts, enabled, created_at_utc_ts, source, vk_peer_id, "
+            "attachment_file_id, attachment_type, cron_expr) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        return await self._insert(sql, (
+            chat_id, user_id, thread_id, text,
+            KIND_CRON, None, None,
+            next_run_utc_ts, ENABLED_ACTIVE, created_at_utc_ts, source, vk_pid,
+            attachment_file_id, attachment_type, cron_expr,
+        ))
 
     async def list_all_global(self, user_id: int) -> list[ReminderRow]:
         """Все напоминания пользователя из всех источников (tg + vk)."""
