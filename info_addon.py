@@ -83,8 +83,22 @@ def _get_weather(city: str) -> Optional[str]:
         city_enc = urllib.parse.quote(city_en)
         url = f"https://wttr.in/{city_enc}?format=j1"
         req = urllib.request.Request(url, headers={"User-Agent": "curl/7.68.0"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read())
+        # wttr retry: proxy occasionally flaps with ConnectionRefused for a few seconds
+        data = None
+        last_err = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    data = json.loads(resp.read())
+                break
+            except Exception as e:
+                last_err = e
+                log.warning("wttr attempt %d/3 failed: %r", attempt + 1, e)
+                if attempt < 2:
+                    import time as _time
+                    _time.sleep(2)
+        if data is None:
+            raise last_err if last_err else RuntimeError("wttr: no data")
 
         cur      = data["current_condition"][0]
         area     = data["nearest_area"][0]

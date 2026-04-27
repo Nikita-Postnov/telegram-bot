@@ -268,6 +268,8 @@ def build_app(token: str) -> Application:
     photo_edit_addon.setup(app)
     import admin_addon
     admin_addon.register(app)
+    import voice_delete_addon
+    voice_delete_addon.register(app)
     import catchall_addon
     catchall_addon.setup(app, group=1)
     app.add_error_handler(on_error)
