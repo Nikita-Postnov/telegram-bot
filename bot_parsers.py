@@ -268,7 +268,76 @@ def _convert_colloquial_time(args: list[str]) -> list[str]:
     return new_text.split()
 
 
-def parse_natural_when_and_text(
+
+# ── AI-fallback for parse_natural_when_and_text ──────────────────────
+def _ai_parse_when_and_text(raw, user_tz):
+    """Ask Groq to parse free-form RU reminder phrase.
+    Returns (datetime, text) or None on failure."""
+    import json
+    import subprocess
+    from datetime import datetime as _dt
+    try:
+        with open("/root/telegram_bot/Data/groq_key.txt", encoding="utf-8") as f:
+            api_key = f.read().strip()
+    except OSError:
+        return None
+    if not api_key:
+        return None
+    now_local = datetime.now(tz=user_tz)
+    now_iso = now_local.strftime("%Y-%m-%d %H:%M %A")
+    system_prompt = (
+        "Ты парсер напоминаний на русском. Извлеки из фразы момент времени и "
+        "текст напоминания. Верни СТРОГО JSON: "
+        '{"datetime": "YYYY-MM-DD HH:MM", "text": "..."}. '
+        "Без markdown, без пояснений. "
+        "Если несколько чисел — выбери то что относится к самому событию "
+        "(встреча, барбершоп и т.п.), а не к расписанию работы. "
+        "Если в фразе диапазон времени ('с 12 до 14', 'с 12 часов в 14', 'с 14:00 до 16:00') — бери НАЧАЛО интервала, "
+        "потому что пользователь обычно хочет напоминание к началу события. "
+        "Пример: 'с 12 до 14 барбершоп' → 12:00, текст 'барбершоп'. "
+        "Время отсчитывай от: " + now_iso + ". "
+        "Если время не указано — ставь 09:00. "
+        'Если фраза не похожа на напоминание — верни {"error": "..."}.'
+    )
+    body = {
+        "model": "llama-3.3-70b-versatile",
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": raw},
+        ],
+        "temperature": 0.0,
+        "max_tokens": 200,
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        cmd = [
+            "proxychains4", "-q", "curl", "-s",
+            "-X", "POST",
+            "https://api.groq.com/openai/v1/chat/completions",
+            "-H", "Authorization: Bearer " + api_key,
+            "-H", "Content-Type: application/json",
+            "-d", json.dumps(body, ensure_ascii=False),
+            "--max-time", "20",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=25)
+        if proc.returncode != 0:
+            return None
+        resp = json.loads(proc.stdout.decode("utf-8"))
+        content = resp["choices"][0]["message"]["content"]
+        parsed = json.loads(content)
+        if "error" in parsed:
+            return None
+        dt_str = (parsed.get("datetime") or "").replace("T", " ")
+        text = (parsed.get("text") or "").strip()
+        if not dt_str:
+            return None
+        dt_local = _dt.strptime(dt_str, "%Y-%m-%d %H:%M").replace(tzinfo=user_tz)
+        return dt_local, text
+    except Exception:
+        return None
+
+
+def _parse_natural_regex(
     args: list[str],
     *,
     default_text: str,
@@ -433,4 +502,64 @@ def parse_natural_when_and_text(
     if len(args) >= 1 and RE_NOW.match(args[0]):
         return _finalize(now_local + timedelta(minutes=1), args[1:])
 
+    raise ValueError("format")
+
+
+
+# ── Public entry point: regex first, AI fallback on any failure or ambiguity ──
+def parse_natural_when_and_text(
+    args: list[str],
+    *,
+    default_text: str,
+    require_text: bool,
+    user_tz: ZoneInfo = TZ,
+) -> tuple[datetime, str]:
+    """Public parser. Tries strict regex first; on ANY ValueError or when the
+    parsed text still contains 2+ time-like tokens, asks Groq to re-parse."""
+    raw_full = " ".join(args).strip()
+    regex_result = None
+    try:
+        regex_result = _parse_natural_regex(
+            args,
+            default_text=default_text,
+            require_text=require_text,
+            user_tz=user_tz,
+        )
+    except ValueError:
+        regex_result = None
+
+    # If regex worked AND result text doesn't contain another time token, accept it.
+    if regex_result is not None:
+        dt_local, text = regex_result
+        import re as _re
+        # ambiguity check: count standalone hour-like tokens in result text
+        # (numbers 0..23 alone, or HH:MM)
+        hour_like = _re.findall(r"\b(?:\d{1,2}:\d{2}|\d{1,2})\b", text)
+        # filter to those that could be hours (0..24 range)
+        suspicious = [t for t in hour_like
+                      if (":" in t) or (t.isdigit() and 0 <= int(t) <= 24)]
+        if len(suspicious) < 2:
+            return dt_local, text
+        # else: ambiguous — try AI, fall back to regex result if AI can't help
+
+    # AI fallback (regex failed OR ambiguous)
+    ai_result = _ai_parse_when_and_text(raw_full, user_tz)
+    if ai_result is not None:
+        from datetime import datetime as _dt
+        dt_local, text = ai_result
+        now_local = _dt.now(tz=user_tz)
+        if dt_local <= now_local:
+            dt_local = dt_local + timedelta(days=1)
+        if not text:
+            text = default_text.strip()
+        if require_text and not text:
+            # AI didn't extract text — keep regex result if we have one
+            if regex_result is not None:
+                return regex_result
+            raise ValueError("text")
+        return dt_local, text
+
+    # AI also failed — use regex result if any, else raise
+    if regex_result is not None:
+        return regex_result
     raise ValueError("format")

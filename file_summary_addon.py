@@ -144,15 +144,18 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if user is None or not _allowed(user.id, context):
         return
+    msg = update.effective_message
+    if msg is None:
+        return  # edited_message без обычного message — пропускаем
 
-    caption = (update.message.caption or "").strip()
+    caption = (msg.caption or "").strip()
 
     # Если подпись начинается с /ask — анализируем фото напрямую
     if caption.lower().startswith("/ask"):
         question = caption[4:].strip() or "Что изображено на фото? Опиши кратко."
-        msg = await update.message.reply_text("🖼 Анализирую фото...")
+        msg = await msg.reply_text("🖼 Анализирую фото...")
         from ask_addon import _describe_photo
-        photo_file_id = update.message.photo[-1].file_id
+        photo_file_id = msg.photo[-1].file_id
         answer = await _describe_photo(photo_file_id, question, context)
         await msg.edit_text(answer)
         return
@@ -160,7 +163,7 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # Иначе — просто сообщаем что фото получено (без анализа — нет Vision без OpenAI)
     if not caption:
         return
-    await update.message.reply_text(
+    await msg.reply_text(
         "📸 Фото получено. Для анализа напиши подпись: /ask что на фото?"
     )
 
