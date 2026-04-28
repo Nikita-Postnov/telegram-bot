@@ -144,6 +144,24 @@ def _detect_command(text: str) -> Optional[str]:
     """Если текст похож на команду — возвращает команду с аргументами."""
     t = text.strip().lower().strip(".-– ")
 
+    # Multi-action эвристика: если фраза содержит союз "и" + длиннее 5 слов,
+    # это вероятно multi-step запрос ("что сегодня и погода") — отдаём AI.
+    _words = t.split()
+    if len(_words) >= 5 and (" и " in f" {t} " or "," in t):
+        # Проверим, не явный ли это одиночный паттерн ("напомни X, Y и Z" — один /rem)
+        # Если фраза начинается с явного триггера — пусть regex обработает
+        _first_word = _words[0]
+        _explicit_starts = (
+            "напомни", "напомню", "напомнить", "не", "remind", "reminder",
+            "заметка", "запиши", "сохрани", "запомни",
+            "озвучь", "скажи", "произнеси",
+            "переведи", "перепиши", "найди", "поищи",
+            "удали", "отмени", "убери",
+            "рассчитай", "посчитай", "вычисли",
+        )
+        if not _first_word.startswith(_explicit_starts):
+            return None  # → пойдёт в AI-роутер
+
     # Погода — ловим и по ключевому слову в любом месте фразы
     if "погод" in t:
         import re as _re
@@ -247,6 +265,10 @@ def _is_transient_tg_error(exc: Exception) -> bool:
         text = f"{name}: {repr(exc)}"
     except Exception:
         text = name
+    # BadRequest "Message to edit not found" — старое status-message протухло,
+    # тоже считаем transient: вызывающий код обработает fallback на reply_text.
+    if name == "BadRequest" and "Message to edit not found" in text:
+        return True
     return (
         name in {"NetworkError", "TimedOut", "RetryAfter"}
         or "httpx.ConnectError" in text
@@ -290,6 +312,192 @@ async def _safe_send_or_edit(message, msg, text_value: str, **kwargs):
                 pass
             return msg
         raise
+
+
+
+# ── AI-роутер v2: few-shot + datetime context + multi-action ─────────
+FEW_SHOT_EXAMPLES = """
+Примеры (фраза → JSON):
+
+User: "Что у меня по плану на сегодня?"
+→ [{"command": "today_plan", "args": ""}]
+
+User: "Сколько у меня сейчас задач?"
+→ [{"command": "todo", "args": ""}]
+
+User: "Поставь таймер на 10 минут"
+→ [{"command": "timer", "args": "10 минут"}]
+
+User: "Курс доллара покажи"
+→ [{"command": "rate", "args": ""}]
+
+User: "Какая погода в Питере?"
+→ [{"command": "weather", "args": "Санкт-Петербург"}]
+
+User: "Запиши идею про мобильное приложение"
+→ [{"command": "note", "args": "идея про мобильное приложение"}]
+
+User: "Поищи мне про резюме"
+→ [{"command": "search", "args": "резюме"}]
+
+User: "Удали барбершоп"
+→ [{"command": "smart_del", "args": "барбершоп"}]
+
+User: "Перенеси барбершоп на 15 часов"
+→ [{"command": "smart_edit", "args": "перенеси барбершоп на 15:00"}]
+
+User: "Создай напоминание купить молоко завтра в 18"
+→ [{"command": "rem", "args": "завтра в 18 купить молоко"}]
+
+User: "Что у меня сегодня и какая будет погода"
+→ [{"command": "today_plan", "args": ""}, {"command": "weather", "args": ""}]
+
+User: "Посчитай сколько будет 144 умножить на 17"
+→ [{"command": "calc", "args": "144 * 17"}]
+
+User: "Сделай бэкап и покажи статистику"
+→ [{"command": "backup", "args": ""}, {"command": "stats", "args": ""}]
+
+User: "Озвучь привет, как дела"
+→ [{"command": "tts", "args": "привет, как дела"}]
+
+User: "Спроси у ИИ что такое REST API"
+→ [{"command": "gpt", "args": "что такое REST API"}]
+
+User: "Хороший день сегодня"
+→ {"none": "болтовня, не команда"}
+
+User: "Как ты?"
+→ {"none": "болтовня"}
+"""
+
+
+async def _ai_route_command(text: str):
+    """Ask Groq to route an unrecognised voice phrase to bot command(s).
+    Returns a LIST of dicts [{"cmd": "/cmd args"}, ...] or None.
+    For backward compat: callers can also receive a single str if list has 1 item.
+    """
+    import json
+    import asyncio as _asyncio
+    import subprocess
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo as _ZI
+
+    try:
+        with open("/root/telegram_bot/Data/groq_key.txt", encoding="utf-8") as f:
+            api_key = f.read().strip()
+    except OSError:
+        return None
+    if not api_key:
+        return None
+
+    now_local = _dt.now(tz=_ZI("Europe/Moscow")).strftime("%Y-%m-%d %H:%M %A")
+
+    commands_doc = """
+/rem <когда> <текст>     — создать напоминание
+/list                    — показать активные напоминания
+/list_all                — показать все (включая paused)
+/next                    — ближайшие 5 напоминаний
+/today_plan              — план на сегодня
+/week                    — план на неделю
+/notes                   — список заметок
+/note <текст>            — создать заметку
+/note_show <id>          — показать заметку
+/search <запрос>         — ИИ-поиск по всем данным
+/smart_del <описание>    — удалить через ИИ
+/smart_edit <описание>   — изменить напоминание ("перенеси барбершоп на 15:00")
+/todo                    — список задач
+/todo_add <текст>        — добавить задачу
+/todo_done <id>          — отметить готовой
+/digest                  — утренний дайджест
+/weather [город]         — погода
+/rate                    — курсы валют
+/exchange <сумма> <вал.> — конвертация
+/timer <время>           — таймер
+/calc <выражение>        — калькулятор
+/translate <текст>       — перевод
+/rewrite <текст>         — переформулировать
+/tts <текст>             — озвучить
+/code <запрос>           — сгенерировать код
+/photo_edit <prompt>     — сгенерировать картинку
+/birthdays               — все ДР
+/birthday_add <текст>    — добавить ДР
+/server                  — статус сервера
+/stats                   — статистика бота
+/backup                  — бэкап
+/gpt <вопрос>            — спросить ИИ текстом
+/gpt_voice <вопрос>      — спросить ИИ голосом
+/summarize <текст/url>   — резюме
+/words                   — мой словарь
+"""
+
+    system_prompt = (
+        "Ты роутер команд для Telegram-бота. Получаешь распознанную "
+        "голосом фразу пользователя и определяешь какие команды вызвать.\n\n"
+        f"Текущее время: {now_local}. Часовой пояс: Europe/Moscow.\n\n"
+        "Верни СТРОГО JSON одного из двух видов:\n"
+        '1) Массив команд: {"commands": [{"command": "имя", "args": "..."}, ...]}\n'
+        '   Используй массив для multi-step запросов («что у меня сегодня и погода» → 2 команды).\n'
+        '2) Если фраза не команда (общий вопрос, болтовня, неясно): {"none": "причина"}\n'
+        "Без markdown, без пояснений.\n\n"
+        "Команды:\n" + commands_doc + "\n\n" + FEW_SHOT_EXAMPLES
+    )
+
+    body = {
+        "model": "llama-3.3-70b-versatile",
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": text},
+        ],
+        "temperature": 0.0,
+        "max_tokens": 300,
+        "response_format": {"type": "json_object"},
+    }
+
+    try:
+        cmd = [
+            "proxychains4", "-q", "curl", "-s",
+            "-X", "POST",
+            "https://api.groq.com/openai/v1/chat/completions",
+            "-H", "Authorization: Bearer " + api_key,
+            "-H", "Content-Type: application/json",
+            "-d", json.dumps(body, ensure_ascii=False),
+            "--max-time", "20",
+        ]
+        proc = await _asyncio.to_thread(
+            subprocess.run, cmd, capture_output=True, timeout=25
+        )
+        if proc.returncode != 0:
+            return None
+        resp = json.loads(proc.stdout.decode("utf-8"))
+        content = resp["choices"][0]["message"]["content"]
+        parsed = json.loads(content)
+        if "none" in parsed:
+            return None
+
+        # Extract commands array
+        cmds = parsed.get("commands") or []
+        if not cmds and "command" in parsed:
+            # Fallback: single-command shape
+            cmds = [parsed]
+        if not cmds:
+            return None
+
+        result = []
+        for item in cmds:
+            cmd_name = (item.get("command") or "").strip().lstrip("/")
+            cmd_args = (item.get("args") or "").strip()
+            if not cmd_name:
+                continue
+            if cmd_args:
+                result.append(f"/{cmd_name} {cmd_args}")
+            else:
+                result.append(f"/{cmd_name}")
+
+        return result if result else None
+    except Exception as e:
+        log.warning("ai_route_command error: %r", e)
+        return None
 
 
 async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -406,6 +614,7 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "todo_done": ("todo_addon", "cmd_todo_done"),
                 "todo_del": ("todo_addon", "cmd_todo_del"),
                 "smart_del": ("voice_delete_addon", "cmd_smart_del"),
+                "smart_edit": ("voice_smart_edit_addon", "cmd_smart_edit"),
                 "pause": ("manage_handlers", "cmd_pause"),
                 "resume": ("manage_handlers", "cmd_resume"),
                 "info": ("bot_commands", "cmd_info"),
@@ -487,16 +696,100 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     parse_mode=ParseMode.HTML,
                 )
         else:
-            msg = await _safe_send_or_edit(message, msg, 
-                f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n⏳ Думаю...",
+            msg = await _safe_send_or_edit(message, msg,
+                f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n🧠 Анализирую...",
                 parse_mode=ParseMode.HTML,
             )
+            ai_cmds = await _ai_route_command(text)
+            if ai_cmds:
+                # Backward-compat: если строка — оборачиваем в список
+                if isinstance(ai_cmds, str):
+                    ai_cmds = [ai_cmds]
+                cmd_list_str = " | ".join(ai_cmds) if len(ai_cmds) > 1 else ai_cmds[0]
+                msg = await _safe_send_or_edit(message, msg,
+                    f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n⚡ AI определил: <code>{_safe_html(cmd_list_str)}</code>",
+                    parse_mode=ParseMode.HTML,
+                )
+                import shlex
+                # Берём первую команду (остальные выполнятся ниже после COMMAND_MAP_AI)
+                cmd = ai_cmds[0]
+                parts = cmd.split(None, 1)
+                cmd_name = parts[0].lstrip("/")
+                cmd_args = shlex.split(parts[1]) if len(parts) > 1 else []
+                context.args = cmd_args
+                COMMAND_MAP_AI = {
+                    "rem": ("bot", "cmd_rem"),
+                    "note": ("notes_addon", "cmd_note"),
+                    "digest": ("digest_addon", "cmd_digest"),
+                    "list": ("list_handlers", "cmd_list"),
+                    "list_all": ("list_handlers", "cmd_list_all"),
+                    "next": ("list_handlers", "cmd_next"),
+                    "today_plan": ("quick_addon", "cmd_today_plan"),
+                    "week": ("quick_addon", "cmd_week"),
+                    "del": ("manage_handlers", "cmd_del"),
+                    "note_del": ("notes_addon", "cmd_note_del"),
+                    "note_show": ("notes_addon", "cmd_note_show"),
+                    "note_find": ("notes_addon", "cmd_note_find"),
+                    "search": ("smart_search_addon", "cmd_search"),
+                    "notes": ("notes_addon", "cmd_notes"),
+                    "todo": ("todo_addon", "cmd_todo"),
+                    "todo_add": ("todo_addon", "cmd_todo_add"),
+                    "todo_done": ("todo_addon", "cmd_todo_done"),
+                    "todo_del": ("todo_addon", "cmd_todo_del"),
+                    "smart_del": ("voice_delete_addon", "cmd_smart_del"),
+                    "smart_edit": ("voice_smart_edit_addon", "cmd_smart_edit"),
+                    "pause": ("manage_handlers", "cmd_pause"),
+                    "resume": ("manage_handlers", "cmd_resume"),
+                    "info": ("bot_commands", "cmd_info"),
+                    "gpt": ("gpt_addon", "cmd_gpt"),
+                    "gpt_voice": ("gpt_addon", "cmd_gpt_voice"),
+                    "server": ("system_addon", "cmd_server"),
+                    "stats": ("features_addon", "cmd_stats"),
+                    "backup": ("bot", "cmd_backup"),
+                    "rate": ("info_addon", "cmd_rate"),
+                    "translate": ("features_addon", "cmd_translate"),
+                    "rewrite": ("rewrite_addon", "cmd_rewrite"),
+                    "timer": ("features_addon", "cmd_timer"),
+                    "calc": ("features_addon", "cmd_calc"),
+                    "exchange": ("info_addon", "cmd_exchange"),
+                    "tts": ("tts_addon", "cmd_tts"),
+                    "code": ("code_addon", "cmd_code"),
+                    "photo_edit": ("photo_edit_addon", "cmd_photo_edit"),
+                    "birthday_add": ("birthday_addon", "cmd_birthday_add"),
+                    "birthdays": ("birthday_addon", "cmd_birthdays"),
+                }
+                log.info("ai-route | cmd_name=%r | in_map=%s | ai_cmds=%r", cmd_name, cmd_name in COMMAND_MAP_AI, ai_cmds)
+                if cmd_name in COMMAND_MAP_AI:
+                    mod_name, fn_name = COMMAND_MAP_AI[cmd_name]
+                    log.info("ai-route | dispatching to %s.%s with args=%r", mod_name, fn_name, context.args)
+                    try:
+                        import importlib
+                        mod = importlib.import_module(mod_name)
+                        fn = getattr(mod, fn_name)
+                        await fn(update, context)
+                        log.info("ai-route | %s.%s completed", mod_name, fn_name)
+                        # Multi-action: выполняем остальные команды по очереди
+                        for extra_cmd in ai_cmds[1:]:
+                            try:
+                                e_parts = extra_cmd.split(None, 1)
+                                e_name = e_parts[0].lstrip("/")
+                                e_args = shlex.split(e_parts[1]) if len(e_parts) > 1 else []
+                                if e_name in COMMAND_MAP_AI:
+                                    e_mod_name, e_fn_name = COMMAND_MAP_AI[e_name]
+                                    e_mod = importlib.import_module(e_mod_name)
+                                    e_fn = getattr(e_mod, e_fn_name)
+                                    context.args = e_args
+                                    await e_fn(update, context)
+                            except Exception as ex:
+                                log.exception("ai-route extra cmd error (%s): %r", extra_cmd, ex)
+                        return
+                    except Exception as e:
+                        log.exception("ai-route dispatcher error (%s): %r", cmd_name, e)
             answer = await _ai_response(text, context)
-            msg = await _safe_send_or_edit(message, msg, 
+            msg = await _safe_send_or_edit(message, msg,
                 f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n💬 {_safe_html(answer)}",
                 parse_mode=ParseMode.HTML,
             )
-
     except Exception as e:
         log.exception("on_voice error: %r", e)
         msg = await _safe_send_or_edit(message, msg, f"❌ Ошибка: {_safe_html(e)}")
