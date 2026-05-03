@@ -111,8 +111,12 @@ async def poller(app: Application) -> None:
                         if r.kind == KIND_ONCE:
                             await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
                         elif r.kind == KIND_EVERY and r.interval_seconds is not None:
-                            next_ts = max(r.next_run_utc_ts + r.interval_seconds, ts + 1)
-                            await db.update_next_or_disable(r.id, next_run_utc_ts=next_ts, enabled=ENABLED_ACTIVE)
+                            # Для interval-напоминаний НЕ сдвигаем next_run автоматически.
+                            # Ставим заглушку (10 лет вперёд), чтобы поллер не повторял уведомление.
+                            # Сдвиг произойдёт ТОЛЬКО когда пользователь нажмёт "✅ Сделано"
+                            # (см. dismiss callback в bot_callbacks.py).
+                            far_future = ts + 10 * 365 * 86400
+                            await db.update_next_or_disable(r.id, next_run_utc_ts=far_future, enabled=ENABLED_ACTIVE)
                         elif r.kind == KIND_WEEKDAYS and r.weekday_time_hhmm is not None:
                             t = parse_hhmm(r.weekday_time_hhmm)
                             nxt = next_weekday_occurrence(now_u, t)
