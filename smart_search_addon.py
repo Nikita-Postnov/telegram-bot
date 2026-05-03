@@ -237,6 +237,96 @@ def _format_ai_results(raw: str, query: str) -> str:
     return header + "\n".join(parts)
 
 
+
+
+# ─── FTS5 поиск (быстрый, локальный, 0 токенов) ───
+def _fts_word_roots(text: str) -> str:
+    """Корни слов (первые 5 букв) для морфологии."""
+    import re
+    words = re.findall(r"\w+", text.lower(), flags=re.UNICODE)
+    return " ".join(w[:5] if len(w) > 4 else w for w in words)
+
+
+def _fts5_search(query: str, user_id: int, limit: int = 30) -> list[dict]:
+    """Быстрый поиск через FTS5. Возвращает [{kind, ref_id, text, score}]."""
+    import sqlite3
+    db_path = "/root/telegram_bot/Data/reminders.db"
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        # Подготовка запроса: каждое слово с *, ИЛИ между словами
+        roots = _fts_word_roots(query)
+        if not roots:
+            return []
+        # FTS5 синтаксис: word1* OR word2* — match both regular and roots column
+        terms = roots.split()
+        match_q = " OR ".join(f"{t}*" for t in terms)
+        rows = conn.execute(
+            "SELECT kind, ref_id, text, rank FROM search_index "
+            "WHERE search_index MATCH ? AND user_id = ? "
+            "ORDER BY rank LIMIT ?",
+            (match_q, user_id, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    except sqlite3.OperationalError as e:
+        log.warning("FTS5 search error: %r", e)
+        return []
+    finally:
+        conn.close()
+
+
+def _format_fts_results(results: list[dict], query: str) -> str:
+    """Форматирование результатов FTS5."""
+    if not results:
+        return f"🔍 По запросу «{query}» ничего не найдено в локальном индексе.\n\nПопробуйте /search с AI или другие слова."
+    lines = [f"🔍 Найдено {len(results)} по «{query}»:\n"]
+    for r in results:
+        kind = r["kind"]
+        rid = r["ref_id"]
+        text = (r["text"] or "")[:100]
+        emoji = {"rem": "🔔", "note": "📝", "todo": "✅"}.get(kind, "•")
+        lines.append(f"{emoji} [{kind}:{rid}] {text}")
+    return "\n".join(lines)
+
+
+def reindex_search_one(kind: str, ref_id, user_id: int, text: str) -> None:
+    """Добавить/обновить одну запись в FTS5 индексе. Вызывать при создании заметки/напоминания/задачи."""
+    import sqlite3
+    db_path = "/root/telegram_bot/Data/reminders.db"
+    try:
+        conn = sqlite3.connect(db_path)
+        # Удалить старое если есть, потом вставить
+        conn.execute(
+            "DELETE FROM search_index WHERE kind = ? AND ref_id = ?",
+            (kind, str(ref_id)),
+        )
+        conn.execute(
+            "INSERT INTO search_index (kind, ref_id, user_id, text, roots) VALUES (?, ?, ?, ?, ?)",
+            (kind, ref_id, user_id, text or "", _fts_word_roots(text or "")),
+        )
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        log.warning("reindex_search_one error: %r", e)
+
+
+def remove_from_search_index(kind: str, ref_id) -> None:
+    """Удалить запись из индекса."""
+    import sqlite3
+    db_path = "/root/telegram_bot/Data/reminders.db"
+    try:
+        conn = sqlite3.connect(db_path)
+        conn.execute(
+            "DELETE FROM search_index WHERE kind = ? AND ref_id = ?",
+            (kind, str(ref_id)),
+        )
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        log.warning("remove_from_search_index error: %r", e)
+# ─── /FTS5 ───
+
+
 async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
@@ -253,6 +343,19 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
     msg = await update.message.reply_text(f"🔍 Ищу «{query}»...")
+    # ─── FTS5 быстрый поиск (приоритет) ───
+    try:
+        fts_results = _fts5_search(query, user_id, limit=30)
+        if fts_results:
+            ai_flag = "--ai" in (context.args or [])
+            if not ai_flag:
+                # Достаточно FTS5
+                await msg.edit_text(_format_fts_results(fts_results, query))
+                return
+        else:
+            log.info("FTS5 no results for %r, falling back to AI", query)
+    except Exception as e:
+        log.warning("FTS5 path failed: %r", e)
     tz = TZ
     db = context.application.bot_data.get("db")
     if db:
@@ -295,6 +398,92 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await msg.edit_text(_format_results(results, query))
 
 
+
+
+
+def rebuild_search_index() -> tuple[int, int, int]:
+    """Полная пересборка FTS5 индекса. Возвращает (rems, notes, todos)."""
+    import sqlite3, json, re
+
+    db_path = "/root/telegram_bot/Data/reminders.db"
+    notes_path = "/root/telegram_bot/Data/notes.json"
+    todos_path = "/root/telegram_bot/Data/todos.json"
+
+    def _roots(text):
+        words = re.findall(r"\w+", (text or "").lower(), flags=re.UNICODE)
+        return " ".join(w[:5] if len(w) > 4 else w for w in words)
+
+    conn = sqlite3.connect(db_path)
+    cur = conn.cursor()
+    cur.execute("DELETE FROM search_index")
+
+    cur.execute("SELECT id, user_id, text FROM reminders WHERE enabled=1")
+    rems = cur.fetchall()
+    for rid, uid, text in rems:
+        cur.execute(
+            "INSERT INTO search_index (kind, ref_id, user_id, text, roots) VALUES (?, ?, ?, ?, ?)",
+            ("rem", rid, uid, text or "", _roots(text)),
+        )
+
+    notes_count = 0
+    try:
+        notes = json.loads(Path(notes_path).read_text("utf-8"))
+        for n in notes:
+            txt = n.get("text", "") + " " + " ".join(n.get("tags", []))
+            cur.execute(
+                "INSERT INTO search_index (kind, ref_id, user_id, text, roots) VALUES (?, ?, ?, ?, ?)",
+                ("note", n["id"], 507121583, txt, _roots(txt)),
+            )
+            notes_count += 1
+    except Exception:
+        pass
+
+    todos_count = 0
+    try:
+        todos = json.loads(Path(todos_path).read_text("utf-8"))
+        for list_name, items in todos.items():
+            for t in items:
+                txt = t.get("text", "") + f" [{list_name}]"
+                cur.execute(
+                    "INSERT INTO search_index (kind, ref_id, user_id, text, roots) VALUES (?, ?, ?, ?, ?)",
+                    ("todo", t.get("id", 0), 507121583, txt, _roots(txt)),
+                )
+                todos_count += 1
+    except Exception:
+        pass
+
+    conn.commit()
+    conn.close()
+    return (len(rems), notes_count, todos_count)
+
+
+async def _fts5_rebuild_loop():
+    """Каждые 10 минут полная пересборка FTS5 индекса."""
+    import asyncio
+    while True:
+        try:
+            await asyncio.sleep(600)
+            r, n, t = rebuild_search_index()
+            log.info("FTS5 reindex | rems=%d notes=%d todos=%d", r, n, t)
+        except Exception as e:
+            log.warning("FTS5 reindex error: %r", e)
+
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("search", cmd_search))
-    log.info("smart_search_addon | registered: /search")
+
+    async def _start_fts_loop(app):
+        import asyncio
+        asyncio.create_task(_fts5_rebuild_loop())
+        log.info("FTS5 rebuild loop started (every 10 min)")
+
+    if app.post_init is None:
+        app.post_init = _start_fts_loop
+    else:
+        original_post_init = app.post_init
+        async def _combined(application):
+            await original_post_init(application)
+            await _start_fts_loop(application)
+        app.post_init = _combined
+
+    log.info("smart_search_addon | registered: /search + FTS5 rebuild loop")
