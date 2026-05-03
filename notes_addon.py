@@ -27,6 +27,8 @@ from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 from config import TZ, is_allowed
+from smart_search_addon import reindex_search_one, remove_from_search_index
+
 
 log = logging.getLogger("notes_addon")
 
