@@ -81,15 +81,13 @@ JSON:"""
         log.warning("ai_parse_geo: %r", e)
     return None
 
-def _resolve_place(user_id: int, place_query: str) -> dict | None:
+async def _resolve_place(db, user_id: int, place_query: str) -> dict | None:
     """Найти координаты для запроса. Сначала в places, потом через Nominatim.
 
     Возвращает {"lat": float, "lon": float, "name": str} или None.
     """
-    import sqlite3, re
-    # 1) Поиск в сохранённых местах: пробуем подстроку, потом — любое слово ≥3 символов
+    import re
     q_norm = place_query.strip().lower()
-    # отрезаем русские падежные окончания у каждого слова (грубая лемматизация)
     _ENDINGS = ("ами","ями","ого","его","ому","ему","ыми","ими","ах","ях","ам","ям","ом","ем","ой","ей","ою","ею","ую","юю","ые","ие","ый","ий","ой","ая","яя","ое","ее","ы","и","а","я","у","ю","о","е")
     def _stem(w: str) -> str:
         for end in _ENDINGS:
@@ -98,34 +96,25 @@ def _resolve_place(user_id: int, place_query: str) -> dict | None:
         return w
     words = [_stem(w) for w in re.findall(r"\w{3,}", q_norm)]
 
-    conn = sqlite3.connect("/root/telegram_bot/Data/reminders.db")
-    try:
-        # SQLite LIKE/LOWER не работают с кириллицей без ICU — фильтруем в Python
-        all_places = conn.execute(
-            "SELECT name, lat, lon FROM places WHERE user_id = ?",
-            (user_id,),
-        ).fetchall()
+    # 1) Поиск в сохранённых местах (через async DB)
+    all_places = await db.list_user_places(user_id)
 
-        def _match(name_lc: str) -> bool:
-            if q_norm and q_norm in name_lc:
-                return True
-            if words and any(w in name_lc for w in words):
-                return True
-            return False
+    def _match(name_lc: str) -> bool:
+        if q_norm and q_norm in name_lc:
+            return True
+        if words and any(w in name_lc for w in words):
+            return True
+        return False
 
-        match = next(
-            ((n, la, lo) for n, la, lo in all_places if _match(n.lower())),
-            None,
-        )
-        if match:
-            return {"name": match[0], "lat": match[1], "lon": match[2], "source": "saved"}
+    match = next(
+        ((n, la, lo) for n, la, lo in all_places if _match(n.lower())),
+        None,
+    )
+    if match:
+        return {"name": match[0], "lat": match[1], "lon": match[2], "source": "saved"}
 
-        # 2) Берём последнюю локацию пользователя как центр поиска
-        loc = conn.execute(
-            "SELECT lat, lon FROM user_locations WHERE user_id = ?", (user_id,)
-        ).fetchone()
-    finally:
-        conn.close()
+    # 2) Последняя локация пользователя как центр Nominatim-поиска
+    loc = await db.get_user_last_location(user_id)
 
     # 3) Поиск через Nominatim рядом с пользователем
     try:
@@ -170,14 +159,14 @@ async def _create_geo_reminder(update, context, action_text: str, place_query: s
     user_id = update.effective_user.id
     ctx = _extract_context(update)
     log.info("geo_reminder: user=%s place_query=%r action=%r", user_id, place_query, action_text)
-    place = _resolve_place(user_id, place_query)
+    db = context.application.bot_data["db"]
+    place = await _resolve_place(db, user_id, place_query)
     if not place:
         await update.message.reply_text(
             f"❌ Не нашёл место «{place_query}». Сохрани его через /place_add или попробуй /place_search."
         )
         return False
 
-    db = context.application.bot_data["db"]
     rid = await db.add_geo(
         chat_id=ctx.chat_id, user_id=user_id, thread_id=ctx.thread_id,
         text=action_text,

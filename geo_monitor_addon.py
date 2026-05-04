@@ -98,21 +98,61 @@ async def _check_geo_reminders(app: Application) -> None:
                 (user_id,),
             ).fetchall()
 
+            hits = []  # [(rid, text, place_name, dist), ...]
             for rid, text, glat, glon, radius, place_name in rems:
                 dist = haversine_m(ulat, ulon, glat, glon)
                 radius = radius or 200
                 if dist <= radius:
-                    # Триггер!
+                    hits.append((rid, text, place_name, dist))
                     log.info("Geo trigger: rem #%d, user=%d, dist=%.0fm", rid, user_id, dist)
-                    await _trigger_reminder(app, user_id, rid, text, place_name, dist)
-                    # Дисэйблим напоминание чтобы не повторялось
                     conn.execute(
                         "UPDATE reminders SET enabled = ? WHERE id = ?",
                         (ENABLED_DISABLED, rid),
                     )
-                    conn.commit()
+            if hits:
+                conn.commit()
+                await _trigger_reminders_batch(app, user_id, hits)
     finally:
         conn.close()
+
+
+async def _trigger_reminders_batch(
+    app: Application,
+    user_id: int,
+    hits: list,  # [(rid, text, place_name, dist), ...]
+) -> None:
+    """Отправить одно сообщение со всеми сработавшими напоминаниями."""
+    if not hits:
+        return
+    if len(hits) == 1:
+        rid, text, place_name, dist = hits[0]
+        await _trigger_reminder(app, user_id, rid, text, place_name, dist)
+        return
+
+    # Несколько в радиусе — единое сообщение
+    place_name = hits[0][2] or "место"
+    avg_dist = sum(h[3] for h in hits) / len(hits)
+    lines = [f"🎯 <b>Гео-напоминания</b> · 📍 {place_name} · ~{avg_dist:.0f}м", ""]
+    for rid, text, _, dist in hits:
+        lines.append(f"• #{rid}: {text}")
+    body = "\n".join(lines)
+    kb_rows = [[
+        InlineKeyboardButton(f"✅ #{rid}", callback_data=f"geo_done:{rid}")
+        for rid, *_ in hits[:4]
+    ]]
+    if len(hits) > 4:
+        kb_rows.append([
+            InlineKeyboardButton(f"✅ #{rid}", callback_data=f"geo_done:{rid}")
+            for rid, *_ in hits[4:8]
+        ])
+    try:
+        await app.bot.send_message(
+            chat_id=user_id, text=body,
+            reply_markup=InlineKeyboardMarkup(kb_rows),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        log.warning("Failed to send batch geo reminder to %d: %r", user_id, e)
 
 
 async def _trigger_reminder(
@@ -196,7 +236,13 @@ async def _geo_loop(app: Application) -> None:
 
 def setup(app: Application) -> None:
     # Handler для Location (обычные + Live)
+    # Обычные Location и первое сообщение Live Location
     app.add_handler(MessageHandler(filters.LOCATION, on_location))
+    # Live Location updates (Telegram присылает их как edited_message каждые ~15-60с)
+    app.add_handler(MessageHandler(
+        filters.LOCATION & filters.UpdateType.EDITED_MESSAGE,
+        on_location,
+    ))
     # Callbacks
     app.add_handler(CallbackQueryHandler(cb_geo_done, pattern=r"^geo_done:\d+$"))
     app.add_handler(CallbackQueryHandler(cb_geo_snooze, pattern=r"^geo_snooze:\d+$"))
