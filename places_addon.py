@@ -45,20 +45,34 @@ def _conn():
     return sqlite3.connect(DB_PATH)
 
 
-def add_place(user_id: int, name: str, lat: float, lon: float, address: str | None = None) -> int:
+def add_place(user_id: int, name: str, lat: float, lon: float, address: str | None = None, radius_m: int = 200) -> int:
     """Добавить или обновить место. Возвращает ID записи."""
     conn = _conn()
     try:
-        # UPSERT через INSERT OR REPLACE
         cur = conn.execute(
-            """INSERT INTO places (user_id, name, lat, lon, address, created_at)
-               VALUES (?, ?, ?, ?, ?, ?)
+            """INSERT INTO places (user_id, name, lat, lon, address, created_at, radius_m)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(user_id, name) DO UPDATE SET
-                 lat=excluded.lat, lon=excluded.lon, address=excluded.address""",
-            (user_id, name.strip(), lat, lon, address, int(time.time())),
+                 lat=excluded.lat, lon=excluded.lon, address=excluded.address,
+                 radius_m=excluded.radius_m""",
+            (user_id, name.strip(), lat, lon, address, int(time.time()), radius_m),
         )
         conn.commit()
         return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def set_place_radius(user_id: int, name: str, radius_m: int) -> bool:
+    """Изменить радиус существующего места. True если обновлено."""
+    conn = _conn()
+    try:
+        rid = _find_place_id(conn, user_id, name)
+        if rid is None:
+            return False
+        conn.execute("UPDATE places SET radius_m = ? WHERE id = ?", (radius_m, rid))
+        conn.commit()
+        return True
     finally:
         conn.close()
 
@@ -67,10 +81,10 @@ def list_places(user_id: int) -> list[dict]:
     conn = _conn()
     try:
         rows = conn.execute(
-            "SELECT id, name, lat, lon, address FROM places WHERE user_id = ? ORDER BY name",
+            "SELECT id, name, lat, lon, address, radius_m FROM places WHERE user_id = ? ORDER BY name",
             (user_id,),
         ).fetchall()
-        return [{"id": r[0], "name": r[1], "lat": r[2], "lon": r[3], "address": r[4]} for r in rows]
+        return [{"id": r[0], "name": r[1], "lat": r[2], "lon": r[3], "address": r[4], "radius_m": r[5]} for r in rows]
     finally:
         conn.close()
 
@@ -82,12 +96,12 @@ def find_place(user_id: int, name: str) -> dict | None:
     try:
         target = name.strip().lower()
         rows = conn.execute(
-            "SELECT id, name, lat, lon, address FROM places WHERE user_id = ?",
+            "SELECT id, name, lat, lon, address, radius_m FROM places WHERE user_id = ?",
             (user_id,),
         ).fetchall()
         for row in rows:
             if row[1].strip().lower() == target:
-                return {"id": row[0], "name": row[1], "lat": row[2], "lon": row[3], "address": row[4]}
+                return {"id": row[0], "name": row[1], "lat": row[2], "lon": row[3], "address": row[4], "radius_m": row[5]}
         return None
     finally:
         conn.close()
@@ -127,6 +141,7 @@ async def list_places_async(*a, **kw): return await asyncio.to_thread(list_place
 async def find_place_async(*a, **kw): return await asyncio.to_thread(find_place, *a, **kw)
 async def update_place_async(*a, **kw): return await asyncio.to_thread(update_place, *a, **kw)
 async def delete_place_async(*a, **kw): return await asyncio.to_thread(delete_place, *a, **kw)
+async def set_place_radius_async(*a, **kw): return await asyncio.to_thread(set_place_radius, *a, **kw)
 async def nominatim_search_async(*a, **kw): return await asyncio.to_thread(nominatim_search, *a, **kw)
 
 
@@ -181,7 +196,7 @@ async def cmd_places(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     lines = [f"📍 <b>Твои места ({len(places)}):</b>\n"]
     for p in places:
         addr = f"\n   {p['address']}" if p["address"] else ""
-        lines.append(f"• <b>{p['name']}</b> — {p['lat']:.4f}, {p['lon']:.4f}{addr}")
+        lines.append(f"• <b>{p['name']}</b> — {p['lat']:.4f}, {p['lon']:.4f} · 🎯 {p.get('radius_m') or 200}м{addr}")
     lines.append(f"\nУдалить: <code>/place_del имя</code>")
     await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
@@ -331,10 +346,40 @@ async def cmd_place_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+
+async def cmd_place_radius(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    args = context.args or []
+    if len(args) < 2:
+        await update.message.reply_text(
+            "Использование: /place_radius <имя> <метров>\n"
+            "Пример: /place_radius Дом 100\n"
+            "Радиус по умолчанию: 200м, минимум 50м, максимум 5000м."
+        )
+        return
+    try:
+        radius = int(args[-1])
+    except ValueError:
+        await update.message.reply_text("❌ Радиус должен быть числом в метрах.")
+        return
+    if not (50 <= radius <= 5000):
+        await update.message.reply_text("❌ Радиус должен быть от 50 до 5000 метров.")
+        return
+    name = " ".join(args[:-1]).strip()
+    ok = await set_place_radius_async(user_id, name, radius)
+    if ok:
+        await update.message.reply_text(f"✅ Радиус места «{name}» обновлён: {radius}м")
+    else:
+        await update.message.reply_text(f"❌ Место «{name}» не найдено. /places — список твоих мест.")
+
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("places", cmd_places))
     app.add_handler(CommandHandler("place_add", cmd_place_add))
     app.add_handler(CommandHandler("place_del", cmd_place_del))
     app.add_handler(CommandHandler("place_edit", cmd_place_edit))
+    app.add_handler(CommandHandler("place_radius", cmd_place_radius))
     app.add_handler(CommandHandler("place_search", cmd_place_search))
     log.info("places_addon | registered: /places /place_add /place_edit /place_del /place_search")
