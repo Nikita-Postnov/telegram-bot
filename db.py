@@ -192,6 +192,27 @@ class Db:
             (ENABLED_ACTIVE, int(now_utc_ts_value), int(limit)),
         )
 
+    async def list_user_places(self, user_id: int) -> list[tuple]:
+        """Возвращает все сохранённые места пользователя [(name, lat, lon), ...]."""
+        def _read():
+            with sqlite3.connect(str(self._path)) as c:
+                return c.execute(
+                    "SELECT name, lat, lon FROM places WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+        return await asyncio.to_thread(_read)
+
+    async def get_user_last_location(self, user_id: int) -> Optional[tuple]:
+        """Последняя известная координата пользователя (lat, lon) или None."""
+        def _read():
+            with sqlite3.connect(str(self._path)) as c:
+                row = c.execute(
+                    "SELECT lat, lon FROM user_locations WHERE user_id = ?",
+                    (user_id,),
+                ).fetchone()
+                return tuple(row) if row else None
+        return await asyncio.to_thread(_read)
+
     async def get_by_id(self, reminder_id: int) -> Optional[ReminderRow]:
         rows = await self._fetch_rows(
             "SELECT * FROM reminders WHERE id = ? LIMIT 1;",
