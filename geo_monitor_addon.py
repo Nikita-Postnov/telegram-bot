@@ -91,19 +91,20 @@ async def _check_geo_reminders(app: Application) -> None:
         for user_id, ulat, ulon in users:
             # Активные гео-напоминания этого пользователя
             rems = conn.execute(
-                """SELECT id, text, geo_lat, geo_lon, geo_radius_m, geo_place_name
+                """SELECT id, text, geo_lat, geo_lon, geo_radius_m, geo_place_name,
+                          chat_id, thread_id
                    FROM reminders
                    WHERE user_id = ? AND enabled = 1
                      AND geo_lat IS NOT NULL AND geo_lon IS NOT NULL""",
                 (user_id,),
             ).fetchall()
 
-            hits = []  # [(rid, text, place_name, dist), ...]
-            for rid, text, glat, glon, radius, place_name in rems:
+            hits = []  # [(rid, text, place_name, dist, chat_id, thread_id), ...]
+            for rid, text, glat, glon, radius, place_name, chat_id, thread_id in rems:
                 dist = haversine_m(ulat, ulon, glat, glon)
                 radius = radius or 200
                 if dist <= radius:
-                    hits.append((rid, text, place_name, dist))
+                    hits.append((rid, text, place_name, dist, chat_id, thread_id))
                     log.info("Geo trigger: rem #%d, user=%d, dist=%.0fm", rid, user_id, dist)
                     conn.execute(
                         "UPDATE reminders SET enabled = ? WHERE id = ?",
@@ -119,40 +120,53 @@ async def _check_geo_reminders(app: Application) -> None:
 async def _trigger_reminders_batch(
     app: Application,
     user_id: int,
-    hits: list,  # [(rid, text, place_name, dist), ...]
+    hits: list,  # [(rid, text, place_name, dist, chat_id, thread_id), ...]
 ) -> None:
     """Отправить одно сообщение со всеми сработавшими напоминаниями."""
     if not hits:
         return
     if len(hits) == 1:
-        rid, text, place_name, dist = hits[0]
-        await _trigger_reminder(app, user_id, rid, text, place_name, dist)
+        rid, text, place_name, dist, chat_id, thread_id = hits[0]
+        await _trigger_reminder(app, user_id, rid, text, place_name, dist, chat_id, thread_id)
         return
 
     # Несколько в радиусе — единое сообщение
-    place_name = hits[0][2] or "место"
-    avg_dist = sum(h[3] for h in hits) / len(hits)
-    lines = [f"🎯 <b>Гео-напоминания</b> · 📍 {place_name} · ~{avg_dist:.0f}м", ""]
-    for rid, text, _, dist in hits:
-        lines.append(f"• #{rid}: {text}")
-    body = "\n".join(lines)
-    kb_rows = [[
-        InlineKeyboardButton(f"✅ #{rid}", callback_data=f"geo_done:{rid}")
-        for rid, *_ in hits[:4]
-    ]]
-    if len(hits) > 4:
-        kb_rows.append([
+    # Группируем по (chat_id, thread_id) на случай если у разных напоминаний разные чаты
+    from collections import defaultdict
+    by_chat = defaultdict(list)
+    for hit in hits:
+        rid, text, place_name, dist, chat_id, thread_id = hit
+        by_chat[(chat_id, thread_id)].append(hit)
+    for (chat_id, thread_id), group in by_chat.items():
+        if len(group) == 1:
+            rid, text, place_name, dist, _, _ = group[0]
+            await _trigger_reminder(app, user_id, rid, text, place_name, dist, chat_id, thread_id)
+            continue
+        place_name = group[0][2] or "место"
+        avg_dist = sum(h[3] for h in group) / len(group)
+        lines = [f"🎯 <b>Гео-напоминания</b> · 📍 {place_name} · ~{avg_dist:.0f}м", ""]
+        for rid, text, _, dist, _, _ in group:
+            lines.append(f"• #{rid}: {text}")
+        body = "\n".join(lines)
+        kb_rows = [[
             InlineKeyboardButton(f"✅ #{rid}", callback_data=f"geo_done:{rid}")
-            for rid, *_ in hits[4:8]
-        ])
-    try:
-        await app.bot.send_message(
-            chat_id=user_id, text=body,
+            for rid, *_ in group[:4]
+        ]]
+        if len(group) > 4:
+            kb_rows.append([
+                InlineKeyboardButton(f"✅ #{rid}", callback_data=f"geo_done:{rid}")
+                for rid, *_ in group[4:8]
+            ])
+        try:
+            kwargs = dict(chat_id=chat_id, text=body,
             reply_markup=InlineKeyboardMarkup(kb_rows),
-            parse_mode="HTML",
-        )
-    except Exception as e:
-        log.warning("Failed to send batch geo reminder to %d: %r", user_id, e)
+            parse_mode="HTML")
+            if thread_id:
+                kwargs["message_thread_id"] = thread_id
+            await app.bot.send_message(**kwargs)
+        except Exception as e:
+            log.warning("Failed to send batch geo reminder to chat=%s thread=%s: %r",
+                        chat_id, thread_id, e)
 
 
 async def _trigger_reminder(
@@ -162,6 +176,8 @@ async def _trigger_reminder(
     text: str,
     place_name: Optional[str],
     distance_m: float,
+    chat_id: Optional[int] = None,
+    thread_id: Optional[int] = None,
 ) -> None:
     """Отправить уведомление с кнопками Сделано / Через час."""
     place_str = f"📍 {place_name}" if place_name else f"📍 место"
@@ -178,12 +194,15 @@ async def _trigger_reminder(
             ]
         ]
     )
+    target_chat = chat_id if chat_id is not None else user_id
+    kwargs = dict(chat_id=target_chat, text=body, reply_markup=kb, parse_mode="HTML")
+    if thread_id:
+        kwargs["message_thread_id"] = thread_id
     try:
-        await app.bot.send_message(
-            chat_id=user_id, text=body, reply_markup=kb, parse_mode="HTML"
-        )
+        await app.bot.send_message(**kwargs)
     except Exception as e:
-        log.warning("Failed to send geo reminder #%d to %d: %r", rid, user_id, e)
+        log.warning("Failed to send geo reminder #%d (chat=%s thread=%s): %r",
+                    rid, target_chat, thread_id, e)
 
 
 # ─── Callback кнопок ───
@@ -195,7 +214,7 @@ async def cb_geo_done(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     rid = int(q.data.split(":", 1)[1])
     # Уже дисэйблено в _check_geo_reminders, просто подтверждаем UI
     await q.edit_message_text(
-        q.message.text + "\n\n✅ Отмечено как сделано", parse_mode=None
+        q.message.text + "\n\n✅ Отмечено как сделанное", parse_mode=None
     )
 
 
@@ -244,8 +263,9 @@ def setup(app: Application) -> None:
         on_location,
     ))
     # Callbacks
-    app.add_handler(CallbackQueryHandler(cb_geo_done, pattern=r"^geo_done:\d+$"))
-    app.add_handler(CallbackQueryHandler(cb_geo_snooze, pattern=r"^geo_snooze:\d+$"))
+    # group=-1 чтобы pattern-matched callbacks матчили РАНЬШЕ общего on_callback в bot.py
+    app.add_handler(CallbackQueryHandler(cb_geo_done, pattern=r"^geo_done:\d+$"), group=-1)
+    app.add_handler(CallbackQueryHandler(cb_geo_snooze, pattern=r"^geo_snooze:\d+$"), group=-1)
 
     # Запуск фонового цикла (setup вызывается уже в работающем event loop)
     app.bot_data["geo_monitor_task"] = asyncio.create_task(_geo_loop(app))
