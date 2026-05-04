@@ -106,15 +106,37 @@ async def _resolve_place(db, user_id: int, place_query: str) -> dict | None:
             return True
         return False
 
-    match = next(
-        ((n, la, lo) for n, la, lo in all_places if _match(n.lower())),
-        None,
-    )
-    if match:
-        return {"name": match[0], "lat": match[1], "lon": match[2], "source": "saved"}
+    matches = [
+        {"name": n, "lat": la, "lon": lo, "source": "saved"}
+        for n, la, lo in all_places if _match(n.lower())
+    ]
 
-    # 2) Последняя локация пользователя как центр Nominatim-поиска
+    # Точное совпадение по полному имени имеет приоритет (если "Дом" совпало точно — это оно)
+    exact = [m for m in matches if m["name"].strip().lower() == q_norm]
+    if exact:
+        matches = exact
+
+    # Последняя известная локация пользователя — пригодится и для приоритизации, и для Nominatim ниже
     loc = await db.get_user_last_location(user_id)
+
+    if matches:
+        if len(matches) == 1:
+            return matches[0]
+        # Несколько матчей: выбираем ближайший к текущей локации
+        if loc:
+            from geo_monitor_addon import haversine_m
+            ulat, ulon = loc
+            matches.sort(key=lambda m: haversine_m(ulat, ulon, m["lat"], m["lon"]))
+            chosen = matches[0]
+            log.info("resolve_place: %d matches, picked nearest %r (others: %s)",
+                     len(matches), chosen["name"],
+                     [m["name"] for m in matches[1:]])
+            return chosen
+        # Локации нет — самое короткое имя (более общее, типа "Дом" vs "Дом в Ногинске")
+        chosen = min(matches, key=lambda m: len(m["name"]))
+        log.info("resolve_place: %d matches, no user_location, picked shortest %r",
+                 len(matches), chosen["name"])
+        return chosen
 
     # 3) Поиск через Nominatim рядом с пользователем
     try:
