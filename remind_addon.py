@@ -107,8 +107,8 @@ async def _resolve_place(db, user_id: int, place_query: str) -> dict | None:
         return False
 
     matches = [
-        {"name": n, "lat": la, "lon": lo, "source": "saved"}
-        for n, la, lo in all_places if _match(n.lower())
+        {"name": n, "lat": la, "lon": lo, "radius_m": r, "source": "saved"}
+        for n, la, lo, r in all_places if _match(n.lower())
     ]
 
     # Точное совпадение по полному имени имеет приоритет (если "Дом" совпало точно — это оно)
@@ -194,6 +194,7 @@ async def _create_geo_reminder(update, context, action_text: str, place_query: s
         text=action_text,
         geo_lat=place["lat"], geo_lon=place["lon"],
         geo_place_name=place["name"],
+        geo_radius_m=place.get("radius_m") or 200,
         created_at_utc_ts=now_utc_ts(),
     )
 
@@ -203,7 +204,7 @@ async def _create_geo_reminder(update, context, action_text: str, place_query: s
         f"📍 <b>Гео-напоминание #{rid}</b>\n"
         f"{action_text}\n\n"
         f"{src_emoji} Место: {place['name']}{dist_str}\n"
-        f"🎯 Радиус: 200м\n\n"
+        f"🎯 Радиус: {place.get('radius_m') or 200}м\n\n"
         f"<i>Сработает когда подойдёшь к месту. Шарь Live Location чтобы бот видел твою позицию.</i>",
         parse_mode="HTML",
     )

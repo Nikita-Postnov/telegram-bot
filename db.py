@@ -193,11 +193,11 @@ class Db:
         )
 
     async def list_user_places(self, user_id: int) -> list[tuple]:
-        """Возвращает все сохранённые места пользователя [(name, lat, lon), ...]."""
+        """Возвращает все сохранённые места пользователя [(name, lat, lon, radius_m), ...]."""
         def _read():
             with sqlite3.connect(str(self._path)) as c:
                 return c.execute(
-                    "SELECT name, lat, lon FROM places WHERE user_id = ?",
+                    "SELECT name, lat, lon, radius_m FROM places WHERE user_id = ?",
                     (user_id,),
                 ).fetchall()
         return await asyncio.to_thread(_read)
