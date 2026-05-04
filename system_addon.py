@@ -419,8 +419,6 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("timer",  cmd_timer))
 
     import asyncio
-    async def _start_backup(app):
-        asyncio.create_task(_auto_backup_loop(app))
-    app.post_init = _start_backup
+    asyncio.create_task(_auto_backup_loop(app))
 
     log.info("system_addon | registered: /server /log /uptime /timer")
