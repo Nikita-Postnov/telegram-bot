@@ -326,8 +326,8 @@ class Db:
         "(chat_id, user_id, thread_id, text, kind, interval_seconds, weekday_time_hhmm, "
         "next_run_utc_ts, enabled, created_at_utc_ts, source, vk_peer_id, "
         "attachment_file_id, attachment_type, "
-        "geo_lat, geo_lon, geo_radius_m, geo_place_name) "
-        "VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, 1, ?, ?, ?, NULL, NULL, ?, ?, ?, ?);"
+        "geo_lat, geo_lon, geo_radius_m, geo_place_name, trigger_type) "
+        "VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, 1, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?);"
     )
 
     @staticmethod
@@ -359,13 +359,14 @@ class Db:
         self, chat_id: int, user_id: int, thread_id: Optional[int],
         text: str, geo_lat: float, geo_lon: float, geo_place_name: str,
         created_at_utc_ts: int, geo_radius_m: int = 200,
+        trigger_type: str = "enter",
         source: str = "tg", vk_peer_id: Optional[int] = None,
     ) -> int:
         vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
         return await self._insert(self._INSERT_GEO_SQL, (
             chat_id, user_id, thread_id, text, KIND_GEO,
             created_at_utc_ts, source, vk_pid,
-            geo_lat, geo_lon, geo_radius_m, geo_place_name,
+            geo_lat, geo_lon, geo_radius_m, geo_place_name, trigger_type,
         ))
     async def add_every(
         self, chat_id: int, user_id: int, thread_id: Optional[int],

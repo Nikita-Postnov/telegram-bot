@@ -92,26 +92,44 @@ async def _check_geo_reminders(app: Application) -> None:
             # Активные гео-напоминания этого пользователя
             rems = conn.execute(
                 """SELECT id, text, geo_lat, geo_lon, geo_radius_m, geo_place_name,
-                          chat_id, thread_id
+                          chat_id, thread_id, trigger_type, was_in_zone
                    FROM reminders
                    WHERE user_id = ? AND enabled = 1
                      AND geo_lat IS NOT NULL AND geo_lon IS NOT NULL""",
                 (user_id,),
             ).fetchall()
 
-            hits = []  # [(rid, text, place_name, dist, chat_id, thread_id), ...]
-            for rid, text, glat, glon, radius, place_name, chat_id, thread_id in rems:
+            hits = []  # [(rid, text, place_name, dist, chat_id, thread_id, trig), ...]
+            for (rid, text, glat, glon, radius, place_name,
+                 chat_id, thread_id, trig, was_in) in rems:
                 dist = haversine_m(ulat, ulon, glat, glon)
                 radius = radius or 200
-                if dist <= radius:
-                    hits.append((rid, text, place_name, dist, chat_id, thread_id))
-                    log.info("Geo trigger: rem #%d, user=%d, dist=%.0fm", rid, user_id, dist)
+                in_zone = 1 if dist <= radius else 0
+
+                fired = False
+                if trig == "enter" and in_zone == 1 and was_in == 0:
+                    fired = True
+                elif trig == "exit" and in_zone == 0 and was_in == 1:
+                    fired = True
+
+                if fired:
+                    hits.append((rid, text, place_name, dist, chat_id, thread_id, trig))
+                    log.info("Geo trigger (%s): rem #%d, user=%d, dist=%.0fm",
+                             trig, rid, user_id, dist)
                     conn.execute(
                         "UPDATE reminders SET enabled = ? WHERE id = ?",
                         (ENABLED_DISABLED, rid),
                     )
-            if hits:
+                else:
+                    # Обновляем was_in_zone только если состояние изменилось
+                    if in_zone != was_in:
+                        conn.execute(
+                            "UPDATE reminders SET was_in_zone = ? WHERE id = ?",
+                            (in_zone, rid),
+                        )
+            if hits or any(True for _ in rems):
                 conn.commit()
+            if hits:
                 await _trigger_reminders_batch(app, user_id, hits)
     finally:
         conn.close()
@@ -126,8 +144,8 @@ async def _trigger_reminders_batch(
     if not hits:
         return
     if len(hits) == 1:
-        rid, text, place_name, dist, chat_id, thread_id = hits[0]
-        await _trigger_reminder(app, user_id, rid, text, place_name, dist, chat_id, thread_id)
+        rid, text, place_name, dist, chat_id, thread_id, trig = hits[0]
+        await _trigger_reminder(app, user_id, rid, text, place_name, dist, chat_id, thread_id, trig)
         return
 
     # Несколько в радиусе — единое сообщение
@@ -135,17 +153,17 @@ async def _trigger_reminders_batch(
     from collections import defaultdict
     by_chat = defaultdict(list)
     for hit in hits:
-        rid, text, place_name, dist, chat_id, thread_id = hit
+        rid, text, place_name, dist, chat_id, thread_id, trig = hit
         by_chat[(chat_id, thread_id)].append(hit)
     for (chat_id, thread_id), group in by_chat.items():
         if len(group) == 1:
-            rid, text, place_name, dist, _, _ = group[0]
-            await _trigger_reminder(app, user_id, rid, text, place_name, dist, chat_id, thread_id)
+            rid, text, place_name, dist, _, _, trig = group[0]
+            await _trigger_reminder(app, user_id, rid, text, place_name, dist, chat_id, thread_id, trig)
             continue
         place_name = group[0][2] or "место"
         avg_dist = sum(h[3] for h in group) / len(group)
         lines = [f"🎯 <b>Гео-напоминания</b> · 📍 {place_name} · ~{avg_dist:.0f}м", ""]
-        for rid, text, _, dist, _, _ in group:
+        for rid, text, _, dist, _, _, _ in group:
             lines.append(f"• #{rid}: {text}")
         body = "\n".join(lines)
         kb_rows = [[
@@ -178,11 +196,16 @@ async def _trigger_reminder(
     distance_m: float,
     chat_id: Optional[int] = None,
     thread_id: Optional[int] = None,
+    trigger_type: str = "enter",
 ) -> None:
     """Отправить уведомление с кнопками Сделано / Через час."""
     place_str = f"📍 {place_name}" if place_name else f"📍 место"
+    if trigger_type == "exit":
+        header = f"👋 <b>Уходишь от места</b>"
+    else:
+        header = f"🎯 <b>Подходишь к месту</b>"
     body = (
-        f"🎯 <b>Гео-напоминание</b>\n"
+        f"{header}\n"
         f"{place_str} · {distance_m:.0f}м\n\n"
         f"{text}"
     )
@@ -212,10 +235,17 @@ async def cb_geo_done(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     await q.answer()
     rid = int(q.data.split(":", 1)[1])
-    # Уже дисэйблено в _check_geo_reminders, просто подтверждаем UI
-    await q.edit_message_text(
-        q.message.text + "\n\n✅ Отмечено как сделанное", parse_mode=None
-    )
+    marker = "✅ Отмечено как сделанное"
+    if q.message and q.message.text and marker in q.message.text:
+        return
+    try:
+        await q.edit_message_text(
+            (q.message.text or "") + f"\n\n{marker}",
+            parse_mode=None,
+            reply_markup=None,
+        )
+    except Exception as e:
+        log.debug("cb_geo_done edit failed (rid=%d): %r", rid, e)
 
 
 async def cb_geo_snooze(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -224,6 +254,9 @@ async def cb_geo_snooze(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     await q.answer("⏰ Напомню через час")
     rid = int(q.data.split(":", 1)[1])
+    marker_s = "🔄 Напомню через час"
+    if q.message and q.message.text and marker_s in q.message.text:
+        return
     # Реактивируем напоминание + ставим next_run через час
     conn = sqlite3.connect(DB_PATH)
     try:
@@ -235,9 +268,14 @@ async def cb_geo_snooze(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         conn.commit()
     finally:
         conn.close()
-    await q.edit_message_text(
-        q.message.text + "\n\n🔄 Напомню снова через час", parse_mode=None
-    )
+    try:
+        await q.edit_message_text(
+            (q.message.text or "") + f"\n\n{marker_s}",
+            parse_mode=None,
+            reply_markup=None,
+        )
+    except Exception as e:
+        log.debug("cb_geo_snooze edit failed (rid=%d): %r", rid, e)
 
 
 # ─── Фоновый цикл ───
