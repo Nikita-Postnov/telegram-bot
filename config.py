@@ -52,6 +52,7 @@ ENABLED_ACTIVE = 1
 ENABLED_PAUSED = 2
 KIND_ONCE = "once"
 KIND_EVERY = "every"
+KIND_GEO = "geo"
 KIND_WEEKDAYS = "weekdays"
 KIND_WEEKLY = "weekly"
 KIND_MONTHLY = "monthly"

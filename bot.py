@@ -272,6 +272,10 @@ def build_app(token: str) -> Application:
     voice_delete_addon.register(app)
     import voice_smart_edit_addon
     voice_smart_edit_addon.register(app)
+    import places_addon
+    places_addon.setup(app)
+    import geo_monitor_addon
+    geo_monitor_addon.setup(app)
     import catchall_addon
     catchall_addon.setup(app, group=1)
     app.add_error_handler(on_error)
