@@ -43,17 +43,23 @@ async def _ai_parse_geo_reminder(text: str) -> dict | None:
     import json
     from groq import AsyncGroq
 
-    prompt = f"""Проанализируй текст напоминания. Если в нём упоминается МЕСТО где надо что-то сделать (без указания времени) — извлеки место и действие.
+    prompt = f"""Проанализируй текст напоминания. Если в нём упоминается МЕСТО где надо что-то сделать (без указания времени) — извлеки место, действие и тип триггера.
 
 ВЕРНИ ТОЛЬКО JSON:
-- Если фраза ГЕО (привязана к месту, не ко времени): {{"is_geo": true, "action": "...", "place": "..."}}
+- Если фраза ГЕО: {{"is_geo": true, "action": "...", "place": "...", "trigger": "enter"|"exit"}}
 - Если фраза ВРЕМЕННАЯ (есть дата/время): {{"is_geo": false}}
 - Если непонятно: {{"is_geo": false}}
 
+trigger:
+- "enter" — когда ПРИДЁТ/БУДЕТ В месте (по умолчанию)
+- "exit" — когда УЙДЁТ/ВЫЙДЕТ ИЗ места ("когда уйду из X", "когда выйду из Y", "когда покину Z")
+
 Примеры:
-"купи хлеб когда буду в магазине" -> {{"is_geo": true, "action": "купи хлеб", "place": "магазин"}}
-"полить цветы когда вернусь домой" -> {{"is_geo": true, "action": "полить цветы", "place": "дом"}}
-"забрать вещи в химчистке" -> {{"is_geo": true, "action": "забрать вещи", "place": "химчистка"}}
+"купи хлеб когда буду в магазине" -> {{"is_geo": true, "action": "купи хлеб", "place": "магазин", "trigger": "enter"}}
+"полить цветы когда вернусь домой" -> {{"is_geo": true, "action": "полить цветы", "place": "дом", "trigger": "enter"}}
+"когда уйду с работы написать жене" -> {{"is_geo": true, "action": "написать жене", "place": "работа", "trigger": "exit"}}
+"когда выйду из офиса заехать в аптеку" -> {{"is_geo": true, "action": "заехать в аптеку", "place": "офис", "trigger": "exit"}}
+"забрать вещи в химчистке" -> {{"is_geo": true, "action": "забрать вещи", "place": "химчистка", "trigger": "enter"}}
 "позвонить маме завтра в 18:00" -> {{"is_geo": false}}
 "сделать отчёт через час" -> {{"is_geo": false}}
 
@@ -73,9 +79,13 @@ JSON:"""
             raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0]
         data = json.loads(raw)
         if data.get("is_geo") and data.get("place") and data.get("action"):
+            trig = data.get("trigger", "enter")
+            if trig not in ("enter", "exit"):
+                trig = "enter"
             return {
                 "action_text": data["action"].strip(),
                 "place_query": data["place"].strip(),
+                "trigger_type": trig,
             }
     except Exception as e:
         log.warning("ai_parse_geo: %r", e)
@@ -176,7 +186,7 @@ async def _resolve_place(db, user_id: int, place_query: str) -> dict | None:
     return None
 
 
-async def _create_geo_reminder(update, context, action_text: str, place_query: str) -> bool:
+async def _create_geo_reminder(update, context, action_text: str, place_query: str, trigger_type: str = "enter") -> bool:
     """Создаёт гео-напоминание. Возвращает True если создано."""
     user_id = update.effective_user.id
     ctx = _extract_context(update)
@@ -195,17 +205,25 @@ async def _create_geo_reminder(update, context, action_text: str, place_query: s
         geo_lat=place["lat"], geo_lon=place["lon"],
         geo_place_name=place["name"],
         geo_radius_m=place.get("radius_m") or 200,
+        trigger_type=trigger_type,
         created_at_utc_ts=now_utc_ts(),
     )
 
     src_emoji = "💾" if place["source"] == "saved" else "🌍"
     dist_str = f" (~{place['distance_m']}м от тебя)" if place.get("distance_m") else ""
+    if trigger_type == "exit":
+        trig_label = "🚪➡️ При выходе из зоны"
+        hint = "Сработает когда выйдешь из места."
+    else:
+        trig_label = "🚪⬅️ При входе в зону"
+        hint = "Сработает когда подойдёшь к месту."
     await update.message.reply_text(
         f"📍 <b>Гео-напоминание #{rid}</b>\n"
         f"{action_text}\n\n"
         f"{src_emoji} Место: {place['name']}{dist_str}\n"
-        f"🎯 Радиус: {place.get('radius_m') or 200}м\n\n"
-        f"<i>Сработает когда подойдёшь к месту. Шарь Live Location чтобы бот видел твою позицию.</i>",
+        f"🎯 Радиус: {place.get('radius_m') or 200}м\n"
+        f"{trig_label}\n\n"
+        f"<i>{hint} Шарь Live Location чтобы бот видел твою позицию.</i>",
         parse_mode="HTML",
     )
     return True
@@ -235,7 +253,8 @@ async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         geo = await _ai_parse_geo_reminder(raw_text)
         if geo:
             await _create_geo_reminder(
-                update, context, geo["action_text"], geo["place_query"]
+                update, context, geo["action_text"], geo["place_query"],
+                trigger_type=geo.get("trigger_type", "enter"),
             )
             try:
                 await msg.delete()
