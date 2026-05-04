@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import asyncio
 import sqlite3
 import subprocess
 import time
@@ -120,6 +121,15 @@ def delete_place(user_id: int, name: str) -> bool:
 
 
 # ─── Nominatim (OpenStreetMap) поиск через proxychains+curl ───
+# ─── Async-обёртки для вызова из command-хендлеров ───
+async def add_place_async(*a, **kw): return await asyncio.to_thread(add_place, *a, **kw)
+async def list_places_async(*a, **kw): return await asyncio.to_thread(list_places, *a, **kw)
+async def find_place_async(*a, **kw): return await asyncio.to_thread(find_place, *a, **kw)
+async def update_place_async(*a, **kw): return await asyncio.to_thread(update_place, *a, **kw)
+async def delete_place_async(*a, **kw): return await asyncio.to_thread(delete_place, *a, **kw)
+async def nominatim_search_async(*a, **kw): return await asyncio.to_thread(nominatim_search, *a, **kw)
+
+
 def nominatim_search(query: str, limit: int = 3) -> list[dict]:
     """Поиск места через бесплатный OpenStreetMap Nominatim API."""
     import urllib.parse
@@ -157,7 +167,7 @@ async def cmd_places(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
         return
-    places = list_places(user_id)
+    places = await list_places_async(user_id)
     if not places:
         await update.message.reply_text(
             "📍 У тебя нет сохранённых мест.\n\n"
@@ -188,7 +198,7 @@ async def cmd_place_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         name = " ".join(args).strip()
         lat = reply.location.latitude
         lon = reply.location.longitude
-        place_id = add_place(user_id, name, lat, lon)
+        place_id = await add_place_async(user_id, name, lat, lon)
         await update.message.reply_text(
             f"✅ Место «{name}» сохранено\n📍 {lat:.4f}, {lon:.4f}\nID: {place_id}"
         )
@@ -205,7 +215,7 @@ async def cmd_place_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 lon = float(lon_s.strip())
                 if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                     raise ValueError("Координаты вне диапазона")
-                place_id = add_place(user_id, name, lat, lon)
+                place_id = await add_place_async(user_id, name, lat, lon)
                 await update.message.reply_text(
                     f"✅ Место «{name}» сохранено\n📍 {lat:.4f}, {lon:.4f}\nID: {place_id}"
                 )
@@ -231,7 +241,7 @@ async def cmd_place_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.message.reply_text("Использование: /place_del <имя>")
         return
     name = " ".join(context.args).strip()
-    if delete_place(user_id, name):
+    if await delete_place_async(user_id, name):
         await update.message.reply_text(f"🗑 Место «{name}» удалено")
     else:
         await update.message.reply_text(f"❌ Место «{name}» не найдено")
@@ -250,7 +260,7 @@ async def cmd_place_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     query = " ".join(context.args).strip()
     msg = await update.message.reply_text(f"🔍 Ищу «{query}» через OpenStreetMap...")
-    results = nominatim_search(query, limit=5)
+    results = await nominatim_search_async(query, limit=5)
     if not results:
         await msg.edit_text(f"❌ Ничего не найдено по запросу «{query}»")
         return
@@ -275,14 +285,14 @@ async def cmd_place_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     reply = update.message.reply_to_message if update.message else None
     if reply and reply.location and args:
         name = " ".join(args).strip()
-        if not find_place(user_id, name):
+        if not await find_place_async(user_id, name):
             await update.message.reply_text(
                 f"❌ Место «{name}» не найдено. Используй /place_add для нового."
             )
             return
         lat = reply.location.latitude
         lon = reply.location.longitude
-        update_place(user_id, name, lat, lon)
+        await update_place_async(user_id, name, lat, lon)
         await update.message.reply_text(
             f"✅ Координаты «{name}» обновлены\n📍 {lat:.4f}, {lon:.4f}"
         )
@@ -292,7 +302,7 @@ async def cmd_place_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if len(args) >= 2:
         coords_str = args[-1]
         name = " ".join(args[:-1]).strip()
-        if not find_place(user_id, name):
+        if not await find_place_async(user_id, name):
             await update.message.reply_text(
                 f"❌ Место «{name}» не найдено. Используй /place_add для нового."
             )
@@ -304,7 +314,7 @@ async def cmd_place_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 lon = float(lon_s.strip())
                 if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                     raise ValueError("Координаты вне диапазона")
-                update_place(user_id, name, lat, lon)
+                await update_place_async(user_id, name, lat, lon)
                 await update.message.reply_text(
                     f"✅ Координаты «{name}» обновлены\n📍 {lat:.4f}, {lon:.4f}"
                 )
