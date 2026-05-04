@@ -8,7 +8,7 @@ from typing import Optional
 
 from config import (
     ENABLED_ACTIVE, ENABLED_PAUSED, ENABLED_DISABLED,
-    KIND_ONCE, KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY,
+    KIND_ONCE, KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY, KIND_GEO,
     KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY, KIND_CRON,
     DEFAULT_TZ_KEY, now_utc_ts,
 )
@@ -187,7 +187,7 @@ class Db:
 
     async def get_due(self, now_utc_ts_value: int, limit: int) -> list[ReminderRow]:
         return await self._fetch_rows(
-            "SELECT * FROM reminders WHERE enabled = ? AND next_run_utc_ts <= ? "
+            "SELECT * FROM reminders WHERE enabled = ? AND kind != 'geo' AND next_run_utc_ts <= ? "
             "ORDER BY next_run_utc_ts ASC, id ASC LIMIT ?;",
             (ENABLED_ACTIVE, int(now_utc_ts_value), int(limit)),
         )
@@ -300,6 +300,14 @@ class Db:
         "attachment_file_id, attachment_type) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?);"
     )
+    _INSERT_GEO_SQL = (
+        "INSERT INTO reminders "
+        "(chat_id, user_id, thread_id, text, kind, interval_seconds, weekday_time_hhmm, "
+        "next_run_utc_ts, enabled, created_at_utc_ts, source, vk_peer_id, "
+        "attachment_file_id, attachment_type, "
+        "geo_lat, geo_lon, geo_radius_m, geo_place_name) "
+        "VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, 1, ?, ?, ?, NULL, NULL, ?, ?, ?, ?);"
+    )
 
     @staticmethod
     def _vk_peer_id_default() -> int | None:
@@ -326,6 +334,18 @@ class Db:
             attachment_file_id, attachment_type,
         ))
 
+    async def add_geo(
+        self, chat_id: int, user_id: int, thread_id: Optional[int],
+        text: str, geo_lat: float, geo_lon: float, geo_place_name: str,
+        created_at_utc_ts: int, geo_radius_m: int = 200,
+        source: str = "tg", vk_peer_id: Optional[int] = None,
+    ) -> int:
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        return await self._insert(self._INSERT_GEO_SQL, (
+            chat_id, user_id, thread_id, text, KIND_GEO,
+            created_at_utc_ts, source, vk_pid,
+            geo_lat, geo_lon, geo_radius_m, geo_place_name,
+        ))
     async def add_every(
         self, chat_id: int, user_id: int, thread_id: Optional[int],
         text: str, interval_seconds: int, next_run_utc_ts: int, created_at_utc_ts: int,

@@ -32,6 +32,173 @@ _SYSTEM_PROMPT = (
 )
 
 
+
+# ─── Геопривязка ───
+async def _ai_parse_geo_reminder(text: str) -> dict | None:
+    """Анализирует текст и пытается извлечь упоминание места.
+
+    Возвращает {"action_text": "купи хлеб", "place_query": "магазин"}
+    или None если фраза не гео-зависимая.
+    """
+    import json
+    from groq import AsyncGroq
+
+    prompt = f"""Проанализируй текст напоминания. Если в нём упоминается МЕСТО где надо что-то сделать (без указания времени) — извлеки место и действие.
+
+ВЕРНИ ТОЛЬКО JSON:
+- Если фраза ГЕО (привязана к месту, не ко времени): {{"is_geo": true, "action": "...", "place": "..."}}
+- Если фраза ВРЕМЕННАЯ (есть дата/время): {{"is_geo": false}}
+- Если непонятно: {{"is_geo": false}}
+
+Примеры:
+"купи хлеб когда буду в магазине" -> {{"is_geo": true, "action": "купи хлеб", "place": "магазин"}}
+"полить цветы когда вернусь домой" -> {{"is_geo": true, "action": "полить цветы", "place": "дом"}}
+"забрать вещи в химчистке" -> {{"is_geo": true, "action": "забрать вещи", "place": "химчистка"}}
+"позвонить маме завтра в 18:00" -> {{"is_geo": false}}
+"сделать отчёт через час" -> {{"is_geo": false}}
+
+Текст: "{text}"
+JSON:"""
+
+    try:
+        client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip())
+        resp = await client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=150,
+            temperature=0,
+        )
+        raw = resp.choices[0].message.content.strip()
+        if raw.startswith("```"):
+            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0]
+        data = json.loads(raw)
+        if data.get("is_geo") and data.get("place") and data.get("action"):
+            return {
+                "action_text": data["action"].strip(),
+                "place_query": data["place"].strip(),
+            }
+    except Exception as e:
+        log.warning("ai_parse_geo: %r", e)
+    return None
+
+def _resolve_place(user_id: int, place_query: str) -> dict | None:
+    """Найти координаты для запроса. Сначала в places, потом через Nominatim.
+
+    Возвращает {"lat": float, "lon": float, "name": str} или None.
+    """
+    import sqlite3, re
+    # 1) Поиск в сохранённых местах: пробуем подстроку, потом — любое слово ≥3 символов
+    q_norm = place_query.strip().lower()
+    # отрезаем русские падежные окончания у каждого слова (грубая лемматизация)
+    _ENDINGS = ("ами","ями","ого","его","ому","ему","ыми","ими","ах","ях","ам","ям","ом","ем","ой","ей","ою","ею","ую","юю","ые","ие","ый","ий","ой","ая","яя","ое","ее","ы","и","а","я","у","ю","о","е")
+    def _stem(w: str) -> str:
+        for end in _ENDINGS:
+            if len(w) > len(end) + 2 and w.endswith(end):
+                return w[:-len(end)]
+        return w
+    words = [_stem(w) for w in re.findall(r"\w{3,}", q_norm)]
+
+    conn = sqlite3.connect("/root/telegram_bot/Data/reminders.db")
+    try:
+        # SQLite LIKE/LOWER не работают с кириллицей без ICU — фильтруем в Python
+        all_places = conn.execute(
+            "SELECT name, lat, lon FROM places WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+
+        def _match(name_lc: str) -> bool:
+            if q_norm and q_norm in name_lc:
+                return True
+            if words and any(w in name_lc for w in words):
+                return True
+            return False
+
+        match = next(
+            ((n, la, lo) for n, la, lo in all_places if _match(n.lower())),
+            None,
+        )
+        if match:
+            return {"name": match[0], "lat": match[1], "lon": match[2], "source": "saved"}
+
+        # 2) Берём последнюю локацию пользователя как центр поиска
+        loc = conn.execute(
+            "SELECT lat, lon FROM user_locations WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+
+    # 3) Поиск через Nominatim рядом с пользователем
+    try:
+        from places_addon import nominatim_search
+        # Запрос с уточнением (если знаем где пользователь — добавим контекст в виде viewbox)
+        results = nominatim_search(place_query, limit=1)
+        if results:
+            r = results[0]
+            # Если есть локация юзера — выбираем ближайший
+            if loc:
+                import math
+                ulat, ulon = loc
+                best = None
+                best_dist = float("inf")
+                # Запросим больше и выберем ближайший
+                more = nominatim_search(place_query, limit=5)
+                for cand in more:
+                    R = 6371000
+                    p1 = math.radians(ulat); p2 = math.radians(cand["lat"])
+                    dp = math.radians(cand["lat"] - ulat)
+                    dl = math.radians(cand["lon"] - ulon)
+                    a = math.sin(dp/2)**2 + math.cos(p1)*math.cos(p2)*math.sin(dl/2)**2
+                    d = 2 * R * math.asin(math.sqrt(a))
+                    if d < best_dist:
+                        best_dist = d
+                        best = cand
+                MAX_KM = 50
+                if best and best_dist <= MAX_KM * 1000:
+                    return {"name": best["name"][:50], "lat": best["lat"], "lon": best["lon"], "source": "nominatim", "distance_m": int(best_dist)}
+                # если все кандидаты дальше MAX_KM — не возвращаем мусор
+                log.info("nominatim: all candidates >%dkm, skip (best=%dм)", MAX_KM, int(best_dist) if best else -1)
+                return None
+            return {"name": r["name"][:50], "lat": r["lat"], "lon": r["lon"], "source": "nominatim"}
+    except Exception as e:
+        log.warning("resolve_place nominatim: %r", e)
+
+    return None
+
+
+async def _create_geo_reminder(update, context, action_text: str, place_query: str) -> bool:
+    """Создаёт гео-напоминание. Возвращает True если создано."""
+    user_id = update.effective_user.id
+    ctx = _extract_context(update)
+    log.info("geo_reminder: user=%s place_query=%r action=%r", user_id, place_query, action_text)
+    place = _resolve_place(user_id, place_query)
+    if not place:
+        await update.message.reply_text(
+            f"❌ Не нашёл место «{place_query}». Сохрани его через /place_add или попробуй /place_search."
+        )
+        return False
+
+    db = context.application.bot_data["db"]
+    rid = await db.add_geo(
+        chat_id=ctx.chat_id, user_id=user_id, thread_id=ctx.thread_id,
+        text=action_text,
+        geo_lat=place["lat"], geo_lon=place["lon"],
+        geo_place_name=place["name"],
+        created_at_utc_ts=now_utc_ts(),
+    )
+
+    src_emoji = "💾" if place["source"] == "saved" else "🌍"
+    dist_str = f" (~{place['distance_m']}м от тебя)" if place.get("distance_m") else ""
+    await update.message.reply_text(
+        f"📍 <b>Гео-напоминание #{rid}</b>\n"
+        f"{action_text}\n\n"
+        f"{src_emoji} Место: {place['name']}{dist_str}\n"
+        f"🎯 Радиус: 200м\n\n"
+        f"<i>Сработает когда подойдёшь к месту. Шарь Live Location чтобы бот видел твою позицию.</i>",
+        parse_mode="HTML",
+    )
+    return True
+
+
 async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
@@ -50,6 +217,22 @@ async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     user_tz = _user_tz(context.application.bot_data, user_id)
     now_local = datetime.now(tz=user_tz)
     msg = await update.message.reply_text("Parsing...")
+
+    # ─── Сначала проверяем — может это гео-напоминание ───
+    try:
+        geo = await _ai_parse_geo_reminder(raw_text)
+        if geo:
+            await _create_geo_reminder(
+                update, context, geo["action_text"], geo["place_query"]
+            )
+            try:
+                await msg.delete()
+            except Exception:
+                pass
+            return
+    except Exception as e:
+        log.warning("geo check failed, falling back to time parse: %r", e)
+
     try:
         from groq import AsyncGroq
         client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip())
@@ -81,11 +264,20 @@ async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             reply_markup=reminder_actions_kb(rid, text, include_hide=True))
     except json.JSONDecodeError:
         log.warning("remind parse failed: %s", raw_text)
-        await msg.edit_text(
-            "Could not parse. Try:\n/remind tomorrow at 9 call mom\n\nOr use /rem for exact format.")
+        _err = "Could not parse. Try:\n/remind tomorrow at 9 call mom\n\nOr use /rem for exact format."
+        try:
+            await msg.edit_text(_err)
+        except Exception:
+            await update.effective_message.reply_text(_err)
     except Exception as e:
         log.exception("remind error: %r", e)
-        await msg.edit_text(f"Error: {e}")
+        try:
+            await msg.edit_text(f"Error: {e}")
+        except Exception:
+            try:
+                await update.effective_message.reply_text(f"⚠️ {e}")
+            except Exception:
+                pass
 
 
 def setup(app: Application):
