@@ -201,19 +201,6 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_geo_done, pattern=r"^geo_done:\d+$"))
     app.add_handler(CallbackQueryHandler(cb_geo_snooze, pattern=r"^geo_snooze:\d+$"))
 
-    # Запуск фонового цикла
-    async def _start_loop(application):
-        asyncio.create_task(_geo_loop(application))
-
-    if app.post_init is None:
-        app.post_init = _start_loop
-    else:
-        original = app.post_init
-
-        async def _combined(application):
-            await original(application)
-            await _start_loop(application)
-
-        app.post_init = _combined
-
+    # Запуск фонового цикла (setup вызывается уже в работающем event loop)
+    app.bot_data["geo_monitor_task"] = asyncio.create_task(_geo_loop(app))
     log.info("geo_monitor_addon | registered: location handler + 30s loop + callbacks")

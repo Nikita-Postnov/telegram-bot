@@ -472,18 +472,7 @@ async def _fts5_rebuild_loop():
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("search", cmd_search))
 
-    async def _start_fts_loop(app):
-        import asyncio
-        asyncio.create_task(_fts5_rebuild_loop())
-        log.info("FTS5 rebuild loop started (every 10 min)")
-
-    if app.post_init is None:
-        app.post_init = _start_fts_loop
-    else:
-        original_post_init = app.post_init
-        async def _combined(application):
-            await original_post_init(application)
-            await _start_fts_loop(application)
-        app.post_init = _combined
-
+    import asyncio
+    asyncio.create_task(_fts5_rebuild_loop())
+    log.info("FTS5 rebuild loop started (every 10 min)")
     log.info("smart_search_addon | registered: /search + FTS5 rebuild loop")
