@@ -213,6 +213,22 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if ctx is None:
         return
     args = context.args
+    # Гео-маркеры: фразу про МЕСТО (без явного времени) проксируем в /remind,
+    # который умеет создавать гео-напоминания.
+    _GEO_MARKERS = (
+        "когда буду", "когда приду", "когда вернусь", "когда вернётся",
+        "когда уйду", "когда выйду", "когда покину", "когда зайду",
+        "когда поеду", "когда окажусь",
+    )
+    if args:
+        _raw_lower = " ".join(args).lower()
+        if any(m in _raw_lower for m in _GEO_MARKERS):
+            try:
+                from remind_addon import cmd_remind as _cmd_remind
+                await _cmd_remind(update, context)
+                return
+            except Exception as _e:
+                logging.warning("geo proxy to /remind failed: %r — falling through to /rem", _e)
     reply_src = getattr(ctx.message, "reply_to_message", None)
     replied_text = _message_text_or_caption(reply_src)
     _attachment_file_id = None
