@@ -105,12 +105,14 @@ def build_rows_kb_numbered(rows: list[ReminderRow], limit: int = 10) -> Optional
             InlineKeyboardButton(f"⏸ {i}", callback_data=f"pause:{r.id}"),
             InlineKeyboardButton(f"✏️ {i}", callback_data=f"edit:{r.id}"),
         ])
-        kb_rows.append([
-            InlineKeyboardButton("−10м", callback_data=f"shift:{r.id}:-600"),
-            InlineKeyboardButton("+10м", callback_data=f"shift:{r.id}:600"),
-            InlineKeyboardButton("−1м", callback_data=f"shift:{r.id}:-60"),
-            InlineKeyboardButton("+1м", callback_data=f"shift:{r.id}:60"),
-        ])
+        # Сдвиги времени бессмысленны для гео-напоминаний — пропускаем
+        if r.kind != KIND_GEO:
+            kb_rows.append([
+                InlineKeyboardButton("−10м", callback_data=f"shift:{r.id}:-600"),
+                InlineKeyboardButton("+10м", callback_data=f"shift:{r.id}:600"),
+                InlineKeyboardButton("−1м", callback_data=f"shift:{r.id}:-60"),
+                InlineKeyboardButton("+1м", callback_data=f"shift:{r.id}:60"),
+            ])
     return InlineKeyboardMarkup(kb_rows) if kb_rows else None
 
 def build_mixed_rows_kb_numbered(
@@ -127,12 +129,13 @@ def build_mixed_rows_kb_numbered(
             InlineKeyboardButton(f"⏸ {i}", callback_data=f"pause:{r.id}"),
             InlineKeyboardButton(f"✏️ {i}", callback_data=f"edit:{r.id}"),
         ])
-        kb_rows.append([
-            InlineKeyboardButton("−10м", callback_data=f"shift:{r.id}:-600"),
-            InlineKeyboardButton("+10м", callback_data=f"shift:{r.id}:600"),
-            InlineKeyboardButton("−1м", callback_data=f"shift:{r.id}:-60"),
-            InlineKeyboardButton("+1м", callback_data=f"shift:{r.id}:60"),
-        ])
+        if r.kind != KIND_GEO:
+            kb_rows.append([
+                InlineKeyboardButton("−10м", callback_data=f"shift:{r.id}:-600"),
+                InlineKeyboardButton("+10м", callback_data=f"shift:{r.id}:600"),
+                InlineKeyboardButton("−1м", callback_data=f"shift:{r.id}:-60"),
+                InlineKeyboardButton("+1м", callback_data=f"shift:{r.id}:60"),
+            ])
 
     for i, r in enumerate(paused_rows[:paused_limit], start=1):
         kb_rows.append([
