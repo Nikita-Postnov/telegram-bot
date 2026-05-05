@@ -10,6 +10,9 @@ import asyncio
 import logging
 import math
 import sqlite3
+
+_LIVE_WARN_TS: dict[int, int] = {}
+_LIVE_WARN_COOLDOWN_SEC = 6 * 3600
 import time
 from typing import Optional
 
@@ -103,6 +106,58 @@ def _within_window(app, user_id: int, not_before: str | None, not_after: str | N
     except Exception as e:
         log.warning("_within_window failed user=%d: %r", user_id, e)
         return True
+
+
+async def _warn_stale_users(app, conn, now_ts: int) -> None:
+    """Если у юзера есть активные гео-напоминания но Live Location устарела/нет — предупредить.
+    Не чаще _LIVE_WARN_COOLDOWN_SEC."""
+    try:
+        rows = conn.execute(
+            """SELECT DISTINCT r.user_id, r.chat_id, r.thread_id
+               FROM reminders r
+               WHERE r.kind = 'geo' AND r.enabled = 1"""
+        ).fetchall()
+        for user_id, chat_id, thread_id in rows:
+            last = _LIVE_WARN_TS.get(user_id, 0)
+            if now_ts - last < _LIVE_WARN_COOLDOWN_SEC:
+                continue
+            loc = conn.execute(
+                "SELECT updated_at, live_location_until FROM user_locations WHERE user_id = ?",
+                (user_id,)
+            ).fetchone()
+            stale = False
+            if loc is None:
+                stale = True
+            else:
+                updated_at, live_until = loc
+                if not live_until or live_until <= now_ts:
+                    stale = True
+                elif now_ts - (updated_at or 0) > 600:
+                    stale = True
+            if stale:
+                cnt = conn.execute(
+                    "SELECT COUNT(*) FROM reminders WHERE user_id=? AND kind='geo' AND enabled=1",
+                    (user_id,)
+                ).fetchone()[0]
+                kwargs = dict(
+                    chat_id=chat_id,
+                    text=(
+                        f"⚠️ Live Location не активна, а у тебя {cnt} активн"
+                        + ("ое гео-напоминание" if cnt == 1 else "ых гео-напоминания(й)")
+                        + ". Чтобы они срабатывали, поделись геопозицией: 📎 → Геопозиция → Транслировать."
+                    ),
+                    parse_mode="HTML",
+                )
+                if thread_id:
+                    kwargs["message_thread_id"] = thread_id
+                try:
+                    await app.bot.send_message(**kwargs)
+                    _LIVE_WARN_TS[user_id] = now_ts
+                    log.info("Live Location stale warn sent | user=%d cnt=%d", user_id, cnt)
+                except Exception as e:
+                    log.warning("Live warn failed user=%d: %r", user_id, e)
+    except Exception as e:
+        log.warning("_warn_stale_users failed: %r", e)
 
 
 # ─── Фоновый монитор ───
