@@ -75,6 +75,36 @@ async def on_location(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
 
 
+def _within_window(app, user_id: int, not_before: str | None, not_after: str | None) -> bool:
+    """True если сейчас в локальном времени пользователя попадаем в окно [not_before..not_after].
+    Если оба None — окно не задано, всегда True."""
+    if not not_before and not not_after:
+        return True
+    try:
+        from config import _user_tz
+        from datetime import datetime
+        tz = _user_tz(app.bot_data, user_id)
+        now_local = datetime.now(tz=tz)
+        cur = now_local.hour * 60 + now_local.minute
+        def _to_min(s):
+            h, m = s.split(":")
+            return int(h) * 60 + int(m)
+        nb = _to_min(not_before) if not_before else None
+        na = _to_min(not_after) if not_after else None
+        if nb is not None and na is not None:
+            if nb <= na:
+                return nb <= cur <= na
+            return cur >= nb or cur <= na
+        if nb is not None:
+            return cur >= nb
+        if na is not None:
+            return cur <= na
+        return True
+    except Exception as e:
+        log.warning("_within_window failed user=%d: %r", user_id, e)
+        return True
+
+
 # ─── Фоновый монитор ───
 async def _check_geo_reminders(app: Application) -> None:
     """Один проход проверки. Если кто-то в радиусе — отправить уведомление."""
@@ -92,16 +122,18 @@ async def _check_geo_reminders(app: Application) -> None:
             # Активные гео-напоминания этого пользователя
             rems = conn.execute(
                 """SELECT id, text, geo_lat, geo_lon, geo_radius_m, geo_place_name,
-                          chat_id, thread_id, trigger_type, was_in_zone
+                          chat_id, thread_id, trigger_type, was_in_zone,
+                          not_before_local_hhmm, not_after_local_hhmm
                    FROM reminders
                    WHERE user_id = ? AND enabled = 1
                      AND geo_lat IS NOT NULL AND geo_lon IS NOT NULL""",
                 (user_id,),
             ).fetchall()
 
-            hits = []  # [(rid, text, place_name, dist, chat_id, thread_id, trig), ...]
+            hits = []
             for (rid, text, glat, glon, radius, place_name,
-                 chat_id, thread_id, trig, was_in) in rems:
+                 chat_id, thread_id, trig, was_in,
+                 not_before, not_after) in rems:
                 dist = haversine_m(ulat, ulon, glat, glon)
                 radius = radius or 200
                 in_zone = 1 if dist <= radius else 0
@@ -112,6 +144,16 @@ async def _check_geo_reminders(app: Application) -> None:
                 elif trig == "exit" and in_zone == 0 and was_in == 1:
                     fired = True
 
+                # Проверка временного окна — если задано
+                in_window = _within_window(app, user_id, not_before, not_after)
+                if fired and not in_window:
+                    log.info("Geo trigger (%s) #%d skipped: outside time window [%s..%s]",
+                             trig, rid, not_before, not_after)
+                    fired = False
+                    # Состояние НЕ обновляем — так на следующем тике в нужное время
+                    # переход состояния всё ещё будет виден
+                    continue
+
                 if fired:
                     hits.append((rid, text, place_name, dist, chat_id, thread_id, trig))
                     log.info("Geo trigger (%s): rem #%d, user=%d, dist=%.0fm",
@@ -121,7 +163,6 @@ async def _check_geo_reminders(app: Application) -> None:
                         (ENABLED_DISABLED, rid),
                     )
                 else:
-                    # Обновляем was_in_zone только если состояние изменилось
                     if in_zone != was_in:
                         conn.execute(
                             "UPDATE reminders SET was_in_zone = ? WHERE id = ?",

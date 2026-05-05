@@ -211,7 +211,7 @@ async def _send_digest(app: Application, user_id: int, chat_id: int, user_cfg: d
         # Погода
         try:
             from info_addon import _get_weather
-            weather = await asyncio.get_event_loop().run_in_executor(None, _get_weather, "Москва")
+            weather = await asyncio.get_event_loop().run_in_executor(None, _get_weather, _load_digest_city())
             if weather:
                 text += "\n\n" + weather
         except Exception as e:
@@ -307,7 +307,7 @@ async def cmd_digest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     # Погода
     try:
         from info_addon import _get_weather
-        weather = await asyncio.get_event_loop().run_in_executor(None, _get_weather, "Москва")
+        weather = await asyncio.get_event_loop().run_in_executor(None, _get_weather, _load_digest_city())
         if weather:
             text += "\n\n" + weather
     except Exception as e:
@@ -401,8 +401,43 @@ async def cmd_digest_status(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         f"📍 Тема: {thread_id or 'не задана'}"
     )
 
+
+_DIGEST_CITY_PATH = Path("/root/telegram_bot/Data/digest_city.txt")
+
+def _load_digest_city() -> str:
+    """Читает желаемый город для прогноза погоды. Fallback: Москва."""
+    try:
+        v = _DIGEST_CITY_PATH.read_text(encoding="utf-8").strip()
+        return v or "Москва"
+    except FileNotFoundError:
+        return "Москва"
+    except Exception:
+        return "Москва"
+
+def _save_digest_city(city: str) -> None:
+    _DIGEST_CITY_PATH.write_text(city.strip(), encoding="utf-8")
+
+
+async def cmd_digest_city(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    args = context.args or []
+    if not args:
+        cur = _load_digest_city()
+        await update.message.reply_text(
+            f"🌤 Город для дайджеста: <b>{cur}</b>\n"
+            f"Чтобы изменить: /digest_city Город",
+            parse_mode="HTML",
+        )
+        return
+    city = " ".join(args).strip()
+    if len(city) > 100:
+        await update.message.reply_text("❌ Слишком длинное название.")
+        return
+    _save_digest_city(city)
+    await update.message.reply_text(f"✅ Город дайджеста: <b>{city}</b>", parse_mode="HTML")
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("digest",       cmd_digest))
+    app.add_handler(CommandHandler("digest_city",  cmd_digest_city))
     app.add_handler(CommandHandler("digest_on",    cmd_digest_on))
     app.add_handler(CommandHandler("digest_off",   cmd_digest_off))
     app.add_handler(CommandHandler("digest_time",   cmd_digest_time))

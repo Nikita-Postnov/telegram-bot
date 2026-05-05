@@ -10,7 +10,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from config import (
     TZ, ENABLED_ACTIVE, ENABLED_PAUSED,
     KIND_ONCE, KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY,
-    KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY,
+    KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY, KIND_GEO,
 )
 from utils import (
     RU_MONTHS_GEN, _format_interval, utc_ts_to_local_str,
@@ -23,6 +23,21 @@ RU_WD_NAMES = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 
 
 def render_kind(r: ReminderRow) -> str:
+    if r.kind == KIND_GEO:
+        place = r.geo_place_name or "?"
+        if r.trigger_type == "exit":
+            label = f"🚪➡️ из «{place}»"
+        else:
+            label = f"🚪⬅️ «{place}»"
+        if r.geo_radius_m and r.geo_radius_m != 200:
+            label += f" · 🎯{r.geo_radius_m}м"
+        if r.not_before_local_hhmm and r.not_after_local_hhmm:
+            label += f" · ⏰{r.not_before_local_hhmm}–{r.not_after_local_hhmm}"
+        elif r.not_before_local_hhmm:
+            label += f" · ⏰с {r.not_before_local_hhmm}"
+        elif r.not_after_local_hhmm:
+            label += f" · ⏰до {r.not_after_local_hhmm}"
+        return label
     if r.kind == KIND_ONCE:
         return "once"
     if r.kind == KIND_EVERY:
@@ -67,10 +82,11 @@ def render_rows_with_numbers(
     for i, r in enumerate(rows[:limit], start=1):
         tid = f", topic={r.thread_id}" if r.thread_id is not None else ""
         full_text = re.sub(r"\s+", " ", r.text.strip()) or "Без текста"
-        lines.append(
-            f"{i}) [{utc_ts_to_local_str(r.next_run_utc_ts, tz)}] ({render_kind(r)}{tid})\n"
-            f"   {full_text}"
-        )
+        if r.kind == KIND_GEO:
+            head = f"{i}) 📍 ({render_kind(r)}{tid})"
+        else:
+            head = f"{i}) [{utc_ts_to_local_str(r.next_run_utc_ts, tz)}] ({render_kind(r)}{tid})"
+        lines.append(f"{head}\n   {full_text}")
     return "\n".join(lines)
 
 
