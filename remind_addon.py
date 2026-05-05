@@ -43,23 +43,32 @@ async def _ai_parse_geo_reminder(text: str) -> dict | None:
     import json
     from groq import AsyncGroq
 
-    prompt = f"""Проанализируй текст напоминания. Если в нём упоминается МЕСТО где надо что-то сделать (без указания времени) — извлеки место, действие и тип триггера.
+    prompt = f"""Проанализируй текст напоминания. Если в нём упоминается МЕСТО — извлеки место, действие, тип триггера и опционально временное окно (когда напоминание разрешено сработать).
 
 ВЕРНИ ТОЛЬКО JSON:
-- Если фраза ГЕО: {{"is_geo": true, "action": "...", "place": "...", "trigger": "enter"|"exit"}}
-- Если фраза ВРЕМЕННАЯ (есть дата/время): {{"is_geo": false}}
+- Если ГЕО: {{"is_geo": true, "action": "...", "place": "...", "trigger": "enter"|"exit", "not_before": "HH:MM"|null, "not_after": "HH:MM"|null}}
+- Если ВРЕМЕННАЯ: {{"is_geo": false}}
 - Если непонятно: {{"is_geo": false}}
 
 trigger:
 - "enter" — когда ПРИДЁТ/БУДЕТ В месте (по умолчанию)
 - "exit" — когда УЙДЁТ/ВЫЙДЕТ ИЗ места ("когда уйду из X", "когда выйду из Y", "когда покину Z")
 
+not_before / not_after — границы времени суток (локальное время пользователя), null если без ограничения:
+- "вечером" → not_before="18:00", not_after=null
+- "утром" → not_before="06:00", not_after="11:00"
+- "днём" → not_before="11:00", not_after="17:00"
+- "после обеда" → not_before="14:00", not_after=null
+- "после 18" / "не раньше 6 вечера" → not_before="18:00", not_after=null
+- "до обеда" → not_before=null, not_after="13:00"
+
 Примеры:
-"купи хлеб когда буду в магазине" -> {{"is_geo": true, "action": "купи хлеб", "place": "магазин", "trigger": "enter"}}
-"полить цветы когда вернусь домой" -> {{"is_geo": true, "action": "полить цветы", "place": "дом", "trigger": "enter"}}
-"когда уйду с работы написать жене" -> {{"is_geo": true, "action": "написать жене", "place": "работа", "trigger": "exit"}}
-"когда выйду из офиса заехать в аптеку" -> {{"is_geo": true, "action": "заехать в аптеку", "place": "офис", "trigger": "exit"}}
-"забрать вещи в химчистке" -> {{"is_geo": true, "action": "забрать вещи", "place": "химчистка", "trigger": "enter"}}
+"купи хлеб когда буду в магазине" -> {{"is_geo": true, "action": "купи хлеб", "place": "магазин", "trigger": "enter", "not_before": null, "not_after": null}}
+"полить цветы когда вернусь домой вечером" -> {{"is_geo": true, "action": "полить цветы", "place": "дом", "trigger": "enter", "not_before": "18:00", "not_after": null}}
+"когда уйду с работы написать жене" -> {{"is_geo": true, "action": "написать жене", "place": "работа", "trigger": "exit", "not_before": null, "not_after": null}}
+"когда буду дома утром позвонить бабушке" -> {{"is_geo": true, "action": "позвонить бабушке", "place": "дом", "trigger": "enter", "not_before": "06:00", "not_after": "11:00"}}
+"когда буду дома но не раньше 6 вечера сделать зарядку" -> {{"is_geo": true, "action": "сделать зарядку", "place": "дом", "trigger": "enter", "not_before": "18:00", "not_after": null}}
+"забрать вещи в химчистке" -> {{"is_geo": true, "action": "забрать вещи", "place": "химчистка", "trigger": "enter", "not_before": null, "not_after": null}}
 "позвонить маме завтра в 18:00" -> {{"is_geo": false}}
 "сделать отчёт через час" -> {{"is_geo": false}}
 
@@ -82,10 +91,23 @@ JSON:"""
             trig = data.get("trigger", "enter")
             if trig not in ("enter", "exit"):
                 trig = "enter"
+            import re as _re
+            def _norm_hhmm(v):
+                if not v or not isinstance(v, str):
+                    return None
+                v = v.strip()
+                if not _re.fullmatch(r"\d{1,2}:\d{2}", v):
+                    return None
+                h, m = v.split(":")
+                if not (0 <= int(h) < 24 and 0 <= int(m) < 60):
+                    return None
+                return f"{int(h):02d}:{int(m):02d}"
             return {
                 "action_text": data["action"].strip(),
                 "place_query": data["place"].strip(),
                 "trigger_type": trig,
+                "not_before": _norm_hhmm(data.get("not_before")),
+                "not_after": _norm_hhmm(data.get("not_after")),
             }
     except Exception as e:
         log.warning("ai_parse_geo: %r", e)
@@ -186,7 +208,7 @@ async def _resolve_place(db, user_id: int, place_query: str) -> dict | None:
     return None
 
 
-async def _create_geo_reminder(update, context, action_text: str, place_query: str, trigger_type: str = "enter") -> bool:
+async def _create_geo_reminder(update, context, action_text: str, place_query: str, trigger_type: str = "enter", not_before: str | None = None, not_after: str | None = None) -> bool:
     """Создаёт гео-напоминание. Возвращает True если создано."""
     user_id = update.effective_user.id
     ctx = _extract_context(update)
@@ -206,6 +228,8 @@ async def _create_geo_reminder(update, context, action_text: str, place_query: s
         geo_place_name=place["name"],
         geo_radius_m=place.get("radius_m") or 200,
         trigger_type=trigger_type,
+        not_before_local_hhmm=not_before,
+        not_after_local_hhmm=not_after,
         created_at_utc_ts=now_utc_ts(),
     )
 
@@ -217,12 +241,20 @@ async def _create_geo_reminder(update, context, action_text: str, place_query: s
     else:
         trig_label = "🚪⬅️ При входе в зону"
         hint = "Сработает когда подойдёшь к месту."
+    if not_before and not_after:
+        win_label = f"\n⏰ Окно: {not_before}–{not_after}"
+    elif not_before:
+        win_label = f"\n⏰ С {not_before}"
+    elif not_after:
+        win_label = f"\n⏰ До {not_after}"
+    else:
+        win_label = ""
     await update.message.reply_text(
         f"📍 <b>Гео-напоминание #{rid}</b>\n"
         f"{action_text}\n\n"
         f"{src_emoji} Место: {place['name']}{dist_str}\n"
         f"🎯 Радиус: {place.get('radius_m') or 200}м\n"
-        f"{trig_label}\n\n"
+        f"{trig_label}{win_label}\n\n"
         f"<i>{hint} Шарь Live Location чтобы бот видел твою позицию.</i>",
         parse_mode="HTML",
     )
@@ -255,6 +287,8 @@ async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             await _create_geo_reminder(
                 update, context, geo["action_text"], geo["place_query"],
                 trigger_type=geo.get("trigger_type", "enter"),
+                not_before=geo.get("not_before"),
+                not_after=geo.get("not_after"),
             )
             try:
                 await msg.delete()

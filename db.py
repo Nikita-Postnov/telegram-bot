@@ -36,6 +36,13 @@ class ReminderRow:
     attachment_file_id: Optional[str] = None
     attachment_type: Optional[str] = None
     cron_expr: Optional[str] = None
+    geo_lat: Optional[float] = None
+    geo_lon: Optional[float] = None
+    geo_radius_m: Optional[int] = None
+    geo_place_name: Optional[str] = None
+    trigger_type: Optional[str] = None
+    not_before_local_hhmm: Optional[str] = None
+    not_after_local_hhmm: Optional[str] = None
 
 
 class Db:
@@ -74,6 +81,13 @@ class Db:
             attachment_file_id=str(r["attachment_file_id"]) if "attachment_file_id" in keys and r["attachment_file_id"] is not None else None,
             attachment_type=str(r["attachment_type"]) if "attachment_type" in keys and r["attachment_type"] is not None else None,
             cron_expr=str(r["cron_expr"]) if "cron_expr" in keys and r["cron_expr"] is not None else None,
+            geo_lat=float(r["geo_lat"]) if "geo_lat" in keys and r["geo_lat"] is not None else None,
+            geo_lon=float(r["geo_lon"]) if "geo_lon" in keys and r["geo_lon"] is not None else None,
+            geo_radius_m=int(r["geo_radius_m"]) if "geo_radius_m" in keys and r["geo_radius_m"] is not None else None,
+            geo_place_name=str(r["geo_place_name"]) if "geo_place_name" in keys and r["geo_place_name"] is not None else None,
+            trigger_type=str(r["trigger_type"]) if "trigger_type" in keys and r["trigger_type"] is not None else None,
+            not_before_local_hhmm=str(r["not_before_local_hhmm"]) if "not_before_local_hhmm" in keys and r["not_before_local_hhmm"] is not None else None,
+            not_after_local_hhmm=str(r["not_after_local_hhmm"]) if "not_after_local_hhmm" in keys and r["not_after_local_hhmm"] is not None else None,
         )
 
     def _exec_fetchall(self, sql: str, params: tuple) -> list:
@@ -326,8 +340,9 @@ class Db:
         "(chat_id, user_id, thread_id, text, kind, interval_seconds, weekday_time_hhmm, "
         "next_run_utc_ts, enabled, created_at_utc_ts, source, vk_peer_id, "
         "attachment_file_id, attachment_type, "
-        "geo_lat, geo_lon, geo_radius_m, geo_place_name, trigger_type) "
-        "VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, 1, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?);"
+        "geo_lat, geo_lon, geo_radius_m, geo_place_name, trigger_type, "
+        "not_before_local_hhmm, not_after_local_hhmm) "
+        "VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, 1, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?);"
     )
 
     @staticmethod
@@ -360,6 +375,8 @@ class Db:
         text: str, geo_lat: float, geo_lon: float, geo_place_name: str,
         created_at_utc_ts: int, geo_radius_m: int = 200,
         trigger_type: str = "enter",
+        not_before_local_hhmm: Optional[str] = None,
+        not_after_local_hhmm: Optional[str] = None,
         source: str = "tg", vk_peer_id: Optional[int] = None,
     ) -> int:
         vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
@@ -367,6 +384,7 @@ class Db:
             chat_id, user_id, thread_id, text, KIND_GEO,
             created_at_utc_ts, source, vk_pid,
             geo_lat, geo_lon, geo_radius_m, geo_place_name, trigger_type,
+            not_before_local_hhmm, not_after_local_hhmm,
         ))
     async def add_every(
         self, chat_id: int, user_id: int, thread_id: Optional[int],
