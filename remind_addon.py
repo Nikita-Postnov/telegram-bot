@@ -249,12 +249,37 @@ async def _create_geo_reminder(update, context, action_text: str, place_query: s
         win_label = f"\n⏰ До {not_after}"
     else:
         win_label = ""
+    # Проверка свежести Live Location
+    live_warning = ""
+    try:
+        import sqlite3 as _sq, time as _t
+        _conn = _sq.connect("/root/telegram_bot/Data/reminders.db")
+        try:
+            row = _conn.execute(
+                "SELECT updated_at, live_location_until FROM user_locations WHERE user_id = ?",
+                (user_id,)
+            ).fetchone()
+        finally:
+            _conn.close()
+        now_ts = int(_t.time())
+        if row is None:
+            live_warning = "\n\n⚠️ <b>Live Location не активна.</b> Чтобы напоминание сработало, поделись своей геопозицией в этом чате (📎 → Геопозиция → Транслировать)."
+        else:
+            updated_at, live_until = row
+            if not live_until or live_until <= now_ts:
+                live_warning = "\n\n⚠️ <b>Live Location не активна.</b> Чтобы напоминание сработало, поделись своей геопозицией в этом чате (📎 → Геопозиция → Транслировать)."
+            elif live_until - now_ts < 1800:  # < 30 мин до истечения
+                mins_left = (live_until - now_ts) // 60
+                live_warning = f"\n\n⏳ Live Location истекает через {mins_left} мин. Возможно стоит продлить."
+    except Exception as _e:
+        log.debug("live_location check failed: %r", _e)
+
     await update.message.reply_text(
         f"📍 <b>Гео-напоминание #{rid}</b>\n"
         f"{action_text}\n\n"
         f"{src_emoji} Место: {place['name']}{dist_str}\n"
         f"🎯 Радиус: {place.get('radius_m') or 200}м\n"
-        f"{trig_label}{win_label}\n\n"
+        f"{trig_label}{win_label}{live_warning}\n\n"
         f"<i>{hint} Шарь Live Location чтобы бот видел твою позицию.</i>",
         parse_mode="HTML",
     )

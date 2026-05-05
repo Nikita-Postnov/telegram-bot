@@ -216,6 +216,7 @@ async def _send_digest(app: Application, user_id: int, chat_id: int, user_cfg: d
                 text += "\n\n" + weather
         except Exception as e:
             log.error("digest weather error: %r", e)
+        text += _live_location_warn(user_id)
         thread_id = user_cfg.get("thread_id") if user_cfg else None
         await app.bot.send_message(
             chat_id=chat_id,
@@ -312,6 +313,7 @@ async def cmd_digest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             text += "\n\n" + weather
     except Exception as e:
         log.error("cmd_digest weather error: %r", e)
+    text += _live_location_warn(user_id)
     await update.message.reply_text(text)
 
     # Сохраняем chat_id для автоматической отправки
@@ -434,6 +436,40 @@ async def cmd_digest_city(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     _save_digest_city(city)
     await update.message.reply_text(f"✅ Город дайджеста: <b>{city}</b>", parse_mode="HTML")
+
+
+def _live_location_warn(user_id: int) -> str:
+    """Если у юзера есть активные гео-напоминания но Live Location устарела — вернёт строку-предупреждение."""
+    try:
+        import sqlite3 as _sq, time as _t
+        conn = _sq.connect("/root/telegram_bot/Data/reminders.db")
+        try:
+            cnt = conn.execute(
+                "SELECT COUNT(*) FROM reminders WHERE user_id=? AND kind='geo' AND enabled=1",
+                (user_id,)
+            ).fetchone()[0]
+            if cnt == 0:
+                return ""
+            loc = conn.execute(
+                "SELECT updated_at, live_location_until FROM user_locations WHERE user_id=?",
+                (user_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        now_ts = int(_t.time())
+        stale = (loc is None
+                 or not loc[1]
+                 or loc[1] <= now_ts
+                 or now_ts - (loc[0] or 0) > 600)
+        if stale:
+            return (
+                f"\n\n⚠️ Активн" + ("о" if cnt == 1 else "ых")
+                + f" гео-напоминани" + ("е" if cnt == 1 else "й") + f": {cnt}, но Live Location не транслируется. "
+                "Они не сработают пока не поделишься геопозицией."
+            )
+    except Exception:
+        pass
+    return ""
 
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("digest",       cmd_digest))

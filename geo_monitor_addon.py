@@ -112,6 +112,8 @@ async def _check_geo_reminders(app: Application) -> None:
     try:
         # Берём пользователей с актуальной локацией (обновлено в последние 5 мин)
         now = int(time.time())
+        # Проверяем юзеров с активными гео-напоминаниями но без свежей локации
+        await _warn_stale_users(app, conn, now)
         users = conn.execute(
             """SELECT user_id, lat, lon FROM user_locations
                WHERE updated_at > ?""",
