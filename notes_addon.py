@@ -228,28 +228,54 @@ async def cmd_notes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_note_show(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/note_show ID — показать заметку полностью."""
+    """/note_show ID или текст — показать заметку."""
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
         return
 
     args = context.args or []
-    if not args or not args[0].isdigit():
-        await update.message.reply_text("Формат: /note_show 5")
+    if not args:
+        await update.message.reply_text("Формат: /note_show 5  или  /note_show <текст>")
         return
 
-    note_id = int(args[0])
-    notes   = _load()
-    note    = next((n for n in notes if n["id"] == note_id), None)
-
-    if not note:
-        await update.message.reply_text(f"Заметка #{note_id} не найдена.")
+    notes = _load()
+    if args[0].isdigit():
+        note_id = int(args[0])
+        note = next((n for n in notes if n["id"] == note_id), None)
+        if not note:
+            await update.message.reply_text(f"Заметка #{note_id} не найдена.")
+            return
+        await update.message.reply_text(
+            _fmt_note(note, short=False),
+            reply_markup=_notes_keyboard(note_id, note.get("pinned", False)),
+        )
         return
 
-    await update.message.reply_text(
-        _fmt_note(note, short=False),
-        reply_markup=_notes_keyboard(note_id, note.get("pinned", False)),
-    )
+    import re as _re
+    query = " ".join(args).strip().lower()
+    query = _re.sub(r"^(про|по|об|обо|о|на|для|к)\s+", "", query).strip()
+    if not query:
+        await update.message.reply_text("Формат: /note_show 5  или  /note_show <текст>")
+        return
+
+    found = [n for n in notes if query in n["text"].lower()]
+    if not found:
+        await update.message.reply_text(f"По запросу «{query}» ничего не найдено.")
+        return
+
+    if len(found) == 1:
+        n = found[0]
+        await update.message.reply_text(
+            _fmt_note(n, short=False),
+            reply_markup=_notes_keyboard(n["id"], n.get("pinned", False)),
+        )
+        return
+
+    parts = [f"🔍 Найдено {len(found)} по «{query}». Открой нужную: /note_show <ID>\n"]
+    for n in found[:20]:
+        parts.append(_fmt_note(n, short=True))
+        parts.append("")
+    await update.message.reply_text("\n".join(parts))
 
 
 async def cmd_note_find(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
