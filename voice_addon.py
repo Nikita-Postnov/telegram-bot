@@ -26,6 +26,29 @@ log = logging.getLogger("voice_addon")
 _ALLOWED_PATH = Path("/root/telegram_bot/Data/gpt_allowed_user_id.txt")
 _GROQ_KEY_PATH = Path("/root/telegram_bot/Data/groq_key.txt")
 
+_VOICE_PROMPT_PATH = os.path.join(os.path.dirname(__file__), "Data", "voice_prompt.txt")
+_WHISPER_PROMPT_LIMIT = 896
+_VOICE_PROMPT_CACHE: Optional[str] = None
+
+
+def _get_voice_prompt() -> str:
+    global _VOICE_PROMPT_CACHE
+    if _VOICE_PROMPT_CACHE is not None:
+        return _VOICE_PROMPT_CACHE
+    try:
+        with open(_VOICE_PROMPT_PATH, "r", encoding="utf-8") as f:
+            text = f.read().strip().replace("\n", " ")
+        if len(text) > _WHISPER_PROMPT_LIMIT:
+            log.warning("voice prompt %d chars, trimming to %d", len(text), _WHISPER_PROMPT_LIMIT)
+            text = text[:_WHISPER_PROMPT_LIMIT]
+        log.info("voice prompt loaded: %d chars", len(text))
+        _VOICE_PROMPT_CACHE = text
+    except Exception as e:
+        log.warning("voice prompt load failed: %r, using empty", e)
+        _VOICE_PROMPT_CACHE = ""
+    return _VOICE_PROMPT_CACHE
+
+
 
 VOICE_COMMAND_TRIGGERS = {
     # Напоминания
@@ -134,7 +157,7 @@ async def _transcribe(audio_path: str) -> Optional[str]:
                 model="whisper-large-v3",
                 language="ru",
                 response_format="text",
-                prompt="напомни, не забудь, заметка, запомни, таймер, рассчитай, конвертируй, озвучь, код, нарисуй, день рождения, бэкап, статистика, резюме, дайджест, погода, курс, список, удали, задачи, статус, переведи, перепиши, тихие часы, барбершоп, парикмахерская, маникюр, зубной, тренировка, к 14:00, в 15:30, найди про, поищи про, покажи напоминания, мои задачи, что у меня запланировано, удали барбершоп, отмени тренировку, нарисую",
+                prompt=_get_voice_prompt(),
             )
         return str(response).strip() if response else None
     except Exception as e:
