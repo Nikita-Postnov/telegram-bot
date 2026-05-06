@@ -253,7 +253,7 @@ async def cmd_note_show(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     import re as _re
     query = " ".join(args).strip().lower()
-    query = _re.sub(r"^(про|по|об|обо|о|на|для|к)\s+", "", query).strip()
+    query = _re.sub(r"^(про|по|об|обо|о|на|для|к)[\s,.;:]+", "", query).strip()
     if not query:
         await update.message.reply_text("Формат: /note_show 5  или  /note_show <текст>")
         return
@@ -288,7 +288,7 @@ async def cmd_note_find(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     # Срезаем ведущие предлоги, которые часто прилипают из голосового запроса
     # ("найди заметку про X" → query="про X" → нужно "X")
     import re as _re
-    query = _re.sub(r"^(про|по|об|обо|о|на|для|к)\s+", "", query).strip()
+    query = _re.sub(r"^(про|по|об|обо|о|на|для|к)[\s,.;:]+", "", query).strip()
     if not query:
         await update.message.reply_text("Использование: /note_find текст")
         return
