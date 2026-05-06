@@ -332,6 +332,9 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not is_allowed(user_id, context.bot_data):
         return
     query = " ".join(context.args or []).strip()
+    # Срезаем ведущие предлоги ("найди про X" → "X")
+    import re as _re
+    query = _re.sub(r"^(про|по|об|обо|о|на|для|к)\s+", "", query, flags=_re.IGNORECASE).strip()
     if not query:
         await update.message.reply_text(
             "Использование: /search запрос\n\n"
