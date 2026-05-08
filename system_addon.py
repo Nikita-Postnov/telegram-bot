@@ -198,7 +198,7 @@ async def cmd_uptime(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     # Статус сервисов
     tg  = svc_status("united_bot.service")
     vk  = svc_status("vk_bot.service")
-    wdg = svc_status("watchdog.service")
+    wdg = svc_status("cross_monitor.service")
 
     # Healthcheck TG-бота
     hc_str = "❓"
@@ -220,8 +220,8 @@ async def cmd_uptime(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         "─────────────────────",
         f"{tg}  TG-бот (united_bot)",
         f"{vk}  VK-бот (vk_bot)",
-        f"{wdg}  Watchdog",
-        f"{relay_ok}  Relay → {relay_src}",
+        f"{wdg}  Cross-monitor",
+        *([f"{relay_ok}  Relay → {relay_src}"] if relay_status.get("configured") else []),
         "─────────────────────",
         f"⏱ Бот работает: {bot_uptime()}",
     ]
