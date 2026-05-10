@@ -2,6 +2,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
 import os
 import re
 import sys
@@ -278,6 +279,8 @@ def build_app(token: str) -> Application:
     geo_monitor_addon.setup(app)
     import catchall_addon
     catchall_addon.setup(app, group=1)
+    import watchdog_addon
+    watchdog_addon.register(app)
     app.add_error_handler(on_error)
     return app
 

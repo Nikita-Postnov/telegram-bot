@@ -1,5 +1,8 @@
 """extras_addon.py — /read, /youtube, /debate, /paper."""
 from __future__ import annotations
+import html
+from pathlib import Path
+import httpx
 import asyncio
 import logging
 import os
@@ -168,29 +171,123 @@ async def cmd_youtube(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await status.edit_text(f"❌ AI: {e}")
 
 
-# ═══ /debate ═══════════════════════════════════════════════
+# ═══ /debate (multi-model) ═════════════════
+
+# Модели для multi-model дебатов через Groq. Меняй здесь, если каталог Groq поменялся.
+PRO_MODEL     = "llama-3.3-70b-versatile"
+CONTRA_MODEL  = "llama-3.1-8b-instant"
+JUDGE_MODEL   = "qwen/qwen3-32b"
+GROQ_KEY_PATH = Path("/root/telegram_bot/Data/groq_key.txt")
+
+
+def _build_payload(model: str, prompt: str, max_tokens: int) -> dict:
+    """Сборка payload + отключение reasoning_effort для reasoning-моделей."""
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.7,
+        "max_tokens": max_tokens,
+    }
+    # Reasoning-модели на Groq поддерживают reasoning_effort=none
+    if any(x in model.lower() for x in ("qwen3", "qwq", "deepseek-r1", "kimi-k2")):
+        payload["reasoning_effort"] = "none"
+    return payload
+
+
+async def _groq_chat(model: str, prompt: str, max_tokens: int = 800) -> str:
+    """Прямой запрос к Groq Chat Completions с указанной моделью."""
+    key = GROQ_KEY_PATH.read_text(encoding="utf-8").strip()
+    async with httpx.AsyncClient(timeout=60.0) as cli:
+        r = await cli.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {key}"},
+            json=_build_payload(model, prompt, max_tokens),
+        )
+        r.raise_for_status()
+        data = r.json()
+        return data["choices"][0]["message"]["content"].strip()
+
+
+
+
+def _strip_think(text: str) -> str:
+    """Убрать <think>...</think> блоки + незакрытые <think>... до конца текста."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    if "<think>" in text:
+        # Незакрытый тег: всё что до него — финальный ответ модели
+        text = text.split("<think>", 1)[0]
+    return text.strip() or "(модель не выдала финальный ответ помимо thinking-блока)"
+
+
+def _safe_html(text: str) -> str:
+    """Подготовка ответа модели для Telegram parse_mode=HTML."""
+    return html.escape(_strip_think(text))
+
+
 async def cmd_debate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/debate тема — за и против."""
+    """/debate тема — multi-model дебаты (PRO + CONTRA + JUDGE на разных моделях Groq)."""
     msg = update.message
     topic = " ".join(context.args).strip() if context.args else ""
     if not topic:
-        await msg.reply_text("Использование: /debate удалённая работа vs офис")
-        return
-    status = await msg.reply_text("⚖️ Формирую дебаты...")
-    try:
-        from gpt_addon import _ask
-        prompt = (
-            f"Проведи структурированные дебаты по теме: «{topic}».\n\n"
-            "Формат:\n"
-            "🟢 ЗА (3-4 сильных аргумента)\n"
-            "🔴 ПРОТИВ (3-4 сильных аргумента)\n"
-            "⚖️ ВЫВОД (1-2 предложения нейтрально)\n\n"
-            "Каждый аргумент — 1-2 предложения. Язык русский, без воды."
+        await msg.reply_text(
+            "Использование: /debate удалённая работа vs офис\n\n"
+            f"PRO: {PRO_MODEL}\n"
+            f"CONTRA: {CONTRA_MODEL}\n"
+            f"JUDGE: {JUDGE_MODEL}"
         )
-        answer = await _ask(update.effective_user.id, prompt, context, keep_history=False)
-        await status.edit_text(f"⚖️ <b>Дебаты:</b> {topic}\n\n{answer}", parse_mode="HTML")
+        return
+
+    status = await msg.reply_text("⚖️ Запускаю PRO и CONTRA параллельно...")
+
+    pro_prompt = (
+        f"Ты — адвокат идеи. Дай 3-4 СИЛЬНЫХ аргумента ЗА: «{topic}».\n"
+        "Только ЗА, без оговорок и контраргументов. Каждый аргумент — 1-2 предложения. "
+        "Язык: русский. Формат: маркированный список."
+    )
+    contra_prompt = (
+        f"Ты — критик. Дай 3-4 СИЛЬНЫХ аргумента ПРОТИВ: «{topic}».\n"
+        "Только ПРОТИВ, без оговорок и согласий. Каждый аргумент — 1-2 предложения. "
+        "Язык: русский. Формат: маркированный список."
+    )
+
+    try:
+        pro_text, contra_text = await asyncio.gather(
+            _groq_chat(PRO_MODEL, pro_prompt),
+            _groq_chat(CONTRA_MODEL, contra_prompt),
+        )
+
+        await status.edit_text("⚖️ PRO и CONTRA готовы. Жду вердикт JUDGE...")
+
+        judge_prompt = (
+            f"Тема дебатов: «{topic}»\n\n"
+            f"АРГУМЕНТЫ ЗА (от {PRO_MODEL}):\n{pro_text}\n\n"
+            f"АРГУМЕНТЫ ПРОТИВ (от {CONTRA_MODEL}):\n{contra_text}\n\n"
+            "Ты — нейтральный судья. Оцени, чья позиция аргументированнее, "
+            "что упустили обе стороны, и дай свой вердикт в 2-3 предложениях. "
+            "Язык: русский."
+        )
+        verdict = await _groq_chat(JUDGE_MODEL, judge_prompt, max_tokens=400)
+
+        head          = f"⚖️ <b>Дебаты: {topic}</b>"
+        pro_block     = f"🟢 <b>ЗА</b> <i>({PRO_MODEL})</i>\n{_safe_html(pro_text)}"
+        contra_block  = f"🔴 <b>ПРОТИВ</b> <i>({CONTRA_MODEL})</i>\n{_safe_html(contra_text)}"
+        verdict_block = f"⚖️ <b>ВЕРДИКТ</b> <i>({JUDGE_MODEL})</i>\n{_safe_html(verdict)}"
+        full = f"{head}\n\n{pro_block}\n\n{contra_block}\n\n{verdict_block}"
+
+        if len(full) <= 4000:
+            await status.edit_text(full, parse_mode="HTML")
+        else:
+            await status.edit_text(head, parse_mode="HTML")
+            await msg.reply_text(pro_block, parse_mode="HTML")
+            await msg.reply_text(contra_block, parse_mode="HTML")
+            await msg.reply_text(verdict_block, parse_mode="HTML")
+
+    except httpx.HTTPStatusError as e:
+        await status.edit_text(
+            f"❌ Groq HTTP {e.response.status_code}: {e.response.text[:300]}"
+        )
     except Exception as e:
-        await status.edit_text(f"❌ {e}")
+        await status.edit_text(f"❌ {type(e).__name__}: {e}")
 
 
 # ═══ /paper ═══════════════════════════════════════════════
