@@ -3,6 +3,8 @@ bot_poller.py — основной цикл опроса и отправки н�
 """
 from __future__ import annotations
 import asyncio
+import os
+import sqlite3
 import logging
 from datetime import datetime
 from croniter import croniter
@@ -38,11 +40,14 @@ async def poller(app: Application) -> None:
     bot = app.bot
     wake: PollerWake = app.bot_data["poller_wake"]
     token = wake.token()
+    _db_err_count = 0
+    _DB_ERR_THRESHOLD = 5
 
     while True:
         try:
             ts = now_utc_ts()
             due = await db.get_due(ts, limit=50)
+            _db_err_count = 0
             if due:
                 now_local = datetime.now(tz=TZ)
                 for r in due:
@@ -152,6 +157,12 @@ async def poller(app: Application) -> None:
 
         except asyncio.CancelledError:
             raise
+        except sqlite3.DatabaseError as e:
+            _db_err_count += 1
+            logging.error("poller DB error #%d/%d: %r", _db_err_count, _DB_ERR_THRESHOLD, e)
+            if _db_err_count >= _DB_ERR_THRESHOLD:
+                logging.critical("poller: persistent DB failure, exiting for systemd restart")
+                os._exit(1)
         except Exception as e:
             logging.exception("poller error | err=%r", e)
 
@@ -159,10 +170,18 @@ async def poller(app: Application) -> None:
         try:
             ts = now_utc_ts()
             next_ts = await db.get_next_enabled_run_utc_ts()
+            _db_err_count = 0
             if next_ts is None:
                 timeout = float(IDLE_SLEEP_SECONDS)
             else:
                 timeout = float(max(1, min(MAX_SLEEP_SECONDS, int(next_ts) - int(ts))))
+        except sqlite3.DatabaseError as e:
+            _db_err_count += 1
+            logging.error("poller schedule DB error #%d/%d: %r", _db_err_count, _DB_ERR_THRESHOLD, e)
+            if _db_err_count >= _DB_ERR_THRESHOLD:
+                logging.critical("poller: persistent DB failure, exiting for systemd restart")
+                os._exit(1)
+            timeout = float(POLL_INTERVAL_SECONDS)
         except Exception as e:
             logging.exception("poller schedule error | err=%r", e)
             timeout = float(POLL_INTERVAL_SECONDS)
