@@ -53,13 +53,34 @@ class Db:
         self._conn.row_factory = sqlite3.Row
         self._lock = asyncio.Lock()
 
+    def _reconnect(self) -> None:
+        """Re-create SQLite connection on 'file is not a database' DatabaseError."""
+        import logging
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+        try:
+            self._conn = sqlite3.connect(str(self._path), check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            logging.warning("db: connection re-created after DatabaseError")
+        except Exception as e:
+            logging.exception("db: reconnect failed: %r", e)
+
     def _exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         return self._conn.execute(sql, params)
 
     def _exec_commit(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
-        cur = self._conn.execute(sql, params)
-        self._conn.commit()
-        return cur
+        for attempt in range(2):
+            try:
+                cur = self._conn.execute(sql, params)
+                self._conn.commit()
+                return cur
+            except sqlite3.DatabaseError as e:
+                if attempt == 0 and "file is not a database" in str(e):
+                    self._reconnect()
+                    continue
+                raise
 
     @staticmethod
     def _row_to_model(r: sqlite3.Row) -> ReminderRow:
@@ -91,10 +112,24 @@ class Db:
         )
 
     def _exec_fetchall(self, sql: str, params: tuple) -> list:
-        return self._conn.execute(sql, params).fetchall()
+        for attempt in range(2):
+            try:
+                return self._conn.execute(sql, params).fetchall()
+            except sqlite3.DatabaseError as e:
+                if attempt == 0 and "file is not a database" in str(e):
+                    self._reconnect()
+                    continue
+                raise
 
     def _exec_fetchone(self, sql: str, params: tuple):
-        return self._conn.execute(sql, params).fetchone()
+        for attempt in range(2):
+            try:
+                return self._conn.execute(sql, params).fetchone()
+            except sqlite3.DatabaseError as e:
+                if attempt == 0 and "file is not a database" in str(e):
+                    self._reconnect()
+                    continue
+                raise
 
     async def _fetch_rows(self, sql: str, params: tuple = ()) -> list[ReminderRow]:
         async with self._lock:
