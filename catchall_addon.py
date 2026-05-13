@@ -5,6 +5,11 @@ import logging
 from datetime import datetime
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+try:
+    from telegram import CopyTextButton
+    _HAS_COPY = True
+except ImportError:
+    _HAS_COPY = False
 from telegram.ext import ContextTypes, MessageHandler, filters, CallbackQueryHandler
 
 logger = logging.getLogger(__name__)
@@ -83,6 +88,7 @@ async def _save_as_note(update, context, text):
     notes.append(note)
     _save_notes(notes)
     keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("✏️ Изменить", callback_data=f"catchall_edit:{new_id}"),
         InlineKeyboardButton("🗑 Удалить", callback_data=f"catchall_del:{new_id}")
     ]])
     preview = _esc(text[:60]) + ("…" if len(text) > 60 else "")
@@ -136,6 +142,37 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }
     if update.message.text.strip() in IGNORED_TEXTS:
         return
+
+    # === edit-mode: ловим новый текст после нажатия ✏️ ===
+    import time as _t_edit
+    _pending_edit = context.user_data.get("pending_catchall_edit")
+    if _pending_edit:
+        # TTL 10 мин
+        if _t_edit.time() - _pending_edit.get("ts", 0) > 600:
+            context.user_data.pop("pending_catchall_edit", None)
+        else:
+            note_id = _pending_edit["note_id"]
+            context.user_data.pop("pending_catchall_edit", None)
+            notes = _load_notes()
+            note = next((n for n in notes if n.get("id") == note_id), None)
+            if not note:
+                await update.message.reply_text(f"❌ Заметка #{note_id} не найдена (удалена?)")
+                return
+            note["text"] = text
+            note["edited_at"] = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+            _save_notes(notes)
+            preview = _esc(text[:80]) + ("…" if len(text) > 80 else "")
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton("✏️ Изменить", callback_data=f"catchall_edit:{note_id}"),
+                InlineKeyboardButton("🗑 Удалить", callback_data=f"catchall_del:{note_id}")
+            ]])
+            await update.message.reply_text(
+                f"✅ Заметка #{note_id} обновлена:\n<i>{preview}</i>",
+                parse_mode="HTML",
+                reply_markup=kb,
+            )
+            return
+
     if context.bot_data.get("gpt_chat_active", {}).get(f"{user_id}:{thread_id}", False):
         return
     pending_keys = [k for k in context.user_data if k.startswith("pending_") or k.endswith("_pending")]
@@ -175,6 +212,55 @@ async def catchall_del_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.edit_message_text("❌ Заметка не найдена (уже удалена?).")
 
 
+async def catchall_edit_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """✏️ Нажатие кнопки Изменить — ставит pending state, слёт цитату с кнопкой copy."""
+    import time
+    query = update.callback_query
+    await query.answer()
+    try:
+        note_id = int(query.data.split(":")[1])
+    except (ValueError, IndexError):
+        return
+    notes = _load_notes()
+    note = next((n for n in notes if n.get("id") == note_id), None)
+    if not note:
+        try:
+            await query.edit_message_text("❌ Заметка не найдена")
+        except Exception:
+            pass
+        return
+    old_text = note.get("text", "")
+    context.user_data["pending_catchall_edit"] = {"note_id": note_id, "ts": time.time()}
+    try:
+        await query.delete_message()
+    except Exception:
+        pass
+    rows = []
+    if _HAS_COPY:
+        rows.append([InlineKeyboardButton("📋 Скопировать старый текст", copy_text=CopyTextButton(text=old_text))])
+    rows.append([InlineKeyboardButton("❌ Отмена", callback_data="catchall_edit_cancel")])
+    preview = _esc(old_text)
+    await context.bot.send_message(
+        chat_id=update.effective_chat.id,
+        text=f"✏️ <b>Редактирование заметки #{note_id}</b>\n\n<blockquote>{preview}</blockquote>\n\n📝 Отправьте новый текст следующим сообщением (10 мин).",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(rows),
+        message_thread_id=getattr(update.effective_message, "message_thread_id", None),
+    )
+
+
+async def catchall_edit_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer("Отменено")
+    context.user_data.pop("pending_catchall_edit", None)
+    try:
+        await query.delete_message()
+    except Exception:
+        pass
+
+
+
+
 def setup(app, group: int = 0):
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, catchall_handler),
@@ -182,5 +268,13 @@ def setup(app, group: int = 0):
     )
     app.add_handler(
         CallbackQueryHandler(catchall_del_callback, pattern=r"^catchall_del:\d+$"),
+        group=-1,
+    )
+    app.add_handler(
+        CallbackQueryHandler(catchall_edit_callback, pattern=r"^catchall_edit:\d+$"),
+        group=-1,
+    )
+    app.add_handler(
+        CallbackQueryHandler(catchall_edit_cancel, pattern=r"^catchall_edit_cancel$"),
         group=-1,
     )
