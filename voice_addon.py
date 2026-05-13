@@ -647,6 +647,23 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             except Exception as e:
                 log.exception("voice quick_pending error: %r", e)
                 context.user_data.pop("quick_voice_pending", None)
+        # Special: "добавь в заметку <ID> <text>" → cmd_note_upgrade
+        import re as _re_nu
+        _m_nu = _re_nu.match(
+            r"^(?:добавь\s+в\s+заметку|допиши\s+в\s+заметку|дополни\s+заметку)\s*[,:.]?\s*(\d+)\s*[,:.]?\s*(.+)$",
+            text,
+            _re_nu.IGNORECASE | _re_nu.DOTALL,
+        )
+        if _m_nu:
+            _note_id, _add_text = _m_nu.group(1), _m_nu.group(2).strip()
+            try:
+                from notes_addon import cmd_note_upgrade
+                context.args = [_note_id] + _add_text.split()
+                msg = await _safe_send_or_edit(message, msg, f"🎤 <b>Распознано:</b> {_safe_html(text)}", parse_mode=ParseMode.HTML)
+                await cmd_note_upgrade(update, context)
+                return
+            except Exception as e:
+                log.exception("voice note_upgrade error: %r", e)
         cmd = _detect_command(text)
 
         if cmd:

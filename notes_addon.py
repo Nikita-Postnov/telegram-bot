@@ -339,6 +339,45 @@ async def cmd_note_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
+async def cmd_note_upgrade(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/note_upgrade ID текст — добавить (append) текст к существующей заметке."""
+    from datetime import datetime as _dt
+    args = context.args
+    if not args or len(args) < 2:
+        await update.message.reply_text("Формат: /note_upgrade 5 новый текст для добавления")
+        return
+    try:
+        note_id = int(args[0])
+    except (ValueError, TypeError):
+        await update.message.reply_text("ID должен быть числом. Пример: /note_upgrade 5 текст")
+        return
+    add_text = " ".join(args[1:]).strip()
+    if not add_text:
+        await update.message.reply_text("Пустой текст для добавления")
+        return
+    notes = _load()
+    note = next((n for n in notes if n.get("id") == note_id), None)
+    if not note:
+        await update.message.reply_text(f"❌ Заметка #{note_id} не найдена")
+        return
+    old_text = note.get("text", "") or ""
+    note["text"] = (old_text + "\n" + add_text) if old_text else add_text
+    note["edited_at"] = _dt.now().strftime("%Y-%m-%dT%H:%M:%S")
+    _save(notes)
+    preview = note["text"]
+    if len(preview) > 300:
+        preview = preview[:300] + "…"
+    try:
+        from html import escape as _esc_html
+        preview_safe = _esc_html(preview)
+    except Exception:
+        preview_safe = preview
+    await update.message.reply_text(
+        f"✅ Заметка #{note_id} дополнена:\n<i>{preview_safe}</i>",
+        parse_mode="HTML",
+    )
+
+
 async def cmd_note_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/note_del ID — удалить заметку."""
     user_id = update.effective_user.id
@@ -526,7 +565,19 @@ async def _send_notes_page(update, context, page=0, tag_filter=None, edit=False)
     for n in page_notes:
         parts.append(_fmt_note(n, short=True))
         parts.append("")
-    parts.append("Открыть: /note_show ID | Редактировать: /note_edit ID текст")
+    parts.append(
+        "\n📚 Команды заметок:\n"
+        "• /note <текст>  — создать\n"
+        "• /note_show ID  — открыть\n"
+        "• /note_find <текст>  — поиск\n"
+        "• /note_edit ID текст  — заменить\n"
+        "• /note_upgrade ID текст  — дописать к существующей\n"
+        "• /note_pin ID  — закрепить / открепить\n"
+        "• /note_del ID  — удалить\n"
+        "• /note_tags  — все теги\n\n"
+        "🎤 Голосом: \"запиши X\", \"найди заметку X\", \"добавь в заметку ID X\"\n\n"
+        "✏️ На любом сообщении-заметке: кнопки Изменить / Удалить"
+    )
     text = "\n".join(parts)
     nav_row = []
     tag_token = tag_filter or "all"
@@ -565,6 +616,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("note_find",  cmd_note_find))
     app.add_handler(CommandHandler("note_edit",  cmd_note_edit))
     app.add_handler(CommandHandler("note_del",   cmd_note_del))
+    app.add_handler(CommandHandler("note_upgrade", cmd_note_upgrade))
     app.add_handler(CommandHandler("note_pin",   cmd_note_pin))
     app.add_handler(CommandHandler("note_tags",  cmd_note_tags))
     app.add_handler(CommandHandler("note_remind", cmd_note_remind))
