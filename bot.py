@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+from proxy_config import PROXY_URL
 import contextlib
 import logging
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
@@ -242,12 +243,14 @@ def build_app(token: str) -> Application:
         .write_timeout(20.0)
         .pool_timeout(20.0)
         .connection_pool_size(32)
+        .proxy(PROXY_URL)
         .get_updates_http_version("1.1")
         .get_updates_connect_timeout(20.0)
         .get_updates_read_timeout(60.0)
         .get_updates_write_timeout(20.0)
         .get_updates_pool_timeout(20.0)
         .get_updates_connection_pool_size(1)
+        .get_updates_proxy(PROXY_URL)
         .build()
     )
     app.add_handler(CallbackQueryHandler(on_callback))
