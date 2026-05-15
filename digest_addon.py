@@ -165,7 +165,7 @@ def _get_digest_todos() -> list[str]:
 
 def _format_digest(rows: list[dict], tz: ZoneInfo, now_local: datetime, birthday_lines: list[str] = None, todo_lines: list[str] = None) -> str:
     date_str  = now_local.strftime("%d.%m.%Y")
-    weekdays  = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
+    weekdays  = ["понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье"]
     weekday   = weekdays[now_local.weekday()]
 
     lines = [

@@ -127,6 +127,41 @@ async def post_init(app: Application) -> None:
     app.bot_data["db"] = db
     app.bot_data["poller_wake"] = PollerWake()
     app.bot_data["poller_task"] = asyncio.create_task(poller(app))
+
+    # ── Health HTTP-endpoint на 127.0.0.1:9102/healthz ─────────────
+    try:
+        from aiohttp import web as _aiohttp_web
+        import asyncio as _asyncio_h
+
+        async def _health_handler(request):
+            _db = app.bot_data.get("db")
+            if _db is None:
+                return _aiohttp_web.json_response(
+                    {"status": "no_db"}, status=503)
+            try:
+                next_ts = await _asyncio_h.wait_for(
+                    _db.get_next_enabled_run_utc_ts(), timeout=3.0)
+                return _aiohttp_web.json_response(
+                    {"status": "ok", "next_run_utc_ts": next_ts})
+            except _asyncio_h.TimeoutError:
+                return _aiohttp_web.json_response(
+                    {"status": "db_timeout"}, status=503)
+            except Exception as _e:
+                return _aiohttp_web.json_response(
+                    {"status": "db_error", "error": str(_e)[:200]}, status=503)
+
+        _health_app = _aiohttp_web.Application()
+        _health_app.router.add_get("/healthz", _health_handler)
+        _health_runner = _aiohttp_web.AppRunner(_health_app)
+        await _health_runner.setup()
+        _health_site = _aiohttp_web.TCPSite(_health_runner, "127.0.0.1", 9102)
+        await _health_site.start()
+        app.bot_data["health_runner"] = _health_runner
+        import logging as _logging_h
+        _logging_h.info("health_endpoint | started on 127.0.0.1:9102/healthz")
+    except Exception as _e:
+        import logging as _logging_h
+        _logging_h.exception("health_endpoint | failed to start: %r", _e)
     app.bot_data["relay_status"] = {
         "configured": False,
         "running": False,
@@ -156,6 +191,14 @@ async def post_init(app: Application) -> None:
 
 
 async def post_shutdown(app: Application) -> None:
+    # Cleanup health server first
+    _hr = app.bot_data.get("health_runner")
+    if _hr is not None:
+        try:
+            await _hr.cleanup()
+        except Exception:
+            pass
+    # Original post_shutdown continues below
     logging.info("shutdown | starting graceful shutdown...")
     # 1. Останавливаем poller
     task: Optional[asyncio.Task] = app.bot_data.get("poller_task")
