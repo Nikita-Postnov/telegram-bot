@@ -82,14 +82,21 @@ def _get_weather(city: str) -> Optional[str]:
         city_en  = CITY_TRANSLATE.get(city.lower(), city)
         city_enc = urllib.parse.quote(city_en)
         url = f"https://wttr.in/{city_enc}?format=j1"
-        req = urllib.request.Request(url, headers={"User-Agent": "curl/7.68.0"})
-        # wttr retry: proxy occasionally flaps with ConnectionRefused for a few seconds
+        headers = {"User-Agent": "curl/7.68.0"}
+        # wttr.in блокирует RU IP — идём через SOCKS5 proxy
+        try:
+            from proxy_config import PROXY_URL
+        except Exception:
+            PROXY_URL = None
         data = None
         last_err = None
+        import httpx
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    data = json.loads(resp.read())
+                with httpx.Client(proxy=PROXY_URL, timeout=10.0) as cli:
+                    resp = cli.get(url, headers=headers)
+                    resp.raise_for_status()
+                    data = resp.json()
                 break
             except Exception as e:
                 last_err = e

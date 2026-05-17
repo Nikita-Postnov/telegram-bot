@@ -605,6 +605,24 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
         log.info("voice transcribed | user=%s | text=%r", user.id, text[:100])
 
+        # === Голосовой реплай на напоминание (до макросов) ===
+        try:
+            from voice_rem_reply import try_rem_reply_voice
+            if await try_rem_reply_voice(update, context, text):
+                log.info("voice: rem reply handled, exit")
+                return
+        except Exception as _e:
+            log.exception("voice_rem_reply failed: %s", _e)
+
+        # === Проверка макросов (до AI router) ===
+        try:
+            from macros_addon import try_execute_macro
+            if await try_execute_macro(update, context, text):
+                log.info("voice: macro handled, exit")
+                return
+        except Exception as _e:
+            log.exception("macro check failed: %s", _e)
+
         # Voice pending для /q — свободная форма через AI
         voice_pending = context.user_data.get("quick_voice_pending")
         if voice_pending:

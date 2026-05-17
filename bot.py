@@ -299,6 +299,8 @@ def build_app(token: str) -> Application:
     idea_addon.register(app)
     import rewrite_addon
     rewrite_addon.register(app)
+    import macros_addon
+    macros_addon.register(app)
     import tts_addon
     tts_addon.setup(app)
     import tts_url_addon
