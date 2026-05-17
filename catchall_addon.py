@@ -128,6 +128,22 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not text:
         return
 
+    # === Если пользователь редактирует/создаёт макрос — перехват ===
+    try:
+        from macros_addon import on_macro_input
+        if await on_macro_input(update, context):
+            return
+    except Exception:
+        pass
+
+    # === Проверка макросов (до сохранения в notes) ===
+    try:
+        from macros_addon import try_execute_macro
+        if await try_execute_macro(update, context, text):
+            return
+    except Exception:
+        pass
+
     user_id = update.effective_user.id
     thread_id = getattr(update.message, "message_thread_id", None) or 0
     # Игнорируем топики где пользователь не хочет автосохранения

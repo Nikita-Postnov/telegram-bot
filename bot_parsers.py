@@ -265,6 +265,28 @@ def _convert_colloquial_time(args: list[str]) -> list[str]:
         new_hour = PERIOD_SHIFT[period](hour)
         return f"{new_hour:02d}:00"
     new_text = pattern.sub(_repl, text)
+
+    # 2) "в N:MM" / "в N.MM" / "в N,MM" → "в HH:MM"
+    _t1 = _re.compile(r"\bв\s+(\d{1,2})[.:,](\d{2})\b", _re.IGNORECASE)
+    def _t1_repl(m):
+        h, mm = int(m.group(1)), int(m.group(2))
+        if 0 <= h <= 23 and 0 <= mm < 60:
+            return f"в {h:02d}:{mm:02d}"
+        return m.group(0)
+    new_text = _t1.sub(_t1_repl, new_text)
+
+    # 3) "в N" без последующих цифр и без слов "час/утр/дн/веч/ноч" → "в HH:00"
+    _t2 = _re.compile(
+        r"\bв\s+(\d{1,2})(?![\d:.])(?!\s*(?:час|часа|часов|часу|утр|дн|веч|ноч))",
+        _re.IGNORECASE
+    )
+    def _t2_repl(m):
+        h = int(m.group(1))
+        if 0 <= h <= 23:
+            return f"в {h:02d}:00"
+        return m.group(0)
+    new_text = _t2.sub(_t2_repl, new_text)
+
     return new_text.split()
 
 
