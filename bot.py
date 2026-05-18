@@ -305,6 +305,8 @@ def build_app(token: str) -> Application:
     archive_addon.register(app)
     import shell_addon
     shell_addon.register(app)
+    import route_addon
+    route_addon.register(app)
     import tts_addon
     tts_addon.setup(app)
     import tts_url_addon
