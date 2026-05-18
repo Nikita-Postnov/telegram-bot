@@ -167,9 +167,18 @@ def _format_digest(rows: list[dict], tz: ZoneInfo, now_local: datetime, birthday
     date_str  = now_local.strftime("%d.%m.%Y")
     weekdays  = ["понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье"]
     weekday   = weekdays[now_local.weekday()]
+    h = now_local.hour
+    if 5 <= h <= 11:
+        greeting = "🌅 Доброе утро"
+    elif 12 <= h <= 17:
+        greeting = "☀️ Добрый день"
+    elif 18 <= h <= 22:
+        greeting = "🌆 Добрый вечер"
+    else:
+        greeting = "🌙 Доброй ночи"
 
     lines = [
-        f"🌅 Доброе утро! Дайджест на {weekday}, {date_str}",
+        f"{greeting}! Дайджест на {weekday}, {date_str}",
         "",
     ]
 

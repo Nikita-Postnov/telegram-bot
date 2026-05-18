@@ -301,6 +301,10 @@ def build_app(token: str) -> Application:
     rewrite_addon.register(app)
     import macros_addon
     macros_addon.register(app)
+    import archive_addon
+    archive_addon.register(app)
+    import shell_addon
+    shell_addon.register(app)
     import tts_addon
     tts_addon.setup(app)
     import tts_url_addon
