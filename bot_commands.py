@@ -199,6 +199,18 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Шарь Live Location в TG чтобы бот видел твоё положение.",
         "При срабатывании — кнопки «✅ Сделано» / «🔄 Через час».",
         "",
+        "━━━ 🗺 Маршруты ━━━",
+        "",
+        "/route ОТ to ДО — построить маршрут (авто/пешком/велик)",
+        "  /route Москва to Подольск",
+        "  /route Дом to Работа (из /places)",
+        "  /route Кремль to МГУ",
+        "  /route Тверская 1 до Арбат 10",
+        "",
+        "Разделители: to, до, →, ->, ;",
+        "Алиасы для POI: МГУ, Кремль, ВДНХ, аэропорты, вокзалы и др.",
+        "В ответе — дип-линки в Яндекс.Карты и Google Maps.",
+        "",
         "━━━ 🤖 AI ━━━",
         "",
         "/gpt Что такое REST API? — быстрый вопрос",
@@ -228,7 +240,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/idea подарок девушке — 5 идей",
         "/gift_idea имя возраст хобби — идеи подарков",
         "/spell привелегия — проверка правописания",
-        "",
+    ])
+
+    part2b = "\n".join([
         "━━━ 🧪 QA / Тест-дизайн ━━━",
         "",
         "/pairwise",
@@ -407,6 +421,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     ])
     await send_to_context(update, context, part1)
     await send_to_context(update, context, part2)
+    await send_to_context(update, context, part2b)
     await send_to_context(update, context, part3)
     await send_to_context(update, context, part4)
 

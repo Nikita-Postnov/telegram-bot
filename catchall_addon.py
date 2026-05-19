@@ -146,9 +146,9 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     user_id = update.effective_user.id
     thread_id = getattr(update.message, "message_thread_id", None) or 0
-    # Игнорируем топики где пользователь не хочет автосохранения
-    IGNORED_THREADS = {606}
-    if thread_id in IGNORED_THREADS:
+    # Централизованный блэклист (см. Data/silent_threads.json)
+    from silent_threads import is_silent
+    if is_silent(thread_id):
         return
     # Игнорируем тексты кнопок quickmenu (попадают как обычные сообщения)
     IGNORED_TEXTS = {

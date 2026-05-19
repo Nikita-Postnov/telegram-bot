@@ -89,20 +89,81 @@ SCORE_BOOST = {
 _aliases_cache: dict[str, str] | None = None
 
 
+_morph_analyzer = None
+_morph_unavailable = False
+
+
+def _get_morph():
+    """Ленивая инициализация pymorphy3 анализатора. None если недоступен."""
+    global _morph_analyzer, _morph_unavailable
+    if _morph_unavailable:
+        return None
+    if _morph_analyzer is not None:
+        return _morph_analyzer
+    try:
+        import pymorphy3
+        _morph_analyzer = pymorphy3.MorphAnalyzer()
+        log.info("pymorphy3 loaded for /route alias lemmatization")
+    except Exception as e:
+        log.warning("pymorphy3 unavailable: %r — лемматизация отключена", e)
+        _morph_unavailable = True
+        return None
+    return _morph_analyzer
+
+
+def _lemmatize_with(morph, text: str) -> str:
+    """Лемматизирует фразу пословно с уже загруженным анализатором."""
+    if not text:
+        return text
+    words = text.split()
+    lemmas = []
+    for w in words:
+        try:
+            lemmas.append(morph.parse(w)[0].normal_form)
+        except Exception:
+            lemmas.append(w)
+    return " ".join(lemmas)
+
+
+def _lemmatize(text: str) -> str:
+    """Нормальная форма фразы. Без pymorphy — возвращает исходник."""
+    morph = _get_morph()
+    if morph is None:
+        return text
+    return _lemmatize_with(morph, text)
+
+
 def _load_aliases() -> dict[str, str]:
-    """Lazy-load aliases JSON. Returns {} on any failure."""
+    """Lazy-load aliases JSON. Returns {} on any failure.
+
+    Если pymorphy3 доступен — словарь дополняется лемматизированными вариантами
+    ключей (напр. для «большой театр» лемма та же, а для «третьяковка» появится
+    «третьяковка», но для многословных алиасов с косвенными падежами — лемма
+    отличается)."""
     global _aliases_cache
     if _aliases_cache is not None:
         return _aliases_cache
     import json as _j
     try:
         raw = _j.loads(ALIASES_PATH.read_text(encoding="utf-8"))
-        _aliases_cache = {
+        result = {
             k.lower().strip(): v
             for k, v in raw.items()
             if not k.startswith("_")
         }
-        log.info("route aliases loaded: %d", len(_aliases_cache))
+        morph = _get_morph()
+        lemma_count = 0
+        if morph is not None:
+            augmented = {}
+            for k, v in result.items():
+                lemma = _lemmatize_with(morph, k)
+                if lemma and lemma != k and lemma not in result:
+                    augmented[lemma] = v
+                    lemma_count += 1
+            result.update(augmented)
+        _aliases_cache = result
+        log.info("route aliases loaded: %d raw + %d lemmas",
+                 len(result) - lemma_count, lemma_count)
     except FileNotFoundError:
         _aliases_cache = {}
     except Exception as e:
@@ -112,11 +173,18 @@ def _load_aliases() -> dict[str, str]:
 
 
 def _apply_alias(query: str) -> tuple[str, bool]:
-    """Returns (expanded_query, alias_matched)."""
+    """Returns (expanded_query, alias_matched).
+
+    Сначала точный матч. Если не нашли — пробуем лемматизированный запрос
+    (напр. «кремля» → «кремль», «большого театра» → «большой театр»)."""
     aliases = _load_aliases()
     key = query.strip().lower()
     if key in aliases:
         return aliases[key], True
+    lemma_key = _lemmatize(key)
+    if lemma_key and lemma_key != key and lemma_key in aliases:
+        log.info("alias via lemma: %r -> %r", key, lemma_key)
+        return aliases[lemma_key], True
     return query, False
 
 
@@ -166,6 +234,16 @@ def _load_key() -> str | None:
         return None
 
 
+def _strip_origin_prefix(s: str) -> str:
+    """Снимает 'от/из/from' с начала фразы (для голосовых маршрутов)."""
+    s = s.strip()
+    low = s.lower()
+    for prefix in ("от ", "из ", "from "):
+        if low.startswith(prefix):
+            return s[len(prefix):].strip()
+    return s
+
+
 def _parse_args(text: str) -> tuple[str, str] | None:
     if not text:
         return None
@@ -173,12 +251,12 @@ def _parse_args(text: str) -> tuple[str, str] | None:
     for sep in [" to ", " To ", " TO ", "→", "->", " до ", ";"]:
         if sep in t:
             a, b = t.split(sep, 1)
-            a, b = a.strip(), b.strip()
+            a, b = _strip_origin_prefix(a), b.strip()
             if a and b:
                 return a, b
     if t.count(",") == 1:
         a, b = t.split(",", 1)
-        a, b = a.strip(), b.strip()
+        a, b = _strip_origin_prefix(a), b.strip()
         if a and b:
             return a, b
     return None
@@ -522,7 +600,95 @@ async def on_route_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _advance_or_build(q.message, context, pending)
 
 
+async def cmd_route_alias_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/route_alias_add ключ | расширенный запрос — добавить/обновить алиас."""
+    raw = " ".join(context.args) if context.args else ""
+    if "|" not in raw:
+        await update.message.reply_text(
+            "\U0001f4d6 Формат:\n"
+            "/route_alias_add <ключ> | <расширенный запрос>\n\n"
+            "Пример:\n"
+            "/route_alias_add бкл | Большая кольцевая линия метро Москва"
+        )
+        return
+    key, expanded = raw.split("|", 1)
+    key = key.strip().lower()
+    expanded = expanded.strip()
+    if not key or not expanded:
+        await update.message.reply_text("\u274c Ключ и значение не должны быть пустыми")
+        return
+    if key.startswith("_"):
+        await update.message.reply_text("\u274c Ключи на _ зарезервированы")
+        return
+    if len(key) > 100 or len(expanded) > 300:
+        await update.message.reply_text("\u274c Слишком длинно (max 100/300)")
+        return
+    import json
+    try:
+        data = json.loads(ALIASES_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+    is_update = key in data
+    data[key] = expanded
+    with ALIASES_PATH.open("w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    global _aliases_cache
+    _aliases_cache = None
+    action = "обновлён" if is_update else "добавлен"
+    await update.message.reply_text(f"\u2705 Алиас {action}:\n«{key}» \u2192 «{expanded}»")
+
+
+async def cmd_route_alias_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/route_alias_del ключ — удалить алиас."""
+    raw = " ".join(context.args) if context.args else ""
+    key = raw.strip().lower()
+    if not key:
+        await update.message.reply_text("Формат: /route_alias_del <ключ>")
+        return
+    import json
+    try:
+        data = json.loads(ALIASES_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        await update.message.reply_text("\u274c Файл алиасов не найден")
+        return
+    if key not in data:
+        await update.message.reply_text(f"\u274c Алиас «{key}» не найден")
+        return
+    val = data.pop(key)
+    with ALIASES_PATH.open("w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    global _aliases_cache
+    _aliases_cache = None
+    await update.message.reply_text(f"\U0001f5d1 Удалён: «{key}» (был \u2192 «{val}»)")
+
+
+async def cmd_route_aliases(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/route_aliases — список всех алиасов."""
+    import json
+    try:
+        data = json.loads(ALIASES_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        await update.message.reply_text("\u274c Файл алиасов пуст или не найден")
+        return
+    aliases = {k: v for k, v in data.items() if not k.startswith("_")}
+    if not aliases:
+        await update.message.reply_text("Алиасов нет")
+        return
+    lines = [f"\U0001f4da Алиасы /route ({len(aliases)}):", ""]
+    for k in sorted(aliases.keys()):
+        lines.append(f"• {k} \u2192 {aliases[k]}")
+    msg = "\n".join(lines)
+    if len(msg) > 4000:
+        for i in range(0, len(msg), 4000):
+            await update.message.reply_text(msg[i:i+4000])
+    else:
+        await update.message.reply_text(msg)
+
+
 def register(app):
     app.add_handler(CommandHandler("route", cmd_route))
+    app.add_handler(CommandHandler("route_alias_add", cmd_route_alias_add))
+    app.add_handler(CommandHandler("route_alias_del", cmd_route_alias_del))
+    app.add_handler(CommandHandler("route_aliases", cmd_route_aliases))
     # group=-1 чтобы наш callback сработал ДО общего bot_callbacks
     app.add_handler(CallbackQueryHandler(on_route_cb, pattern=r"^rt:"), group=-1)
