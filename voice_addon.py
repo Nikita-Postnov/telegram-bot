@@ -70,6 +70,8 @@ VOICE_COMMAND_TRIGGERS = {
     r"^(какая\s+(?:сейчас\s+)?погода)\b": "/weather",
     r"^(расскажи\s+про\s+погоду)\b": "/weather",
     r"^(что\s+с\s+погодой)\b": "/weather",
+    # Маршруты
+    r"^(проложи маршрут|проложи мне маршрут|построй маршрут|построй мне маршрут|маршрут|как доехать|как добраться|как пройти|как ехать)\s*": "/route",
     r"^(дайджест|digest)": "/digest",
     r"^(план на сегодня|что сегодня|что на сегодня|сегодняшние напоминан\w*)": "/today_plan",
     r"^(ближайшие напоминан\w*|что дальше|что ближайшее|ближайшее)": "/next",
@@ -582,6 +584,11 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if voice is None:
         return
 
+    # Централизованный блэклист (см. Data/silent_threads.json)
+    from silent_threads import is_silent
+    thread_id = getattr(message, "message_thread_id", None) or 0
+    if is_silent(thread_id):
+        return
     duration = getattr(voice, "duration", 0)
     if duration > 300:
         await message.reply_text("❌ Голосовое слишком длинное (макс 5 минут).")
