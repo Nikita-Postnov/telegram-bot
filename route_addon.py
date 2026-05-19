@@ -13,6 +13,152 @@ MSK_LAT, MSK_LON = 55.7558, 37.6173
 UA = "NPostnov-Bot/1.0"
 
 
+ALIASES_PATH = Path("/root/telegram_bot/Data/route_aliases.json")
+
+# === Re-ranking: Photon отдаёт admin/landuse для коротких POI-запросов
+# (например, "МГУ" -> centroid Раменок). Штрафуем admin, бустим POI.
+SCORE_PENALTY = {
+    ("place", "suburb"): -50,
+    ("place", "quarter"): -50,
+    ("place", "neighbourhood"): -50,
+    ("place", "city_district"): -40,
+    ("place", "district"): -35,
+    ("place", "borough"): -30,
+    ("place", "town"): -25,
+    ("place", "village"): -25,
+    ("place", "hamlet"): -25,
+    ("place", "locality"): -20,
+    ("place", "region"): -40,
+    ("place", "state"): -50,
+    ("place", "county"): -40,
+    ("landuse", "residential"): -50,
+    ("landuse", "commercial"): -30,
+    ("landuse", "industrial"): -30,
+    ("boundary", "administrative"): -40,
+    ("boundary", "political"): -40,
+}
+
+SCORE_BOOST = {
+    ("amenity", "university"): 60,
+    ("amenity", "college"): 50,
+    ("amenity", "school"): 30,
+    ("amenity", "hospital"): 35,
+    ("amenity", "library"): 30,
+    ("amenity", "theatre"): 40,
+    ("amenity", "cinema"): 30,
+    ("amenity", "marketplace"): 30,
+    ("amenity", "place_of_worship"): 35,
+    ("amenity", "restaurant"): 15,
+    ("amenity", "cafe"): 10,
+    ("amenity", "bar"): 10,
+    ("amenity", "pub"): 10,
+    ("amenity", "townhall"): 35,
+    ("amenity", "courthouse"): 30,
+    ("amenity", "embassy"): 30,
+    ("amenity", "fountain"): 20,
+    ("tourism", "museum"): 60,
+    ("tourism", "attraction"): 60,
+    ("tourism", "monument"): 50,
+    ("tourism", "artwork"): 35,
+    ("tourism", "viewpoint"): 35,
+    ("tourism", "theme_park"): 45,
+    ("tourism", "gallery"): 40,
+    ("tourism", "hotel"): 25,
+    ("tourism", "zoo"): 40,
+    ("historic", "monument"): 50,
+    ("historic", "memorial"): 45,
+    ("historic", "castle"): 60,
+    ("historic", "fort"): 50,
+    ("historic", "ruins"): 35,
+    ("historic", "archaeological_site"): 35,
+    ("historic", "church"): 40,
+    ("leisure", "park"): 25,
+    ("leisure", "stadium"): 40,
+    ("leisure", "sports_centre"): 25,
+    ("leisure", "garden"): 25,
+    ("leisure", "nature_reserve"): 25,
+    ("railway", "station"): 40,
+    ("aeroway", "aerodrome"): 50,
+    ("aeroway", "terminal"): 45,
+    ("public_transport", "station"): 35,
+    ("shop", "mall"): 30,
+    ("shop", "department_store"): 25,
+    ("office", "government"): 35,
+}
+
+_aliases_cache: dict[str, str] | None = None
+
+
+def _load_aliases() -> dict[str, str]:
+    """Lazy-load aliases JSON. Returns {} on any failure."""
+    global _aliases_cache
+    if _aliases_cache is not None:
+        return _aliases_cache
+    import json as _j
+    try:
+        raw = _j.loads(ALIASES_PATH.read_text(encoding="utf-8"))
+        _aliases_cache = {
+            k.lower().strip(): v
+            for k, v in raw.items()
+            if not k.startswith("_")
+        }
+        log.info("route aliases loaded: %d", len(_aliases_cache))
+    except FileNotFoundError:
+        _aliases_cache = {}
+    except Exception as e:
+        log.warning("aliases load: %r", e)
+        _aliases_cache = {}
+    return _aliases_cache
+
+
+def _apply_alias(query: str) -> tuple[str, bool]:
+    """Returns (expanded_query, alias_matched)."""
+    aliases = _load_aliases()
+    key = query.strip().lower()
+    if key in aliases:
+        return aliases[key], True
+    return query, False
+
+
+def _score_opt(opt: dict) -> float:
+    """Photon-result score. Higher = POI-like, lower = admin/area."""
+    key = opt.get("osm_key", "")
+    val = opt.get("osm_value", "")
+    score = float(SCORE_PENALTY.get((key, val), 0) + SCORE_BOOST.get((key, val), 0))
+    if opt.get("name"):
+        score += 5
+    t = opt.get("type", "")
+    if t in ("house", "street"):
+        score += 5
+    elif t in ("city", "region", "country", "locality", "district"):
+        score -= 15
+    return score
+
+
+def _decide_chosen(opts: list, high_confidence: bool, raw_query: str):
+    """Auto-pick top option, or return None to force user selection."""
+    if not opts:
+        return None
+    if len(opts) == 1:
+        return opts[0]
+    if high_confidence:
+        return opts[0]
+    top = opts[0]
+    top_score = top.get("_score", 0.0)
+    second_score = opts[1].get("_score", 0.0) if len(opts) > 1 else top_score - 100
+    gap = top_score - second_score
+    word_count = len(raw_query.strip().split())
+    if word_count <= 2:
+        # Короткий запрос — форсим выбор, кроме случая абсолютного доминанта
+        if top_score >= 30 and gap >= 30:
+            return top
+        return None
+    # Длинный запрос — доверяем топу, если он не в минусе
+    if top_score >= 0:
+        return top
+    return None
+
+
 def _load_key() -> str | None:
     try:
         return ORS_KEY_PATH.read_text(encoding="utf-8").strip() or None
@@ -24,7 +170,7 @@ def _parse_args(text: str) -> tuple[str, str] | None:
     if not text:
         return None
     t = text.strip()
-    for sep in ["→", "->", " до ", ";"]:
+    for sep in [" to ", " To ", " TO ", "→", "->", " до ", ";"]:
         if sep in t:
             a, b = t.split(sep, 1)
             a, b = a.strip(), b.strip()
@@ -97,7 +243,7 @@ def _fmt_label(props: dict, fallback: str) -> str:
     return f"{emoji} " + ", ".join(parts)
 
 
-async def _photon_search(query: str, limit: int = 3) -> list[dict]:
+async def _photon_one(query: str, limit: int = 5) -> list[dict]:
     """Photon (komoot) — список топ-N вариантов."""
     import httpx
     url = "https://photon.komoot.io/api/"
@@ -118,6 +264,10 @@ async def _photon_search(query: str, limit: int = 3) -> list[dict]:
                     "lat": float(lat),
                     "lon": float(lon),
                     "display": _fmt_label(props, query),
+                    "osm_key": props.get("osm_key", ""),
+                    "osm_value": props.get("osm_value", ""),
+                    "type": props.get("type", ""),
+                    "name": props.get("name", ""),
                 })
             except Exception:
                 continue
@@ -126,34 +276,68 @@ async def _photon_search(query: str, limit: int = 3) -> list[dict]:
     return out
 
 
-async def _resolve_options(user_id: int, name: str) -> tuple[list[dict], str]:
-    """Возвращает (опции, источник).
-    - 'place' если найдено в /places (1 опция)
-    - 'geocoded' если Photon (1+ опций)
-    - 'none' если ничего"""
-    # 1. /places
-    try:
-        from places_addon import find_place_async
-        place = await find_place_async(user_id, name)
-        if place:
-            return ([{"lat": place["lat"], "lon": place["lon"],
-                      "display": place["name"]}], "place")
-    except Exception as e:
-        log.warning("find_place: %r", e)
-    # 2. Photon
-    opts = await _photon_search(name, limit=5)
-    if opts:
-        # Уникальные по округлённым координатам
-        seen = set()
-        uniq = []
-        for o in opts:
+async def _photon_search(query: str, limit: int = 5) -> list[dict]:
+    """Двойной запрос: оригинал + '+ Москва' для коротких. Слив с дедупликацией."""
+    queries = [query]
+    ql = query.lower()
+    if len(query.split()) <= 2 and "москва" not in ql and "moscow" not in ql:
+        queries.append(f"{query} Москва")
+    results = await asyncio.gather(*[_photon_one(q, limit) for q in queries])
+    seen, merged = set(), []
+    for lst in results:
+        for o in lst:
             k = (round(o["lat"], 3), round(o["lon"], 3))
             if k in seen:
                 continue
             seen.add(k)
-            uniq.append(o)
-        return (uniq, "geocoded")
-    return ([], "none")
+            merged.append(o)
+    return merged[:limit + 2]
+
+
+async def _resolve_options(user_id: int, name: str) -> tuple[list[dict], bool]:
+    """Возвращает (опции, high_confidence).
+
+    high_confidence=True если найдено в /places ИЛИ успешно сработал алиас.
+    Опции отсортированы по убыванию _score (POI > admin/area)."""
+    # 1. /places — оригинальный запрос
+    try:
+        from places_addon import find_place_async
+        place = await find_place_async(user_id, name)
+        if place:
+            return ([{
+                "lat": place["lat"],
+                "lon": place["lon"],
+                "display": place["name"],
+                "_score": 999.0,
+            }], True)
+    except Exception as e:
+        log.warning("find_place: %r", e)
+    # 2. Алиас → расширенный запрос для Photon
+    expanded, alias_used = _apply_alias(name)
+    if alias_used:
+        log.info("route alias: %r -> %r", name, expanded)
+    # 3. Photon (+ фолбэк на оригинал, если алиас дал пусто)
+    opts = await _photon_search(expanded, limit=5)
+    effective_hc = alias_used
+    if not opts and alias_used:
+        log.info("alias gave 0 results, retrying with original %r", name)
+        opts = await _photon_search(name, limit=5)
+        effective_hc = False
+    if not opts:
+        return ([], False)
+    # Дедуп по округлённым координатам + скоринг
+    seen = set()
+    uniq = []
+    for o in opts:
+        k = (round(o["lat"], 3), round(o["lon"], 3))
+        if k in seen:
+            continue
+        seen.add(k)
+        o["_score"] = _score_opt(o)
+        uniq.append(o)
+    # POI/landmark наверх, admin/area вниз
+    uniq.sort(key=lambda x: x["_score"], reverse=True)
+    return (uniq, effective_hc)
 
 
 async def _ors_route(profile: str, a: dict, b: dict) -> dict | None:
@@ -279,18 +463,18 @@ async def cmd_route(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not parsed:
         await update.message.reply_text(
             "\U0001f5fa Маршрут между двумя точками.\n\n"
-            "Формат: /route ОТ \u2192 ДО\n\n"
+            "Формат: /route ОТ to ДО\n\n"
             "Примеры:\n"
-            "  /route Москва \u2192 Подольск\n"
-            "  /route Дом \u2192 Работа (из /places)\n"
+            "  /route Москва to Подольск\n"
+            "  /route Дом to Работа (из /places)\n"
             "  /route Кремль до МГУ"
         )
         return
     a_name, b_name = parsed
     msg = await update.message.reply_text(f"\U0001f50d Ищу «{a_name}» и «{b_name}»\u2026")
 
-    a_opts, _ = await _resolve_options(user.id, a_name)
-    b_opts, _ = await _resolve_options(user.id, b_name)
+    a_opts, a_hc = await _resolve_options(user.id, a_name)
+    b_opts, b_hc = await _resolve_options(user.id, b_name)
     if not a_opts:
         await msg.edit_text(f"\u274c Не нашёл «{a_name}»")
         return
@@ -301,8 +485,8 @@ async def cmd_route(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pending = {
         "a_query": a_name, "b_query": b_name,
         "a_opts": a_opts, "b_opts": b_opts,
-        "a_chosen": a_opts[0] if len(a_opts) == 1 else None,
-        "b_chosen": b_opts[0] if len(b_opts) == 1 else None,
+        "a_chosen": _decide_chosen(a_opts, a_hc, a_name),
+        "b_chosen": _decide_chosen(b_opts, b_hc, b_name),
     }
     context.user_data["route_pending"] = pending
     await _advance_or_build(msg, context, pending)
