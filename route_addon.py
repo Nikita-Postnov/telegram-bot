@@ -5,7 +5,7 @@ import asyncio
 import logging
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import ContextTypes, CommandHandler, CallbackQueryHandler
+from telegram.ext import ContextTypes, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 
 log = logging.getLogger(__name__)
 ORS_KEY_PATH = Path("/root/telegram_bot/Data/ors_key.txt")
@@ -89,48 +89,10 @@ SCORE_BOOST = {
 _aliases_cache: dict[str, str] | None = None
 
 
-_morph_analyzer = None
-_morph_unavailable = False
-
-
-def _get_morph():
-    """Ленивая инициализация pymorphy3 анализатора. None если недоступен."""
-    global _morph_analyzer, _morph_unavailable
-    if _morph_unavailable:
-        return None
-    if _morph_analyzer is not None:
-        return _morph_analyzer
-    try:
-        import pymorphy3
-        _morph_analyzer = pymorphy3.MorphAnalyzer()
-        log.info("pymorphy3 loaded for /route alias lemmatization")
-    except Exception as e:
-        log.warning("pymorphy3 unavailable: %r — лемматизация отключена", e)
-        _morph_unavailable = True
-        return None
-    return _morph_analyzer
-
-
-def _lemmatize_with(morph, text: str) -> str:
-    """Лемматизирует фразу пословно с уже загруженным анализатором."""
-    if not text:
-        return text
-    words = text.split()
-    lemmas = []
-    for w in words:
-        try:
-            lemmas.append(morph.parse(w)[0].normal_form)
-        except Exception:
-            lemmas.append(w)
-    return " ".join(lemmas)
-
-
 def _lemmatize(text: str) -> str:
-    """Нормальная форма фразы. Без pymorphy — возвращает исходник."""
-    morph = _get_morph()
-    if morph is None:
-        return text
-    return _lemmatize_with(morph, text)
+    """Нормальная форма фразы (через shared lemma_utils)."""
+    from lemma_utils import lemmatize_text
+    return lemmatize_text(text)
 
 
 def _load_aliases() -> dict[str, str]:
@@ -151,16 +113,15 @@ def _load_aliases() -> dict[str, str]:
             for k, v in raw.items()
             if not k.startswith("_")
         }
-        morph = _get_morph()
+        from lemma_utils import lemmatize_text
+        augmented = {}
         lemma_count = 0
-        if morph is not None:
-            augmented = {}
-            for k, v in result.items():
-                lemma = _lemmatize_with(morph, k)
-                if lemma and lemma != k and lemma not in result:
-                    augmented[lemma] = v
-                    lemma_count += 1
-            result.update(augmented)
+        for k, v in result.items():
+            lemma = lemmatize_text(k)
+            if lemma and lemma != k and lemma not in result:
+                augmented[lemma] = v
+                lemma_count += 1
+        result.update(augmented)
         _aliases_cache = result
         log.info("route aliases loaded: %d raw + %d lemmas",
                  len(result) - lemma_count, lemma_count)
@@ -186,6 +147,32 @@ def _apply_alias(query: str) -> tuple[str, bool]:
         log.info("alias via lemma: %r -> %r", key, lemma_key)
         return aliases[lemma_key], True
     return query, False
+
+
+def _backup_aliases():
+    """Снимок aliases JSON перед записью. Хранит до 10 последних."""
+    if not ALIASES_PATH.exists():
+        return None
+    import shutil
+    import datetime
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    bak = ALIASES_PATH.with_name(f"{ALIASES_PATH.name}.bak.{ts}")
+    try:
+        shutil.copy2(ALIASES_PATH, bak)
+    except Exception as e:
+        log.warning("aliases backup failed: %r", e)
+        return None
+    log.info("aliases backup: %s", bak.name)
+    backups = sorted(
+        ALIASES_PATH.parent.glob(f"{ALIASES_PATH.name}.bak.*"),
+        reverse=True,
+    )
+    for old in backups[10:]:
+        try:
+            old.unlink()
+        except Exception:
+            pass
+    return bak
 
 
 def _score_opt(opt: dict) -> float:
@@ -242,6 +229,38 @@ def _strip_origin_prefix(s: str) -> str:
         if low.startswith(prefix):
             return s[len(prefix):].strip()
     return s
+
+
+_COORD_RE = re.compile(r'^(-?\d{1,3}\.\d+)\s*[,;\s]\s*(-?\d{1,3}\.\d+)$')
+
+def _try_parse_coords(name: str):
+    """Возвращает (lat, lon) если строка похожа на координаты, иначе None.
+
+    Принимает: '55.75,37.61', '55.75, 37.61', '55.75 37.61'.
+    Требует точку как десятичный разделитель — чтобы не путать с обычными названиями."""
+    s = name.strip()
+    m = _COORD_RE.match(s)
+    if not m:
+        return None
+    try:
+        lat = float(m.group(1))
+        lon = float(m.group(2))
+    except ValueError:
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return (lat, lon)
+
+
+_HERE_ALIASES = {
+    "тут", "здесь", "сейчас", "тута",
+    "here", "current",
+    "от меня", "моя точка", "моё место", "мое место",
+    "мое местоположение", "моё местоположение",
+}
+
+def _is_here_alias(s: str) -> bool:
+    return s.strip().lower() in _HERE_ALIASES
 
 
 def _parse_args(text: str) -> tuple[str, str] | None:
@@ -372,11 +391,35 @@ async def _photon_search(query: str, limit: int = 5) -> list[dict]:
     return merged[:limit + 2]
 
 
-async def _resolve_options(user_id: int, name: str) -> tuple[list[dict], bool]:
+async def _resolve_options(user_id: int, name: str, context=None) -> tuple[list[dict], bool]:
     """Возвращает (опции, high_confidence).
 
-    high_confidence=True если найдено в /places ИЛИ успешно сработал алиас.
-    Опции отсортированы по убыванию _score (POI > admin/area)."""
+    Порядок: координаты → "здесь" (shared location) → /places → алиас+Photon."""
+    # 0. Координаты "55.75, 37.61"
+    coords = _try_parse_coords(name)
+    if coords:
+        lat, lon = coords
+        return ([{
+            "lat": lat,
+            "lon": lon,
+            "display": f"\U0001f4cd {lat:.5f}, {lon:.5f}",
+            "_score": 999.0,
+        }], True)
+    # 0b. "здесь/тут/here" → последняя shared location пользователя
+    if _is_here_alias(name):
+        if context is not None:
+            loc = context.user_data.get("route_origin_location")
+            if loc:
+                import time as _t
+                age = int(_t.time() - loc.get("ts", 0))
+                if age < 3600:  # 1 час свежести
+                    return ([{
+                        "lat": loc["lat"],
+                        "lon": loc["lon"],
+                        "display": f"\U0001f4cd Твоя позиция ({age // 60}\u043c назад)",
+                        "_score": 999.0,
+                    }], True)
+        return ([], False)
     # 1. /places — оригинальный запрос
     try:
         from places_addon import find_place_async
@@ -529,6 +572,9 @@ async def _advance_or_build(message, context, pending: dict):
         f"\u2705 Б: {pending['b_chosen']['display'][:60]}"
     )
     await _build_and_send(message, pending["a_chosen"], pending["b_chosen"])
+    uid = pending.get("user_id")
+    if uid:
+        _add_to_history(uid, pending["a_chosen"], pending["b_chosen"])
     context.user_data.pop("route_pending", None)
 
 
@@ -551,16 +597,22 @@ async def cmd_route(update: Update, context: ContextTypes.DEFAULT_TYPE):
     a_name, b_name = parsed
     msg = await update.message.reply_text(f"\U0001f50d Ищу «{a_name}» и «{b_name}»\u2026")
 
-    a_opts, a_hc = await _resolve_options(user.id, a_name)
-    b_opts, b_hc = await _resolve_options(user.id, b_name)
+    a_opts, a_hc = await _resolve_options(user.id, a_name, context=context)
+    b_opts, b_hc = await _resolve_options(user.id, b_name, context=context)
+    def _err(nm):
+        if _is_here_alias(nm):
+            return ("\U0001f4cd Не вижу твоей геопозиции. Пришли location share "
+                    "или используй координаты:\n/route 55.75,37.61 to МГУ")
+        return f"\u274c Не нашёл «{nm}»"
     if not a_opts:
-        await msg.edit_text(f"\u274c Не нашёл «{a_name}»")
+        await msg.edit_text(_err(a_name))
         return
     if not b_opts:
-        await msg.edit_text(f"\u274c Не нашёл «{b_name}»")
+        await msg.edit_text(_err(b_name))
         return
 
     pending = {
+        "user_id": user.id,
         "a_query": a_name, "b_query": b_name,
         "a_opts": a_opts, "b_opts": b_opts,
         "a_chosen": _decide_chosen(a_opts, a_hc, a_name),
@@ -630,6 +682,7 @@ async def cmd_route_alias_add(update: Update, context: ContextTypes.DEFAULT_TYPE
         data = {}
     is_update = key in data
     data[key] = expanded
+    _backup_aliases()
     with ALIASES_PATH.open("w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     global _aliases_cache
@@ -655,6 +708,7 @@ async def cmd_route_alias_del(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.message.reply_text(f"\u274c Алиас «{key}» не найден")
         return
     val = data.pop(key)
+    _backup_aliases()
     with ALIASES_PATH.open("w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     global _aliases_cache
@@ -685,10 +739,155 @@ async def cmd_route_aliases(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(msg)
 
 
+async def on_user_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Запоминает последнюю shared-локацию пользователя для /route с «здесь»."""
+    msg = update.message
+    if not msg or not msg.location:
+        return
+    loc = msg.location
+    import time as _t
+    context.user_data["route_origin_location"] = {
+        "lat": loc.latitude,
+        "lon": loc.longitude,
+        "ts": int(_t.time()),
+    }
+    # Молча. geo_monitor_addon уже шлёт свои уведомления при необходимости.
+
+
+ROUTE_HISTORY_PATH = Path("/root/telegram_bot/Data/route_history.json")
+ROUTE_HISTORY_LIMIT = 5
+
+
+def _load_history() -> dict:
+    """Загружает историю маршрутов. Возвращает {} при любой проблеме."""
+    if not ROUTE_HISTORY_PATH.exists():
+        return {}
+    import json as _j
+    try:
+        return _j.loads(ROUTE_HISTORY_PATH.read_text(encoding="utf-8"))
+    except Exception as e:
+        log.warning("route history load: %r", e)
+        return {}
+
+
+def _save_history(data: dict) -> None:
+    import json as _j
+    ROUTE_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with ROUTE_HISTORY_PATH.open("w", encoding="utf-8") as f:
+            _j.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        log.warning("route history save: %r", e)
+
+
+def _add_to_history(user_id: int, a: dict, b: dict) -> None:
+    """Добавляет маршрут. Дедупит подряд идущие одинаковые. Cap = ROUTE_HISTORY_LIMIT."""
+    data = _load_history()
+    uid = str(user_id)
+    entries = data.get(uid, [])
+    import time as _t
+    new_entry = {
+        "a": {"lat": a["lat"], "lon": a["lon"], "display": a.get("display", "")},
+        "b": {"lat": b["lat"], "lon": b["lon"], "display": b.get("display", "")},
+        "ts": int(_t.time()),
+    }
+    if entries and entries[0].get("a", {}).get("display") == new_entry["a"]["display"] \
+            and entries[0].get("b", {}).get("display") == new_entry["b"]["display"]:
+        entries[0]["ts"] = new_entry["ts"]
+    else:
+        entries.insert(0, new_entry)
+        entries = entries[:ROUTE_HISTORY_LIMIT]
+    data[uid] = entries
+    _save_history(data)
+
+
+def _format_ago(ts: int) -> str:
+    import time as _t
+    delta = max(0, int(_t.time() - ts))
+    if delta < 60:
+        return f"{delta}с назад"
+    if delta < 3600:
+        return f"{delta // 60}м назад"
+    if delta < 86400:
+        return f"{delta // 3600}ч назад"
+    return f"{delta // 86400}д назад"
+
+
+async def cmd_route_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/route_history — последние N маршрутов с кнопками повтора и реверса."""
+    user = update.effective_user
+    if user is None:
+        return
+    data = _load_history()
+    entries = data.get(str(user.id), [])
+    if not entries:
+        await update.message.reply_text(
+            "\U0001f5fa История пуста. Построй маршрут через /route — он сюда попадёт."
+        )
+        return
+    lines = ["\U0001f5fa Последние маршруты:"]
+    rows = []
+    for i, e in enumerate(entries):
+        a_disp = e.get("a", {}).get("display", "?")[:50]
+        b_disp = e.get("b", {}).get("display", "?")[:50]
+        ago = _format_ago(e.get("ts", 0))
+        lines.append(f"\n{i+1}. {a_disp} \u2192 {b_disp}  ({ago})")
+        rows.append([
+            InlineKeyboardButton(f"\U0001f501 #{i+1}", callback_data=f"rh:r:{i}"),
+            InlineKeyboardButton(f"\U0001f504 #{i+1} обр", callback_data=f"rh:rev:{i}"),
+        ])
+    await update.message.reply_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(rows),
+    )
+
+
+async def on_route_history_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Callback для /route_history: rh:r:idx (повтор) или rh:rev:idx (обратно)."""
+    q = update.callback_query
+    if not q or not q.data or not q.data.startswith("rh:"):
+        return
+    await q.answer()
+    parts = q.data.split(":")
+    if len(parts) < 3:
+        return
+    action = parts[1]
+    try:
+        idx = int(parts[2])
+    except ValueError:
+        return
+    user = update.effective_user
+    if user is None:
+        return
+    data = _load_history()
+    entries = data.get(str(user.id), [])
+    if idx < 0 or idx >= len(entries):
+        await q.message.reply_text("\u23f1 Запись устарела или удалена.")
+        return
+    e = entries[idx]
+    if action == "rev":
+        a, b = e["b"], e["a"]
+        label = "обратно"
+    else:
+        a, b = e["a"], e["b"]
+        label = "повтор"
+    msg = await q.message.reply_text(
+        f"\U0001f5fa Считаю маршрут ({label})...\n"
+        f"\u2705 А: {a.get('display','?')[:60]}\n"
+        f"\u2705 Б: {b.get('display','?')[:60]}"
+    )
+    await _build_and_send(msg, a, b)
+    _add_to_history(user.id, a, b)
+
+
 def register(app):
     app.add_handler(CommandHandler("route", cmd_route))
     app.add_handler(CommandHandler("route_alias_add", cmd_route_alias_add))
     app.add_handler(CommandHandler("route_alias_del", cmd_route_alias_del))
     app.add_handler(CommandHandler("route_aliases", cmd_route_aliases))
+    app.add_handler(CommandHandler("route_history", cmd_route_history))
     # group=-1 чтобы наш callback сработал ДО общего bot_callbacks
     app.add_handler(CallbackQueryHandler(on_route_cb, pattern=r"^rt:"), group=-1)
+    app.add_handler(CallbackQueryHandler(on_route_history_cb, pattern=r"^rh:"), group=-1)
+    # group=-2 чтобы наш location-хендлер сработал ДО geo_monitor (не мешая ему)
+    app.add_handler(MessageHandler(filters.LOCATION, on_user_location), group=-2)

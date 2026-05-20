@@ -241,10 +241,12 @@ def _format_ai_results(raw: str, query: str) -> str:
 
 # ─── FTS5 поиск (быстрый, локальный, 0 токенов) ───
 def _fts_word_roots(text: str) -> str:
-    """Корни слов (первые 5 букв) для морфологии."""
-    import re
-    words = re.findall(r"\w+", text.lower(), flags=re.UNICODE)
-    return " ".join(w[:5] if len(w) > 4 else w for w in words)
+    """Леммы слов через pymorphy3 (раньше были 5-буквенные корни).
+
+    Имя функции и колонки 'roots' сохранены для совместимости со схемой FTS5,
+    но реально теперь хранятся нормальные формы — точнее морфология."""
+    from lemma_utils import lemmatize_for_index
+    return lemmatize_for_index(text or "")
 
 
 def _fts5_search(query: str, user_id: int, limit: int = 30) -> list[dict]:
@@ -412,9 +414,7 @@ def rebuild_search_index() -> tuple[int, int, int]:
     notes_path = "/root/telegram_bot/Data/notes.json"
     todos_path = "/root/telegram_bot/Data/todos.json"
 
-    def _roots(text):
-        words = re.findall(r"\w+", (text or "").lower(), flags=re.UNICODE)
-        return " ".join(w[:5] if len(w) > 4 else w for w in words)
+    _roots = _fts_word_roots  # shared lemma-based version
 
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()

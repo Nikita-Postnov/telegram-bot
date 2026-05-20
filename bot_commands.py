@@ -419,11 +419,15 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "  @npostnov_notesbot курс доллара",
         "  @npostnov_notesbot погода Москва",
     ])
-    await send_to_context(update, context, part1)
-    await send_to_context(update, context, part2)
-    await send_to_context(update, context, part2b)
-    await send_to_context(update, context, part3)
-    await send_to_context(update, context, part4)
+    for _name, _part in [
+        ("part1", part1), ("part2", part2), ("part2b", part2b),
+        ("part3", part3), ("part4", part4),
+    ]:
+        if len(_part) > 3900:
+            logging.warning(
+                "/help %s: %d chars (близко к лимиту TG 4096)", _name, len(_part)
+            )
+        await send_to_context(update, context, _part)
 
 async def cmd_ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat = update.effective_chat
