@@ -111,6 +111,31 @@ def _clean_text(text: str) -> str:
     return re.sub(r"\s*#\w+", "", text).strip()
 
 
+# ── In-memory кэш лемм для /note_find ─────────────────────────────────────────
+
+_lemma_cache: dict[int, tuple[str, str]] = {}
+
+
+def _get_note_lemmas(note: dict) -> str:
+    """Лемматизированный текст заметки. Кэш в RAM по note_id.
+
+    Инвалидация по сравнению с lower-текстом — изменился → пересчёт.
+    Удалённые заметки оставляют stale-запись (мизерный memory leak)."""
+    note_id = note.get("id")
+    text_lower = (note.get("text") or "").lower()
+    cached = _lemma_cache.get(note_id)
+    if cached is not None and cached[0] == text_lower:
+        return cached[1]
+    try:
+        from lemma_utils import lemmatize_text
+        lemmas = lemmatize_text(text_lower)
+    except Exception:
+        lemmas = text_lower
+    if note_id is not None:
+        _lemma_cache[note_id] = (text_lower, lemmas)
+    return lemmas
+
+
 # ── Форматирование ────────────────────────────────────────────────────────────
 
 def _fmt_note(n: dict, short: bool = False) -> str:
@@ -310,7 +335,7 @@ async def cmd_note_find(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             for n in notes:
                 if n["id"] in found_ids:
                     continue
-                text_lemmas = lemmatize_text(n["text"].lower())
+                text_lemmas = _get_note_lemmas(n)
                 if query_lemmas in text_lemmas:
                     found.append(n)
                     found_ids.add(n["id"])
@@ -646,5 +671,5 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("note_tags",  cmd_note_tags))
     app.add_handler(CommandHandler("note_remind", cmd_note_remind))
     app.add_handler(CallbackQueryHandler(on_callback, pattern="^note_"), group=-1)
-    app.add_handler(CallbackQueryHandler(on_notes_page_callback, pattern="^notes_page:"))
+    app.add_handler(CallbackQueryHandler(on_notes_page_callback, pattern="^notes_page:"), group=-1)
     log.info("notes_addon | registered: /note /notes /note_find /note_edit /note_del /note_pin /note_tags")
