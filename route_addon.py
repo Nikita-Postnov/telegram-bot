@@ -341,8 +341,18 @@ def _fmt_label(props: dict, fallback: str) -> str:
 
 
 async def _photon_one(query: str, limit: int = 5) -> list[dict]:
-    """Photon (komoot) — список топ-N вариантов."""
+    """Photon (komoot) — список топ-N вариантов. С SQLite-кэшем (TTL 30 дней)."""
     import httpx
+    cache_key = f"{query}|{limit}"
+    try:
+        import geocode_cache
+        cached = geocode_cache.get("photon", cache_key)
+        if cached is not None:
+            log.debug("photon cache hit: %r", query)
+            return cached
+    except Exception:
+        pass
+
     url = "https://photon.komoot.io/api/"
     params = {"q": query, "limit": limit, "lat": MSK_LAT, "lon": MSK_LON}
     proxy = os.environ.get("ALL_PROXY")
@@ -370,6 +380,14 @@ async def _photon_one(query: str, limit: int = 5) -> list[dict]:
                 continue
     except Exception as e:
         log.warning("Photon %r failed: %r", query, e)
+
+    # Кэшируем только непустой успешный результат
+    if out:
+        try:
+            import geocode_cache
+            geocode_cache.put("photon", cache_key, out)
+        except Exception:
+            pass
     return out
 
 
@@ -465,6 +483,17 @@ async def _ors_route(profile: str, a: dict, b: dict) -> dict | None:
     key = _load_key()
     if not key:
         return None
+    # Cache key: координаты округлены до 4 знаков (~10м точность)
+    cache_key = f"{profile}|{a['lat']:.4f},{a['lon']:.4f}|{b['lat']:.4f},{b['lon']:.4f}"
+    try:
+        import geocode_cache
+        cached = geocode_cache.get("ors", cache_key)
+        if cached is not None:
+            log.debug("ors cache hit: %s", cache_key)
+            return cached
+    except Exception:
+        pass
+
     import httpx
     url = f"https://api.openrouteservice.org/v2/directions/{profile}"
     headers = {"Authorization": key, "User-Agent": UA}
@@ -473,16 +502,25 @@ async def _ors_route(profile: str, a: dict, b: dict) -> dict | None:
         "instructions": False,
     }
     proxy = os.environ.get("ALL_PROXY")
+    result = None
     try:
         async with httpx.AsyncClient(proxy=proxy, timeout=15.0) as cli:
             r = await cli.post(url, json=body, headers=headers)
             r.raise_for_status()
             data = r.json()
         s = data["routes"][0]["summary"]
-        return {"distance_m": s["distance"], "duration_s": s["duration"]}
+        result = {"distance_m": s["distance"], "duration_s": s["duration"]}
     except Exception as e:
         log.warning("ORS %s: %r", profile, e)
         return None
+
+    if result is not None:
+        try:
+            import geocode_cache
+            geocode_cache.put("ors", cache_key, result)
+        except Exception:
+            pass
+    return result
 
 
 def _fmt_dt(m: float, s: float) -> str:
@@ -880,6 +918,41 @@ async def on_route_history_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
     _add_to_history(user.id, a, b)
 
 
+async def cmd_route_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/route_stats — статистика кэша Photon + ORS."""
+    try:
+        import geocode_cache
+        s = geocode_cache.stats()
+    except Exception as e:
+        await update.message.reply_text(f"❌ Ошибка: {e}")
+        return
+
+    if not s:
+        await update.message.reply_text("📊 Geocode cache пуст")
+        return
+
+    try:
+        ttls = geocode_cache.TTL
+    except Exception:
+        ttls = {}
+
+    lines = ["📊 <b>Geocode cache</b>"]
+    for kind in ("photon", "ors"):
+        if kind not in s:
+            continue
+        info = s[kind]
+        ttl_days = ttls.get(kind, 0) // 86400
+        oldest = _format_ago(info["oldest"])
+        newest = _format_ago(info["newest"])
+        lines.append(
+            f"\n<b>{kind}</b> · {info['count']} записей · TTL {ttl_days}д\n"
+            f"  свежайшая: {newest}\n"
+            f"  старейшая: {oldest}"
+        )
+
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
+
 def register(app):
     app.add_handler(CommandHandler("route", cmd_route))
     app.add_handler(CommandHandler("route_alias_add", cmd_route_alias_add))
@@ -887,6 +960,7 @@ def register(app):
     app.add_handler(CommandHandler("route_aliases", cmd_route_aliases))
     app.add_handler(CommandHandler("route_history", cmd_route_history))
     # group=-1 чтобы наш callback сработал ДО общего bot_callbacks
+    app.add_handler(CommandHandler("route_stats", cmd_route_stats))
     app.add_handler(CallbackQueryHandler(on_route_cb, pattern=r"^rt:"), group=-1)
     app.add_handler(CallbackQueryHandler(on_route_history_cb, pattern=r"^rh:"), group=-1)
     # group=-2 чтобы наш location-хендлер сработал ДО geo_monitor (не мешая ему)
