@@ -279,22 +279,47 @@ async def cmd_note_show(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def cmd_note_find(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/note_find текст — поиск по тексту заметок."""
+    """/note_find текст — поиск по тексту заметок (substring + леммы)."""
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
         return
 
     query = " ".join(context.args or []).strip().lower()
-    # Срезаем ведущие предлоги, которые часто прилипают из голосового запроса
-    # ("найди заметку про X" → query="про X" → нужно "X")
+    # Срезаем ведущие предлоги ("найди заметку про X" → "X")
     import re as _re
     query = _re.sub(r"^(про|по|об|обо|о|на|для|к)[\s,.;:]+", "", query).strip()
     if not query:
         await update.message.reply_text("Использование: /note_find текст")
         return
 
-    notes  = _load()
-    found  = [n for n in notes if query in n["text"].lower()]
+    notes = _load()
+    found = []
+    found_ids = set()
+    # Substring match
+    for n in notes:
+        if query in n["text"].lower():
+            found.append(n)
+            found_ids.add(n["id"])
+
+    # Лемма-расширение: дополняем результаты по морфологии
+    try:
+        from lemma_utils import lemmatize_text
+        query_lemmas = lemmatize_text(query)
+        if query_lemmas and query_lemmas != query:
+            extra = 0
+            for n in notes:
+                if n["id"] in found_ids:
+                    continue
+                text_lemmas = lemmatize_text(n["text"].lower())
+                if query_lemmas in text_lemmas:
+                    found.append(n)
+                    found_ids.add(n["id"])
+                    extra += 1
+            if extra:
+                log.info("note_find lemma extra: %r -> %r +%d",
+                         query, query_lemmas, extra)
+    except Exception as e:
+        log.warning("note_find lemma extension failed: %r", e)
 
     if not found:
         await update.message.reply_text(f"По запросу «{query}» ничего не найдено.")
