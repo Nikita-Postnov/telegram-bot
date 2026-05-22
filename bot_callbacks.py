@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
-from telegram.ext import Application, ContextTypes
+from telegram.ext import Application, ContextTypes, ApplicationHandlerStop
 
 from config import (
     TZ, UTC, DEFAULT_TZ_KEY,
@@ -444,23 +444,23 @@ async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYP
             context.user_data.pop("pending_snooze_chat_id", None)
             context.user_data.pop("pending_snooze_thread_id", None)
             await send_to_context(update, context, "Время ожидания ввода минут истекло. Нажмите кнопку ещё раз.")
-            return
+            raise ApplicationHandlerStop
 
         if not text_value:
             await send_to_context(update, context, "Введите целое количество минут, например: 25")
-            return
+            raise ApplicationHandlerStop
 
         if not text_value.isdigit():
             await send_to_context(update, context, "Нужно ввести только целое число минут, например: 25")
-            return
+            raise ApplicationHandlerStop
 
         minutes = int(text_value)
         if minutes <= 0:
             await send_to_context(update, context, "Количество минут должно быть больше нуля.")
-            return
+            raise ApplicationHandlerStop
         if minutes > 10080:
             await send_to_context(update, context, "Слишком большой интервал. Максимум — 10080 минут (7 дней).")
-            return
+            raise ApplicationHandlerStop
 
         context.user_data.pop("pending_snooze_id", None)
         context.user_data.pop("pending_snooze_at", None)
@@ -477,7 +477,7 @@ async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYP
                 pending_snooze_id, ctx.chat_id, ctx.user_id, minutes, ok)
         else:
             await send_to_context(update, context, "Не удалось отложить напоминание — оно не найдено или создано не вами.")
-        return
+        raise ApplicationHandlerStop
 
     rid = context.user_data.get("pending_edit_id")
     if rid is None:
@@ -495,12 +495,12 @@ async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYP
         context.user_data.pop("pending_edit_chat_id", None)
         context.user_data.pop("pending_edit_thread_id", None)
         await send_to_context(update, context, "Время ожидания нового текста истекло. Нажмите кнопку ещё раз.")
-        return
+        raise ApplicationHandlerStop
 
     new_text = text_value
     if not new_text:
         await send_to_context(update, context, "Текст не может быть пустым. Попробуйте ещё раз.")
-        return
+        raise ApplicationHandlerStop
 
     context.user_data.pop("pending_edit_id", None)
     context.user_data.pop("pending_edit_at", None)
@@ -520,3 +520,4 @@ async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYP
         )
     else:
         await send_to_context(update, context, "Не удалось обновить — напоминание не найдено или создано не вами.")
+    raise ApplicationHandlerStop

@@ -346,6 +346,23 @@ async def cmd_note_find(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     except Exception as e:
         log.warning("note_find lemma extension failed: %r", e)
 
+    # 3-й уровень: широкий стем-фолбэк (только если L1+L2 пустые)
+    if not found:
+        try:
+            from lemma_utils import stem_text
+            query_stems = [s for s in stem_text(query).split() if len(s) >= 3]
+            if query_stems:
+                for n in notes:
+                    text_stems = [s for s in stem_text(n["text"].lower()).split() if len(s) >= 3]
+                    # Двунаправленная подстрока: «куп» ⊂ «покупк» ИЛИ «покупк» ⊂ «куп»
+                    if any(qs in ts or ts in qs for qs in query_stems for ts in text_stems):
+                        found.append(n)
+                if found:
+                    log.info("note_find stem fallback: %d hits for %r",
+                             len(found), query)
+        except Exception as e:
+            log.warning("note_find stem fallback failed: %r", e)
+
     if not found:
         await update.message.reply_text(f"По запросу «{query}» ничего не найдено.")
         return

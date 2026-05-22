@@ -18,9 +18,21 @@ DB_PATH = Path("/root/telegram_bot/Data/reminders.db")
 TTL = {
     "photon": 30 * 86400,
     "ors":    1 * 86400,
+    "pelias": 30 * 86400,  # адреса стабильны, как Photon
 }
 
 _initialized = False
+
+
+def _connect():
+    """Возвращает SQLite connection с явным WAL + busy_timeout=5s.
+
+    Это избегает race-condition с db.py / places_addon когда несколько
+    модулей одновременно пишут в reminders.db."""
+    conn = sqlite3.connect(str(DB_PATH), timeout=5.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
 
 
 def _init():
@@ -28,7 +40,7 @@ def _init():
     if _initialized:
         return
     try:
-        with sqlite3.connect(str(DB_PATH)) as conn:
+        with _connect() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS geocode_cache (
                     kind TEXT NOT NULL,
@@ -54,7 +66,7 @@ def get(kind: str, key: str):
     ttl = TTL.get(kind, 86400)
     cutoff = int(time.time()) - ttl
     try:
-        with sqlite3.connect(str(DB_PATH)) as conn:
+        with _connect() as conn:
             row = conn.execute(
                 "SELECT result_json FROM geocode_cache "
                 "WHERE kind = ? AND cache_key = ? AND created_at >= ?",
@@ -78,7 +90,7 @@ def put(kind: str, key: str, value) -> None:
         return
     now = int(time.time())
     try:
-        with sqlite3.connect(str(DB_PATH)) as conn:
+        with _connect() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO geocode_cache "
                 "(kind, cache_key, result_json, created_at) VALUES (?, ?, ?, ?)",
@@ -95,7 +107,7 @@ def purge_expired() -> int:
     now = int(time.time())
     deleted = 0
     try:
-        with sqlite3.connect(str(DB_PATH)) as conn:
+        with _connect() as conn:
             for kind, ttl in TTL.items():
                 cutoff = now - ttl
                 cur = conn.execute(
@@ -114,7 +126,7 @@ def stats() -> dict:
     _init()
     result = {}
     try:
-        with sqlite3.connect(str(DB_PATH)) as conn:
+        with _connect() as conn:
             rows = conn.execute(
                 "SELECT kind, COUNT(*), MIN(created_at), MAX(created_at) "
                 "FROM geocode_cache GROUP BY kind"
