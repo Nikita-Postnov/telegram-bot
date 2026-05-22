@@ -190,12 +190,48 @@ def _score_opt(opt: dict) -> float:
     return score
 
 
+_ADDR_MARKERS = (
+    "улиц", "ул.",
+    "пр-т", "пр-кт", "проспект",
+    "переулк", "пер.",
+    "шоссе", "ш.",
+    "наб.", "набережн",
+    "пл.", "площад",
+    "бульвар", "б-р",
+    "корп.", "корпус",
+    "стр.", "строени",
+)
+
+
+def _is_address_query(s: str) -> bool:
+    """True если запрос содержит маркеры структурированного адреса.
+
+    Подстрочные маркеры покрывают склонённые формы («улица»/«улицы»/«улице»).
+    Также детектит паттерны «д. 28» / «дом 28»."""
+    s_lower = s.lower()
+    if any(m in s_lower for m in _ADDR_MARKERS):
+        return True
+    import re as _re
+    if _re.search(r"\bд\.?\s*\d", s_lower, _re.UNICODE):
+        return True
+    if _re.search(r"\bдом\s+\d", s_lower, _re.UNICODE):
+        return True
+    return False
+
+
 def _decide_chosen(opts: list, high_confidence: bool, raw_query: str):
     """Auto-pick top option, or return None to force user selection."""
     if not opts:
         return None
     if len(opts) == 1:
         return opts[0]
+    # Адресный запрос:
+    # - Если опции от Pelias (structured geocoder) — берём топ, он точный
+    # - Если от Photon — форсим ручной выбор (Photon ненадёжен на адресах)
+    if _is_address_query(raw_query):
+        if opts and opts[0].get("_source") == "pelias":
+            return opts[0]
+        return None
     if high_confidence:
         return opts[0]
     top = opts[0]
@@ -391,6 +427,101 @@ async def _photon_one(query: str, limit: int = 5) -> list[dict]:
     return out
 
 
+def _normalize_address(s: str) -> str:
+    """Чистит адрес для Pelias: «г./ул./д./пр-т» и пр. сокращения.
+
+    Pelias-search лучше работает со строкой типа «Изюмская улица 28 Москва»,
+    чем «г. Москва, ул. Изюмская, д. 28»."""
+    import re as _re
+    s = _re.sub(r"\bг\.\s*", "", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bул\.\s*", "", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bпр-?т\.?\s*", "", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bпр-?кт\.?\s*", "", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bпер\.\s*", "", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bш\.\s*", "", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bнаб\.\s*", "", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bпл\.\s*", "", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bб-р\s*", "", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bд\.\s*(\d)", r"\1", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bдом\s+(\d)", r"\1", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bкорп\.\s*", "к", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"\bстр\.\s*", "с", s, flags=_re.IGNORECASE)
+    s = _re.sub(r"[,;]+", " ", s)
+    s = _re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+async def _pelias_search(query: str, limit: int = 5) -> list[dict]:
+    """ORS Pelias — точнее Photon на структурированных русских адресах.
+
+    Возвращает ТОЛЬКО результаты с layer=address (конкретные дома).
+    Используется только для address-like запросов (см. _is_address_query).
+    С SQLite-кэшем (TTL 30 дней)."""
+    key = _load_key()
+    if not key:
+        return []
+    import httpx
+    normalized = _normalize_address(query)
+    if not normalized:
+        return []
+    cache_key = f"{normalized}|{limit}"
+    try:
+        import geocode_cache
+        cached = geocode_cache.get("pelias", cache_key)
+        if cached is not None:
+            log.debug("pelias cache hit: %r", normalized)
+            return cached
+    except Exception:
+        pass
+
+    url = "https://api.openrouteservice.org/geocode/search"
+    params = {
+        "api_key": key,
+        "text": normalized,
+        "boundary.country": "RU",
+        "focus.point.lat": MSK_LAT,
+        "focus.point.lon": MSK_LON,
+        "size": limit,
+    }
+    proxy = os.environ.get("ALL_PROXY")
+    out = []
+    try:
+        async with httpx.AsyncClient(proxy=proxy, timeout=10.0,
+                                      headers={"User-Agent": UA}) as cli:
+            r = await cli.get(url, params=params)
+            r.raise_for_status()
+            data = r.json()
+        for f in data.get("features", []):
+            try:
+                props = f.get("properties", {})
+                if props.get("layer") != "address":
+                    continue  # отбрасываем locality/region — для маршрута не годятся
+                lon, lat = f["geometry"]["coordinates"]
+                label = (props.get("label") or normalized)[:80]
+                out.append({
+                    "lat": float(lat),
+                    "lon": float(lon),
+                    "display": f"\U0001f3e0 {label}",
+                    "osm_key": "building",
+                    "osm_value": "house",
+                    "type": "house",
+                    "name": label,
+                    "_source": "pelias",
+                })
+            except Exception:
+                continue
+    except Exception as e:
+        log.warning("Pelias %r failed: %r", query, e)
+
+    if out:
+        try:
+            import geocode_cache
+            geocode_cache.put("pelias", cache_key, out)
+        except Exception:
+            pass
+    return out
+
+
 async def _photon_search(query: str, limit: int = 5) -> list[dict]:
     """Двойной запрос: оригинал + '+ Москва' для коротких. Слив с дедупликацией."""
     queries = [query]
@@ -447,10 +578,20 @@ async def _resolve_options(user_id: int, name: str, context=None) -> tuple[list[
                 "lat": place["lat"],
                 "lon": place["lon"],
                 "display": place["name"],
+                "address": (place.get("address") or "").strip() or None,
+                "_source": "places",
                 "_score": 999.0,
             }], True)
     except Exception as e:
         log.warning("find_place: %r", e)
+    # 1b. Адресный запрос → сначала Pelias (structured, лучше для русских адресов)
+    if _is_address_query(name):
+        pelias_opts = await _pelias_search(name, limit=5)
+        if pelias_opts:
+            for o in pelias_opts:
+                o["_score"] = _score_opt(o)
+            log.info("pelias hit for address %r: %d opts", name, len(pelias_opts))
+            return pelias_opts, True
     # 2. Алиас → расширенный запрос для Photon
     expanded, alias_used = _apply_alias(name)
     if alias_used:
@@ -541,12 +682,32 @@ def _fmt_dt(m: float, s: float) -> str:
     return f"{t} \u00b7 {km_s}"
 
 
+def _waypoint_text(p: dict) -> str:
+    """Текст waypoint'а для deeplink-карт: адрес если есть, иначе 'lat,lon'.
+
+    Yandex и Google принимают в качестве точки маршрута как координаты, так и
+    адрес-строку (которую они геокодят сами). При наличии адреса карта подпишет
+    точку нормальным адресом вместо auto-label reverse-geocoder'а от координат.
+    """
+    addr = (p.get("address") or "").strip()
+    if addr:
+        # '~' — разделитель waypoint'ов в Yandex rtext; на всякий случай чистим
+        return addr.replace("~", " ")
+    return f"{p['lat']:.6f},{p['lon']:.6f}"
+
+
 def _yandex(a: dict, b: dict, rtt: str) -> str:
-    return f"https://yandex.ru/maps/?rtext={a['lat']:.6f},{a['lon']:.6f}~{b['lat']:.6f},{b['lon']:.6f}&rtt={rtt}"
+    from urllib.parse import quote
+    pa = quote(_waypoint_text(a), safe=",")
+    pb = quote(_waypoint_text(b), safe=",")
+    return f"https://yandex.ru/maps/?rtext={pa}~{pb}&rtt={rtt}"
 
 
 def _google(a: dict, b: dict, mode: str) -> str:
-    return f"https://www.google.com/maps/dir/?api=1&origin={a['lat']:.6f},{a['lon']:.6f}&destination={b['lat']:.6f},{b['lon']:.6f}&travelmode={mode}"
+    from urllib.parse import quote
+    pa = quote(_waypoint_text(a), safe=",")
+    pb = quote(_waypoint_text(b), safe=",")
+    return f"https://www.google.com/maps/dir/?api=1&origin={pa}&destination={pb}&travelmode={mode}"
 
 
 async def _build_and_send(message, a: dict, b: dict):

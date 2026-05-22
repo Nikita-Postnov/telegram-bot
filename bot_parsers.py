@@ -287,6 +287,22 @@ def _convert_colloquial_time(args: list[str]) -> list[str]:
         return m.group(0)
     new_text = _t2.sub(_t2_repl, new_text)
 
+    # 4) "HH:MM утра/дня/вечера/ночи" → применить PERIOD_SHIFT и удалить период.
+    # Это обрабатывает случаи типа "в 6.30 вечера" (после _t1 → "в 06:30 вечера").
+    # Main pattern в начале функции требует "N часов", не работает с двоеточием.
+    _t3 = _re.compile(
+        r"\b(\d{1,2}):(\d{2})\s+(утра|дня|вечера|ночи)\b",
+        _re.IGNORECASE,
+    )
+    def _t3_repl(m):
+        h, mm = int(m.group(1)), int(m.group(2))
+        period = m.group(3).lower()
+        if 0 <= h <= 23 and 0 <= mm < 60:
+            new_hour = PERIOD_SHIFT[period](h)
+            return f"{new_hour:02d}:{mm:02d}"
+        return m.group(0)
+    new_text = _t3.sub(_t3_repl, new_text)
+
     return new_text.split()
 
 
@@ -368,8 +384,10 @@ def _parse_natural_regex(
 ) -> tuple[datetime, str]:
     if not args:
         raise ValueError("args")
-    args = normalize_args_optional_at(args)
+    # ВАЖНО: convert ДО normalize, чтобы "в 14.00" → "в 14:00" → normalize выкинул "в".
+    # Обратный порядок ломал парсинг колоквиального времени с точкой (баг #429).
     args = _convert_colloquial_time(args)
+    args = normalize_args_optional_at(args)
     now_local = datetime.now(tz=user_tz)
 
     def _finalize(dt_local: datetime, text_tokens: list[str]) -> tuple[datetime, str]:

@@ -17,9 +17,13 @@ import subprocess
 import time
 from pathlib import Path
 
-from telegram import Update
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import (
+    Application, CommandHandler, ContextTypes, MessageHandler, filters,
+    CallbackQueryHandler, ApplicationHandlerStop,
+)
+import httpx
 
 from config import is_allowed
 
@@ -201,11 +205,112 @@ async def cmd_places(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
 
+# ───── Reverse-geocode helper для confirmation UX ─────
+
+async def _reverse_geocode_address(lat: float, lon: float) -> str | None:
+    """Реверс координат → 'Город, улица, дом' либо None.
+
+    Photon first (без квоты, OSM-based, в РФ работает прилично), Pelias fallback
+    через ORS key. Кэш не нужен — /place_add вызывается редко.
+    """
+    # 1) Photon
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.get(
+                "https://photon.komoot.io/reverse",
+                params={"lat": lat, "lon": lon, "lang": "ru"},
+                headers={"User-Agent": "telegram-bot-reverse/1.0"},
+            )
+            r.raise_for_status()
+            data = r.json()
+        feats = data.get("features", [])
+        if feats:
+            p = feats[0].get("properties", {})
+            parts = []
+            city = p.get("city") or p.get("town") or p.get("village")
+            if city:
+                parts.append(city)
+            if p.get("district") and p.get("district") != city:
+                parts.append(p["district"])
+            if p.get("street"):
+                s = p["street"]
+                if p.get("housenumber"):
+                    s += f", {p['housenumber']}"
+                parts.append(s)
+            if parts:
+                return ", ".join(parts)
+    except Exception as e:
+        log.warning("photon reverse failed: %r", e)
+
+    # 2) Pelias fallback
+    try:
+        ors_key_path = Path("/root/telegram_bot/Data/ors_key.txt")
+        if ors_key_path.exists():
+            ors_key = ors_key_path.read_text().strip()
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                r = await client.get(
+                    "https://api.openrouteservice.org/geocode/reverse",
+                    params={
+                        "api_key": ors_key,
+                        "point.lon": lon,
+                        "point.lat": lat,
+                        "size": 1,
+                        "boundary.country": "RU",
+                    },
+                )
+                r.raise_for_status()
+                data = r.json()
+            feats = data.get("features", [])
+            if feats:
+                p = feats[0]["properties"]
+                parts = []
+                if p.get("locality"):
+                    parts.append(p["locality"])
+                elif p.get("region"):
+                    parts.append(p["region"])
+                if p.get("street"):
+                    s = p["street"]
+                    if p.get("housenumber"):
+                        s += f", {p['housenumber']}"
+                    parts.append(s)
+                if parts:
+                    return ", ".join(parts)
+    except Exception as e:
+        log.warning("pelias reverse failed: %r", e)
+
+    return None
+
+
+def _pa_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("\u2705 Сохранить", callback_data="pa:ok")],
+        [InlineKeyboardButton("\u270f\ufe0f Свой адрес", callback_data="pa:edit")],
+        [InlineKeyboardButton("\u274c Отмена", callback_data="pa:cancel")],
+    ])
+
+
+def _pa_pending_text(name: str, lat: float, lon: float, address: str | None) -> str:
+    addr_line = (f"\n\U0001f3e0 Адрес: {address}" if address
+                 else "\n\U0001f3e0 Адрес не определён")
+    return (
+        "\U0001f4cd Сохранить точку?\n"
+        f"Название: <b>{name}</b>\n"
+        f"Координаты: <code>{lat:.5f}, {lon:.5f}</code>"
+        f"{addr_line}"
+    )
+
+
+# ───── /place_add ─────
+
 async def cmd_place_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
         return
     args = context.args or []
+
+    name: str | None = None
+    lat: float | None = None
+    lon: float | None = None
 
     # Вариант 1: ответ на Location
     reply = update.message.reply_to_message if update.message else None
@@ -213,39 +318,166 @@ async def cmd_place_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         name = " ".join(args).strip()
         lat = reply.location.latitude
         lon = reply.location.longitude
-        place_id = await add_place_async(user_id, name, lat, lon)
+
+    # Вариант 2: /place_add имя lat,lon
+    elif len(args) >= 2:
+        coords_str = args[-1]
+        if "," in coords_str:
+            try:
+                lat_s, lon_s = coords_str.split(",", 1)
+                _lat = float(lat_s.strip())
+                _lon = float(lon_s.strip())
+                if not (-90 <= _lat <= 90 and -180 <= _lon <= 180):
+                    raise ValueError("Координаты вне диапазона")
+                name = " ".join(args[:-1]).strip()
+                lat = _lat
+                lon = _lon
+            except ValueError as e:
+                await update.message.reply_text(f"\u274c Не понял координаты: {e}")
+                return
+
+    if name is None or lat is None or lon is None:
         await update.message.reply_text(
-            f"✅ Место «{name}» сохранено\n📍 {lat:.4f}, {lon:.4f}\nID: {place_id}"
+            "Использование:\n"
+            "1) Ответь на Location-сообщение: <code>/place_add дом</code>\n"
+            "2) С координатами: <code>/place_add дом 55.7558,37.6173</code>\n"
+            "3) Поиск адреса: <code>/place_search Пятёрочка Тверская</code>",
+            parse_mode=ParseMode.HTML,
         )
         return
 
-    # Вариант 2: /place_add имя lat,lon
-    if len(args) >= 2:
-        coords_str = args[-1]  # последний аргумент — координаты
-        name = " ".join(args[:-1]).strip()
-        try:
-            if "," in coords_str:
-                lat_s, lon_s = coords_str.split(",", 1)
-                lat = float(lat_s.strip())
-                lon = float(lon_s.strip())
-                if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-                    raise ValueError("Координаты вне диапазона")
-                place_id = await add_place_async(user_id, name, lat, lon)
-                await update.message.reply_text(
-                    f"✅ Место «{name}» сохранено\n📍 {lat:.4f}, {lon:.4f}\nID: {place_id}"
-                )
-                return
-        except ValueError as e:
-            await update.message.reply_text(f"❌ Не понял координаты: {e}")
-            return
+    # Reverse-геокодим для подсказки адреса
+    suggested = await _reverse_geocode_address(lat, lon)
+
+    # Pending state
+    context.user_data["pending_place_add"] = {
+        "name": name,
+        "lat": lat,
+        "lon": lon,
+        "suggested_address": suggested,
+        "ts": int(time.time()),
+        "chat_id": update.effective_chat.id,
+        "thread_id": update.message.message_thread_id,
+        "awaiting_address": False,
+    }
 
     await update.message.reply_text(
-        "Использование:\n"
-        "1) Ответь на Location-сообщение: <code>/place_add дом</code>\n"
-        "2) С координатами: <code>/place_add дом 55.7558,37.6173</code>\n"
-        "3) Поиск адреса: <code>/place_search Пятёрочка Тверская</code>",
+        _pa_pending_text(name, lat, lon, suggested),
         parse_mode=ParseMode.HTML,
+        reply_markup=_pa_kb(),
     )
+
+
+# ───── Inline-кнопки /place_add ─────
+
+async def on_place_add_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q or not q.data or not q.data.startswith("pa:"):
+        return
+    await q.answer()
+
+    user_id = q.from_user.id
+    action = q.data.split(":", 1)[1]
+    pending = context.user_data.get("pending_place_add")
+
+    if not pending:
+        try:
+            await q.edit_message_text("\u23f3 Запрос устарел. Запусти /place_add заново.")
+        except Exception:
+            pass
+        return
+
+    # Таймаут 10 минут
+    if int(time.time()) - pending.get("ts", 0) > 600:
+        context.user_data.pop("pending_place_add", None)
+        try:
+            await q.edit_message_text("\u23f3 Время ожидания истекло.")
+        except Exception:
+            pass
+        return
+
+    if action == "cancel":
+        context.user_data.pop("pending_place_add", None)
+        await q.edit_message_text("\u274c Сохранение отменено.")
+        return
+
+    if action == "ok":
+        name = pending["name"]
+        lat = pending["lat"]
+        lon = pending["lon"]
+        addr = pending.get("suggested_address")
+        context.user_data.pop("pending_place_add", None)
+        place_id = await add_place_async(user_id, name, lat, lon, address=addr)
+        addr_line = f"\n\U0001f3e0 {addr}" if addr else ""
+        await q.edit_message_text(
+            f"\u2705 Место «{name}» сохранено\n"
+            f"\U0001f4cd {lat:.5f}, {lon:.5f}{addr_line}\n"
+            f"ID: {place_id}"
+        )
+        return
+
+    if action == "edit":
+        pending["awaiting_address"] = True
+        pending["ts"] = int(time.time())  # обновляем чтобы дать 5 мин на ввод
+        context.user_data["pending_place_add"] = pending
+        await q.edit_message_text(
+            f"\u270f\ufe0f Введи адрес для точки «{pending['name']}» одним сообщением.\n"
+            f"Или отправь /cancel для отмены."
+        )
+        return
+
+
+# ───── FSM: ввод кастомного адреса ─────
+
+async def on_place_add_address_message(
+    update: Update, context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    pending = context.user_data.get("pending_place_add")
+    if not pending or not pending.get("awaiting_address"):
+        return  # не наш case — пропускаем дальше (в edit_text / catchall)
+
+    msg = update.message
+    if not msg or not msg.text:
+        return
+
+    if (pending.get("chat_id") != update.effective_chat.id
+            or pending.get("thread_id") != msg.message_thread_id):
+        return
+
+    text = msg.text.strip()
+    user_id = update.effective_user.id
+
+    if text in ("/cancel", "/отмена"):
+        context.user_data.pop("pending_place_add", None)
+        await msg.reply_text("\u274c Отменено.")
+        raise ApplicationHandlerStop
+
+    if text.startswith("/"):
+        return  # другая команда — пропускаем дальше
+
+    # Таймаут 5 мин
+    if int(time.time()) - pending.get("ts", 0) > 300:
+        context.user_data.pop("pending_place_add", None)
+        await msg.reply_text("\u23f3 Время ожидания истекло. Запусти /place_add заново.")
+        raise ApplicationHandlerStop
+
+    if not text:
+        await msg.reply_text("Адрес не может быть пустым. Попробуй ещё раз.")
+        raise ApplicationHandlerStop
+
+    name = pending["name"]
+    lat = pending["lat"]
+    lon = pending["lon"]
+    context.user_data.pop("pending_place_add", None)
+
+    place_id = await add_place_async(user_id, name, lat, lon, address=text)
+    await msg.reply_text(
+        f"\u2705 Место «{name}» сохранено\n"
+        f"\U0001f4cd {lat:.5f}, {lon:.5f}\n"
+        f"\U0001f3e0 {text}\n"
+        f"ID: {place_id}"
+    )
+    raise ApplicationHandlerStop
 
 
 async def cmd_place_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -382,4 +614,13 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("place_edit", cmd_place_edit))
     app.add_handler(CommandHandler("place_radius", cmd_place_radius))
     app.add_handler(CommandHandler("place_search", cmd_place_search))
+    # Inline-кнопки + FSM для подтверждения адреса в /place_add
+    app.add_handler(
+        CallbackQueryHandler(on_place_add_callback, pattern=r"^pa:"),
+        group=-1,
+    )
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, on_place_add_address_message),
+        group=-1,
+    )
     log.info("places_addon | registered: /places /place_add /place_edit /place_del /place_search")

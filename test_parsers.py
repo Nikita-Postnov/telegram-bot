@@ -273,3 +273,75 @@ class TestParseYearly:
         assert mo == 3 and day == 8
         assert t == time(9, 0)
         assert text == "поздравить"
+
+
+def test_regression_dotted_today_time():
+    """«сегодня в 14.00 текст» (точка вместо двоеточия) должно парситься как 14:00, не падать в DEFAULT 12:00."""
+    from bot_parsers import _parse_natural_regex
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    args = ['сегодня', 'в', '14.00', 'написать', 'папе', 'про', 'сифон']
+    dt, text = _parse_natural_regex(args, default_text="", require_text=True, user_tz=tz)
+    assert dt.hour == 14, f"expected 14:00, got {dt.hour:02d}:{dt.minute:02d}"
+    assert dt.minute == 0
+    assert text == "написать папе про сифон", f"got: {text!r}"
+
+
+def test_regression_colon_today_time():
+    """Канонический формат «в 14:00» работал и должен продолжать работать."""
+    from bot_parsers import _parse_natural_regex
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    args = ['сегодня', 'в', '14:00', 'тест']
+    dt, text = _parse_natural_regex(args, default_text="", require_text=True, user_tz=tz)
+    assert dt.hour == 14
+    assert dt.minute == 0
+    assert text == "тест"
+
+
+def test_regression_comma_after_colloquial_time():
+    """«сегодня в 2 часа дня, тест, точки» — запятая после времени не должна ломать парсинг."""
+    from bot_parsers import _parse_natural_regex
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    args = ['сегодня', 'в', '2', 'часа', 'дня,', 'тест,', 'точки']
+    dt, text = _parse_natural_regex(args, default_text="", require_text=True, user_tz=tz)
+    assert dt.hour == 14, f"expected 14:00, got {dt.hour:02d}:{dt.minute:02d}"
+    assert dt.minute == 0
+    assert "тест" in text and "точки" in text, f"text={text!r}"
+
+
+def test_regression_evening_dotted_time():
+    """«сегодня в 6.30 вечера тест» должно стать 18:30 (PM-сдвиг)."""
+    from bot_parsers import _parse_natural_regex
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    args = ['сегодня', 'в', '6.30', 'вечера', 'тест']
+    dt, text = _parse_natural_regex(args, default_text="", require_text=True, user_tz=tz)
+    assert dt.hour == 18, f"expected 18:30, got {dt.hour:02d}:{dt.minute:02d}"
+    assert dt.minute == 30
+    assert text == "тест", f"text={text!r}"
+
+
+def test_regression_evening_colon_time():
+    """«сегодня в 6:30 вечера тест» (двоеточие) — тоже 18:30."""
+    from bot_parsers import _parse_natural_regex
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    args = ['сегодня', 'в', '6:30', 'вечера', 'тест']
+    dt, text = _parse_natural_regex(args, default_text="", require_text=True, user_tz=tz)
+    assert dt.hour == 18
+    assert dt.minute == 30
+    assert text == "тест"
+
+
+def test_regression_morning_colon_time():
+    """«сегодня в 6:30 утра тест» — должно остаться 06:30 (AM)."""
+    from bot_parsers import _parse_natural_regex
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    args = ['сегодня', 'в', '6:30', 'утра', 'тест']
+    dt, text = _parse_natural_regex(args, default_text="", require_text=True, user_tz=tz)
+    assert dt.hour == 6
+    assert dt.minute == 30
+    assert text == "тест"

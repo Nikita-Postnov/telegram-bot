@@ -210,7 +210,10 @@ def normalize_args_optional_at(args: list[str]) -> list[str]:
     out = list(args)
     scan_upto = min(3, len(out) - 1)
     for i in range(scan_upto):
-        if (RE_AT_RU.match(out[i]) or RE_AT_EN.match(out[i])) and _looks_like_time_token(out[i + 1]):
+        # Trailing запятые/точки от голосового распознавания: "14:00," → "14:00"
+        candidate = out[i + 1].rstrip(",.;!?")
+        if (RE_AT_RU.match(out[i]) or RE_AT_EN.match(out[i])) and _looks_like_time_token(candidate):
+            out[i + 1] = candidate
             del out[i]
             break
     return out
