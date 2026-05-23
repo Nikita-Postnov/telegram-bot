@@ -412,10 +412,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         logging.info("cb shift | id=%s chat_id=%s user_id=%s delta=%s ok=%s", rid, chat_id, user_id, delta, ok)
 
+        # После сдвига времени отправляем /list (не /list_all): новое сообщение
+        # со списком текущей темы, карточка напоминания остаётся в чате.
         try:
-            await _refresh_list_in_message(q, db, chat_id, scope_tid, tz=user_tz)
-        except TelegramError:
-            pass
+            from list_handlers import cmd_list
+            await cmd_list(update, context)
+        except Exception as _e:
+            logging.warning("refresh list after shift failed: %r", _e)
         return
 
 
