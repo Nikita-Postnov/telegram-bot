@@ -683,16 +683,13 @@ def _fmt_dt(m: float, s: float) -> str:
 
 
 def _waypoint_text(p: dict) -> str:
-    """Текст waypoint'а для deeplink-карт: адрес если есть, иначе 'lat,lon'.
-
-    Yandex и Google принимают в качестве точки маршрута как координаты, так и
-    адрес-строку (которую они геокодят сами). При наличии адреса карта подпишет
-    точку нормальным адресом вместо auto-label reverse-geocoder'а от координат.
+    """Координаты для deeplink-карт. Address текст в rtext не используем:
+    мобильное приложение Yandex Maps ломается на текстовых waypoints с
+    запятыми ("Ногинск, 2-я улица...") — точка A теряется и маршрут не
+    строится. Координаты надёжны на всех платформах; auto-label генерится
+    самим Yandex'ом через reverse-geocode (на вебе подпись приличная,
+    на мобиле — стандартная).
     """
-    addr = (p.get("address") or "").strip()
-    if addr:
-        # '~' — разделитель waypoint'ов в Yandex rtext; на всякий случай чистим
-        return addr.replace("~", " ")
     return f"{p['lat']:.6f},{p['lon']:.6f}"
 
 

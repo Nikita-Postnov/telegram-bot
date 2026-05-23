@@ -82,19 +82,55 @@ def set_place_radius(user_id: int, name: str, radius_m: int) -> bool:
 
 
 def list_places(user_id: int) -> list[dict]:
+    """Список точек user'a с догрузкой алиасов одним запросом."""
     conn = _conn()
     try:
         rows = conn.execute(
             "SELECT id, name, lat, lon, address, radius_m FROM places WHERE user_id = ? ORDER BY name",
             (user_id,),
         ).fetchall()
-        return [{"id": r[0], "name": r[1], "lat": r[2], "lon": r[3], "address": r[4], "radius_m": r[5]} for r in rows]
+        places = [
+            {"id": r[0], "name": r[1], "lat": r[2], "lon": r[3],
+             "address": r[4], "radius_m": r[5], "aliases": []}
+            for r in rows
+        ]
+        if not places:
+            return places
+        place_ids = [p["id"] for p in places]
+        placeholders = ",".join("?" * len(place_ids))
+        alias_rows = conn.execute(
+            f"SELECT place_id, alias FROM place_aliases "
+            f"WHERE place_id IN ({placeholders}) ORDER BY alias",
+            place_ids,
+        ).fetchall()
+        aliases_by_place: dict = {}
+        for pid, alias in alias_rows:
+            aliases_by_place.setdefault(pid, []).append(alias)
+        for p in places:
+            p["aliases"] = aliases_by_place.get(p["id"], [])
+        return places
     finally:
         conn.close()
 
 
+def _lemma_normalize(s: str) -> str:
+    """Лемматизированная форма строки для поиска по алиасам.
+
+    «домой» → «дом», «работа» → «работа», «моя работа» → «мой работа».
+    Lazy import lemma_utils, чтобы не блочить старт бота на инициализации pymorphy3.
+    """
+    s = (s or "").strip().lower()
+    if not s:
+        return ""
+    try:
+        from lemma_utils import lemmatize_text
+        return " ".join(lemmatize_text(s))
+    except Exception:
+        return s
+
+
 def find_place(user_id: int, name: str) -> dict | None:
-    """Найти место по имени (точное совпадение, регистронезависимо).
+    """Найти место по имени (точно, case-insensitive) либо по алиасу (лемматизированно).
     SQLite LOWER() не работает с кириллицей — фильтруем в Python."""
     conn = _conn()
     try:
@@ -103,8 +139,26 @@ def find_place(user_id: int, name: str) -> dict | None:
             "SELECT id, name, lat, lon, address, radius_m FROM places WHERE user_id = ?",
             (user_id,),
         ).fetchall()
+        # 1) Точное совпадение имени
         for row in rows:
             if row[1].strip().lower() == target:
+                return {"id": row[0], "name": row[1], "lat": row[2], "lon": row[3], "address": row[4], "radius_m": row[5]}
+        # 2) По лемматизированному алиасу
+        query_lemma = _lemma_normalize(name)
+        if not query_lemma or not rows:
+            return None
+        place_ids = [r[0] for r in rows]
+        placeholders = ",".join("?" * len(place_ids))
+        alias_rows = conn.execute(
+            f"SELECT place_id FROM place_aliases "
+            f"WHERE place_id IN ({placeholders}) AND alias_lemma = ? LIMIT 1",
+            place_ids + [query_lemma],
+        ).fetchall()
+        if not alias_rows:
+            return None
+        pid = alias_rows[0][0]
+        for row in rows:
+            if row[0] == pid:
                 return {"id": row[0], "name": row[1], "lat": row[2], "lon": row[3], "address": row[4], "radius_m": row[5]}
         return None
     finally:
@@ -126,20 +180,104 @@ def update_place(user_id: int, name: str, lat: float, lon: float) -> bool:
 
 
 def delete_place(user_id: int, name: str) -> bool:
+    """Удаляет точку и все её алиасы. SQLite FK CASCADE требует включения
+    PRAGMA foreign_keys=ON на каждом подключении — делаем явно для надёжности."""
     conn = _conn()
     try:
-        cur = conn.execute(
-            "DELETE FROM places WHERE id = ?",
-            (_find_place_id(conn, user_id, name) or -1,),
-        )
+        place_id = _find_place_id(conn, user_id, name)
+        if not place_id:
+            return False
+        conn.execute("DELETE FROM place_aliases WHERE place_id = ?", (place_id,))
+        cur = conn.execute("DELETE FROM places WHERE id = ?", (place_id,))
         conn.commit()
         return cur.rowcount > 0
     finally:
         conn.close()
 
 
+# ───── Aliases CRUD ─────
+
+def add_alias(user_id: int, name: str, alias: str) -> tuple[bool, str]:
+    """Добавить алиас к точке. Возвращает (ok, message)."""
+    alias = (alias or "").strip()
+    if not alias:
+        return False, "Алиас не может быть пустым"
+    alias_lemma = _lemma_normalize(alias)
+    if not alias_lemma:
+        return False, "Не удалось лемматизировать алиас"
+    conn = _conn()
+    try:
+        place_id = _find_place_id(conn, user_id, name)
+        if not place_id:
+            return False, f"Точка «{name}» не найдена"
+        # Конфликт: лемма уже привязана к другой точке этого user-а
+        conflict = conn.execute(
+            "SELECT p.name FROM place_aliases a JOIN places p ON p.id = a.place_id "
+            "WHERE p.user_id = ? AND a.alias_lemma = ? AND p.id != ? LIMIT 1",
+            (user_id, alias_lemma, place_id),
+        ).fetchone()
+        if conflict:
+            return False, f"Алиас «{alias}» уже привязан к «{conflict[0]}»"
+        # Конфликт: лемма совпадает с именем другой точки
+        other_names = conn.execute(
+            "SELECT name FROM places WHERE user_id = ? AND id != ?",
+            (user_id, place_id),
+        ).fetchall()
+        for (other_name,) in other_names:
+            if _lemma_normalize(other_name) == alias_lemma:
+                return False, f"Алиас совпадает с именем другой точки «{other_name}»"
+        try:
+            conn.execute(
+                "INSERT INTO place_aliases (place_id, alias, alias_lemma, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (place_id, alias, alias_lemma, int(time.time())),
+            )
+            conn.commit()
+            return True, f"Алиас «{alias}» добавлен к «{name}»"
+        except sqlite3.IntegrityError:
+            return False, f"Алиас «{alias}» уже есть у точки «{name}»"
+    finally:
+        conn.close()
+
+
+def del_alias(user_id: int, name: str, alias: str) -> tuple[bool, str]:
+    alias = (alias or "").strip()
+    if not alias:
+        return False, "Укажи алиас для удаления"
+    alias_lemma = _lemma_normalize(alias)
+    conn = _conn()
+    try:
+        place_id = _find_place_id(conn, user_id, name)
+        if not place_id:
+            return False, f"Точка «{name}» не найдена"
+        cur = conn.execute(
+            "DELETE FROM place_aliases WHERE place_id = ? AND alias_lemma = ?",
+            (place_id, alias_lemma),
+        )
+        conn.commit()
+        if cur.rowcount > 0:
+            return True, f"Алиас «{alias}» удалён из «{name}»"
+        return False, f"Алиас «{alias}» не найден у «{name}»"
+    finally:
+        conn.close()
+
+
+def _split_name_and_extras(user_id: int, args: list[str]) -> tuple[str | None, list[str]]:
+    """Smart parsing: пробует разделить args на (name, extras), где name —
+    реально существующая точка. Имя может быть многословным («Дом в Ногинске»).
+    Идём от самого длинного варианта к самому короткому."""
+    for split in range(len(args), 0, -1):
+        name_candidate = " ".join(args[:split]).strip()
+        if find_place(user_id, name_candidate):
+            return name_candidate, args[split:]
+    return None, args
+
+
 # ─── Nominatim (OpenStreetMap) поиск через proxychains+curl ───
 # ─── Async-обёртки для вызова из command-хендлеров ───
+async def add_alias_async(*a, **kw): return await asyncio.to_thread(add_alias, *a, **kw)
+async def del_alias_async(*a, **kw): return await asyncio.to_thread(del_alias, *a, **kw)
+async def split_name_and_extras_async(*a, **kw): return await asyncio.to_thread(_split_name_and_extras, *a, **kw)
 async def add_place_async(*a, **kw): return await asyncio.to_thread(add_place, *a, **kw)
 async def list_places_async(*a, **kw): return await asyncio.to_thread(list_places, *a, **kw)
 async def find_place_async(*a, **kw): return await asyncio.to_thread(find_place, *a, **kw)
@@ -200,19 +338,120 @@ async def cmd_places(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     lines = [f"📍 <b>Твои места ({len(places)}):</b>\n"]
     for p in places:
         addr = f"\n   {p['address']}" if p["address"] else ""
-        lines.append(f"• <b>{p['name']}</b> — {p['lat']:.4f}, {p['lon']:.4f} · 🎯 {p.get('radius_m') or 200}м{addr}")
-    lines.append(f"\nУдалить: <code>/place_del имя</code>")
+        aliases = p.get("aliases") or []
+        alias_line = f"\n   🔖 {', '.join(aliases)}" if aliases else ""
+        lines.append(
+            f"• <b>{p['name']}</b> — {p['lat']:.4f}, {p['lon']:.4f} "
+            f"· 🎯 {p.get('radius_m') or 200}м{addr}{alias_line}"
+        )
+    lines.append(f"\nАлиас: <code>/place_alias имя синоним [син2 ...]</code>")
+    lines.append(f"Удалить: <code>/place_del имя</code>")
     await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+# ───── /place_alias и /place_alias_del ─────
+
+async def cmd_place_alias(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Добавить один или несколько алиасов к существующей точке.
+    Имя точки может быть многословным — бот сам определит границу через smart-split."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    args = context.args or []
+    if len(args) < 2:
+        await update.message.reply_text(
+            "Использование: <code>/place_alias имя синоним [синоним2 ...]</code>\n"
+            "Пример: <code>/place_alias Дом в Ногинске домой дом</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    name, aliases = await split_name_and_extras_async(user_id, args)
+    if name is None or not aliases:
+        await update.message.reply_text(
+            "Не удалось определить имя точки. Проверь её существование через /places."
+        )
+        return
+    results = []
+    for alias in aliases:
+        ok, msg = await add_alias_async(user_id, name, alias)
+        results.append(("✅ " if ok else "❌ ") + msg)
+    await update.message.reply_text("\n".join(results))
+
+
+async def cmd_place_alias_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Удалить конкретный алиас у точки."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    args = context.args or []
+    if len(args) < 2:
+        await update.message.reply_text(
+            "Использование: <code>/place_alias_del имя синоним</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    name, aliases = await split_name_and_extras_async(user_id, args)
+    if name is None or len(aliases) != 1:
+        await update.message.reply_text(
+            "Команда удаляет один алиас за раз.\n"
+            "Пример: <code>/place_alias_del Дом в Ногинске домой</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    ok, msg = await del_alias_async(user_id, name, aliases[0])
+    await update.message.reply_text(("✅ " if ok else "❌ ") + msg)
 
 
 # ───── Reverse-geocode helper для confirmation UX ─────
 
-async def _reverse_geocode_address(lat: float, lon: float) -> str | None:
-    """Реверс координат → 'Город, улица, дом' либо None.
+async def _dadata_reverse(lat: float, lon: float) -> str | None:
+    """Reverse-geocode через DaData (приоритет для РФ).
 
-    Photon first (без квоты, OSM-based, в РФ работает прилично), Pelias fallback
-    через ORS key. Кэш не нужен — /place_add вызывается редко.
+    Точнее Photon/Pelias для российских адресов: правильный муниципалитет
+    + улица + дом + корпус/строение. Лимит free 10k запросов/день.
+    Ключ читается из Data/dadata_key.txt — если файла нет, функция вернёт None.
     """
+    try:
+        key_path = Path("/root/telegram_bot/Data/dadata_key.txt")
+        if not key_path.exists():
+            return None
+        api_key = key_path.read_text().strip()
+        if not api_key:
+            return None
+        url = "https://suggestions.dadata.ru/suggestions/api/4_1/rs/geolocate/address"
+        headers = {
+            "Authorization": f"Token {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        payload = {"lat": lat, "lon": lon, "count": 1}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.post(url, headers=headers, json=payload)
+            r.raise_for_status()
+            data = r.json()
+        suggestions = data.get("suggestions", [])
+        if suggestions:
+            value = suggestions[0].get("value")
+            if value:
+                return value
+    except Exception as e:
+        log.warning("dadata reverse failed: %r", e)
+    return None
+
+
+async def _reverse_geocode_address(lat: float, lon: float) -> str | None:
+    """Реверс координат → строковый адрес.
+
+    Приоритет геокодеров:
+    1. DaData (precise для РФ, 10k/день free) — если есть ключ.
+    2. Photon (free, OSM-based, мир) — fallback.
+    3. Pelias через ORS key — последний шанс.
+    """
+    # 1) DaData first (best for RU)
+    result = await _dadata_reverse(lat, lon)
+    if result:
+        return result
+
     # 1) Photon
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -319,22 +558,36 @@ async def cmd_place_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         lat = reply.location.latitude
         lon = reply.location.longitude
 
-    # Вариант 2: /place_add имя lat,lon
+    # Вариант 2: /place_add имя lat,lon (с пробелом или без)
     elif len(args) >= 2:
-        coords_str = args[-1]
-        if "," in coords_str:
+        # Пробуем 2 варианта: последний arg как "lat,lon" ИЛИ последние два как "lat,"+"lon"
+        candidates = [(args[-1], args[:-1])]
+        if len(args) >= 3:
+            joined = args[-2] + args[-1]  # "55.5," + "37.5" → "55.5,37.5"
+            candidates.insert(0, (joined, args[:-2]))
+        parsed = False
+        for coords_str, name_parts in candidates:
+            if "," not in coords_str:
+                continue
             try:
                 lat_s, lon_s = coords_str.split(",", 1)
                 _lat = float(lat_s.strip())
                 _lon = float(lon_s.strip())
                 if not (-90 <= _lat <= 90 and -180 <= _lon <= 180):
-                    raise ValueError("Координаты вне диапазона")
-                name = " ".join(args[:-1]).strip()
+                    continue
+                _name = " ".join(name_parts).strip()
+                if not _name:
+                    continue
+                name = _name
                 lat = _lat
                 lon = _lon
-            except ValueError as e:
-                await update.message.reply_text(f"\u274c Не понял координаты: {e}")
-                return
+                parsed = True
+                break
+            except ValueError:
+                continue
+        if not parsed and any("," in a for a in args[-2:]):
+            await update.message.reply_text("\u274c Не понял координаты. Формат: 55.7558,37.6173")
+            return
 
     if name is None or lat is None or lon is None:
         await update.message.reply_text(
@@ -614,6 +867,8 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("place_edit", cmd_place_edit))
     app.add_handler(CommandHandler("place_radius", cmd_place_radius))
     app.add_handler(CommandHandler("place_search", cmd_place_search))
+    app.add_handler(CommandHandler("place_alias", cmd_place_alias))
+    app.add_handler(CommandHandler("place_alias_del", cmd_place_alias_del))
     # Inline-кнопки + FSM для подтверждения адреса в /place_add
     app.add_handler(
         CallbackQueryHandler(on_place_add_callback, pattern=r"^pa:"),
@@ -623,4 +878,4 @@ def setup(app: Application) -> None:
         MessageHandler(filters.TEXT & ~filters.COMMAND, on_place_add_address_message),
         group=-1,
     )
-    log.info("places_addon | registered: /places /place_add /place_edit /place_del /place_search")
+    log.info("places_addon | registered: /places /place_add /place_edit /place_del /place_search /place_alias /place_alias_del")
