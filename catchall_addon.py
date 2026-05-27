@@ -11,6 +11,7 @@ try:
 except ImportError:
     _HAS_COPY = False
 from telegram.ext import ContextTypes, MessageHandler, filters, CallbackQueryHandler
+from telegram.error import BadRequest
 
 logger = logging.getLogger(__name__)
 
@@ -92,11 +93,24 @@ async def _save_as_note(update, context, text):
         InlineKeyboardButton("🗑 Удалить", callback_data=f"catchall_del:{new_id}")
     ]])
     preview = _esc(text[:60]) + ("…" if len(text) > 60 else "")
-    await update.message.reply_text(
-        f"📝 Заметка:\n<i>{preview}</i>",
-        parse_mode="HTML",
-        reply_markup=keyboard,
-    )
+    try:
+        await update.message.reply_text(
+            f"📝 Заметка:\n<i>{preview}</i>",
+            parse_mode="HTML",
+            reply_markup=keyboard,
+        )
+    except BadRequest as e:
+        if "Message to be replied not found" in str(e):
+            # Оригинал удалён за время сохранения — отправим без reply
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text=f"📝 Заметка:\n<i>{preview}</i>",
+                parse_mode="HTML",
+                reply_markup=keyboard,
+                message_thread_id=getattr(update.message, "message_thread_id", None),
+            )
+        else:
+            raise
 
 
 async def _save_as_todo(update, context, text):
@@ -156,6 +170,13 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "💱 Курсы", "🤖 GPT", "📊 Статистика",
         "🎮 Игра", "⏱ Таймер", "🧮 Калькулятор",
     }
+    # Динамический список лейблов quickmenu (актуален после любых переименований)
+    try:
+        from quickmenu_addon import BUTTON_TO_ACTION as _QM_BTA
+        if update.message.text.strip() in _QM_BTA:
+            return
+    except Exception:
+        pass
     if update.message.text.strip() in IGNORED_TEXTS:
         return
 
@@ -195,6 +216,11 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if pending_keys:
         return
 
+    # В групповом топике reply на чужое сообщение — диалоговый контекст, не заметка
+    if update.message.is_topic_message and update.message.reply_to_message:
+        rt_from = getattr(update.message.reply_to_message, "from_user", None)
+        if rt_from and rt_from.id != context.bot.id:
+            return
     # AI классификация
     result = await _classify(text)
     msg_type = result.get("type", "note")

@@ -321,6 +321,8 @@ def build_app(token: str) -> Application:
     code_addon.setup(app)
     import photo_edit_addon
     photo_edit_addon.setup(app)
+    import photo_addon
+    photo_addon.setup(app)
     import admin_addon
     admin_addon.register(app)
     import voice_delete_addon

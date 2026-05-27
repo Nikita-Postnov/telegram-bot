@@ -97,6 +97,54 @@ def _days_until(day: int, month: int, tz: ZoneInfo) -> int:
 
 # ── Команды ───────────────────────────────────────────────────────────────────
 
+_morph_instance = None
+
+
+def _normalize_birthday_name(name: str) -> str:
+    """Преобразовать ФИО в формат "ДР <Genitive>". Если уже с префиксом — оставить.
+
+    "Илья Михалин" → "ДР Ильи Михалина"
+    "ДР Иван" → "ДР Иван" (не трогаем)
+    "Петр Сидоров 27" → "ДР Петра Сидорова 27" (если число случайно осталось — тоже склоним; safe)
+    """
+    s = (name or "").strip()
+    if not s:
+        return s
+    low = s.lower()
+    # Уже с префиксом ДР — не трогаем
+    if low.startswith("др ") or low.startswith("д.р.") or low.startswith("др_") or low == "др":
+        return s
+    # Lazy-init MorphAnalyzer (тяжёлая модель ~10MB, кэшируем как singleton)
+    global _morph_instance
+    if _morph_instance is None:
+        try:
+            import pymorphy3
+            _morph_instance = pymorphy3.MorphAnalyzer()
+        except Exception:
+            return f"ДР {s}"
+    morph = _morph_instance
+    out_words = []
+    for w in s.split():
+        try:
+            variants = morph.parse(w)
+            # Приоритет — Surn/Name/Patr (pymorphy3 default иногда ловит как краткое прил.)
+            chosen = next(
+                (v for v in variants if any(t in str(v.tag) for t in ("Surn", "Name", "Patr"))),
+                variants[0],
+            )
+            inflected = chosen.inflect({"gent"})
+            if inflected and inflected.word:
+                new_w = inflected.word
+                if w[0].isupper():
+                    new_w = new_w.capitalize()
+                out_words.append(new_w)
+            else:
+                out_words.append(w)
+        except Exception:
+            out_words.append(w)
+    return "ДР " + " ".join(out_words)
+
+
 async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/birthday_add Имя ДД.ММ или ДД.ММ.ГГГГ"""
     user_id = update.effective_user.id
@@ -105,7 +153,7 @@ async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     args = context.args or []
     if not args:
-        await update.message.reply_text(
+        await (update.message or update.effective_message).reply_text(
             "Использование:\n"
             "/birthday_add Иван 15.03\n"
             "/birthday_add Иван Иванов 15.03\n"
@@ -136,14 +184,15 @@ async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         date_str = f"{_day:02d}.{_month:02d}" + (f".{_year}" if _year else "")
         name = full_text[:ru_match.start()].strip()
         if not name:
-            await update.message.reply_text("Не указано имя.")
+            await (update.message or update.effective_message).reply_text("Не указано имя.")
             return
+        name = _normalize_birthday_name(name)
         date_match = re.search(r"(\d{1,2}\.\d{1,2}(?:\.\d{4})?)\s*$", name + " " + date_str)
 
     if not ru_match:
         date_match = re.search(r"(\d{1,2}\.\d{1,2}(?:\.\d{4})?)\s*$", full_text)
     if not date_match:
-        await update.message.reply_text(
+        await (update.message or update.effective_message).reply_text(
             "Не найдена дата. Пример:\n"
             "/birthday_add Иван Иванов 15.03\n"
             "/birthday_add Папа 01.01.1960"
@@ -152,8 +201,9 @@ async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     date_str = date_match.group(1).strip()
     name     = full_text[:date_match.start()].strip()
     if not name:
-        await update.message.reply_text("Не указано имя.")
+        await (update.message or update.effective_message).reply_text("Не указано имя.")
         return
+    name = _normalize_birthday_name(name)
 
     # Парсим дату
     birth_year = None
@@ -162,23 +212,23 @@ async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         try:
             day, month = int(parts[0]), int(parts[1])
         except ValueError:
-            await update.message.reply_text("Неверный формат даты. Пример: 15.03 или 15.03.1990")
+            await (update.message or update.effective_message).reply_text("Неверный формат даты. Пример: 15.03 или 15.03.1990")
             return
     elif len(parts) == 3:
         try:
             day, month, birth_year = int(parts[0]), int(parts[1]), int(parts[2])
         except ValueError:
-            await update.message.reply_text("Неверный формат даты. Пример: 15.03.1990")
+            await (update.message or update.effective_message).reply_text("Неверный формат даты. Пример: 15.03.1990")
             return
     else:
-        await update.message.reply_text("Неверный формат даты. Пример: 15.03 или 15.03.1990")
+        await (update.message or update.effective_message).reply_text("Неверный формат даты. Пример: 15.03 или 15.03.1990")
         return
 
     # Проверяем корректность
     try:
         date(2000, month, day)  # проверка месяца и дня
     except ValueError:
-        await update.message.reply_text(f"Некорректная дата: {day}.{month}")
+        await (update.message or update.effective_message).reply_text(f"Некорректная дата: {day}.{month}")
         return
 
     # Создаём напоминание через БД
@@ -248,7 +298,7 @@ async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         else:
             when_str = f"через {days_left} дней"
 
-        await update.message.reply_text(
+        await (update.message or update.effective_message).reply_text(
             f"🎂 Добавлен день рождения!\n"
             f"Имя: {name}\n"
             f"Дата: {day} {MONTHS_RU[month]}"
@@ -257,7 +307,7 @@ async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             f"Напоминание #{rid} создано — буду напоминать каждый год в 07:00"
         )
     else:
-        await update.message.reply_text("❌ БД недоступна.")
+        await (update.message or update.effective_message).reply_text("❌ БД недоступна.")
 
 
 MONTH_NAMES_RU = {
@@ -292,7 +342,7 @@ async def cmd_birthdays(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     birthdays = _load()
     if not birthdays:
-        await update.message.reply_text(
+        await (update.message or update.effective_message).reply_text(
             "Дней рождения нет.\n"
             "Добавить: /birthday_add Иван 15.03"
         )
@@ -301,7 +351,7 @@ async def cmd_birthdays(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if filter_month:
         birthdays = [b for b in birthdays if b.get("month") == filter_month]
         if not birthdays:
-            await update.message.reply_text(f"В {MONTHS_RU[filter_month]} дней рождения нет.")
+            await (update.message or update.effective_message).reply_text(f"В {MONTHS_RU[filter_month]} дней рождения нет.")
             return
 
     tz = TZ
@@ -364,7 +414,7 @@ async def cmd_birthdays(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         lines.append(f"• {name}{age_str} — {when}")
         lines += remind_info
 
-    await update.message.reply_text("\n".join(lines))
+    await (update.message or update.effective_message).reply_text("\n".join(lines))
 
 
 async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -375,7 +425,7 @@ async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     name = " ".join(context.args or []).strip()
     if not name:
-        await update.message.reply_text("Использование: /birthday_del Иван")
+        await (update.message or update.effective_message).reply_text("Использование: /birthday_del Иван")
         return
 
     birthdays = _load()
@@ -384,7 +434,7 @@ async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     birthdays = [b for b in birthdays if b["name"].lower() != name.lower()]
 
     if len(birthdays) == before:
-        await update.message.reply_text(f"День рождения «{name}» не найден.")
+        await (update.message or update.effective_message).reply_text(f"День рождения «{name}» не найден.")
         return
 
     _save(birthdays)
@@ -405,7 +455,7 @@ async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         except Exception as e:
             log.exception("birthday_del db cleanup: %r", e)
 
-    await update.message.reply_text(f"🗑 День рождения «{name}» удалён.")
+    await (update.message or update.effective_message).reply_text(f"🗑 День рождения «{name}» удалён.")
 
 
 
@@ -423,7 +473,7 @@ async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     args = context.args or []
     if not args:
-        await update.message.reply_text(
+        await (update.message or update.effective_message).reply_text(
             "Использование:\n"
             "/birthday_edit Иван имя=Ваня\n"
             "/birthday_edit ДР Мартышки имя=ДР Андрея\n"
@@ -437,7 +487,7 @@ async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     full_text = " ".join(args).strip()
     field_match = _re.search(r"\s+(имя|дата)=", full_text)
     if not field_match:
-        await update.message.reply_text(
+        await (update.message or update.effective_message).reply_text(
             "Не найдены поля для изменения.\n"
             "Пример: /birthday_edit ДР Мартышки имя=ДР Андрея"
         )
@@ -448,7 +498,7 @@ async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     birthdays = _load()
     entry = next((b for b in birthdays if b["name"].lower() == old_name.lower()), None)
     if not entry:
-        await update.message.reply_text(f"День рождения «{old_name}» не найден.\nСписок: /birthdays")
+        await (update.message or update.effective_message).reply_text(f"День рождения «{old_name}» не найден.\nСписок: /birthdays")
         return
 
     # Парсим параметры
@@ -470,7 +520,7 @@ async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         try:
             date(2000, new_month, new_day)
         except ValueError:
-            await update.message.reply_text(f"Некорректная дата: {new_day}.{new_month:02d}")
+            await (update.message or update.effective_message).reply_text(f"Некорректная дата: {new_day}.{new_month:02d}")
             return
         old_date = f"{entry['day']}.{entry['month']:02d}"
         entry["day"]   = new_day
@@ -478,7 +528,7 @@ async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         changes.append(f"дата: {old_date} → {new_day}.{new_month:02d}")
 
     if not changes:
-        await update.message.reply_text(
+        await (update.message or update.effective_message).reply_text(
             "Не удалось распознать что менять.\n"
             "Пример: /birthday_edit Иван имя=Ваня дата=20.05"
         )
@@ -518,7 +568,7 @@ async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await wake_poller(context.application)
 
     changes_str = "\n".join(f"  • {c}" for c in changes)
-    await update.message.reply_text(
+    await (update.message or update.effective_message).reply_text(
         f"✅ День рождения обновлён:\n{changes_str}\n\n"
         f"Теперь: {entry['name']} — {entry['day']} {MONTHS_RU[entry['month']]}"
     )
@@ -538,7 +588,7 @@ async def cmd_birthday_remind(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     args = context.args or []
     if len(args) < 2:
-        await update.message.reply_text(
+        await (update.message or update.effective_message).reply_text(
             "Использование:\n"
             "/birthday_remind Иван 3 — за 3 дня в 08:00\n"
             "/birthday_remind Иван 7 10:00 — за 7 дней в 10:00\n"
@@ -561,21 +611,21 @@ async def cmd_birthday_remind(update: Update, context: ContextTypes.DEFAULT_TYPE
     # Ищем число дней (последнее число)
     days_match = re.search(r"(\d+)\s*$", full_text)
     if not days_match:
-        await update.message.reply_text("Не найдено количество дней. Пример: /birthday_remind Иван 3")
+        await (update.message or update.effective_message).reply_text("Не найдено количество дней. Пример: /birthday_remind Иван 3")
         return
 
     days_before = int(days_match.group(1))
     name        = full_text[:days_match.start()].strip()
 
     if not name:
-        await update.message.reply_text("Не указано имя.")
+        await (update.message or update.effective_message).reply_text("Не указано имя.")
         return
 
     # Находим день рождения
     birthdays = _load()
     entry = next((b for b in birthdays if b["name"].lower() == name.lower()), None)
     if not entry:
-        await update.message.reply_text(
+        await (update.message or update.effective_message).reply_text(
             f"День рождения «{name}» не найден.\n"
             f"Список: /birthdays"
         )
@@ -651,7 +701,7 @@ async def cmd_birthday_remind(update: Update, context: ContextTypes.DEFAULT_TYPE
         else:
             when = f"через {days_left} дней"
 
-        await update.message.reply_text(
+        await (update.message or update.effective_message).reply_text(
             f"✅ Напоминание #{rid} создано!\n"
             f"👤 {name} — {day} {MONTHS_RU[month]}\n"
             f"⏰ За {days_before} дн. в {notify_time}\n"
@@ -659,7 +709,7 @@ async def cmd_birthday_remind(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
         log.info("birthday_remind | id=%s user=%s name=%s days_before=%s", rid, user_id, name, days_before)
     else:
-        await update.message.reply_text("❌ БД недоступна.")
+        await (update.message or update.effective_message).reply_text("❌ БД недоступна.")
 
 # ── Регистрация ───────────────────────────────────────────────────────────────
 
