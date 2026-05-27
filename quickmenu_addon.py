@@ -6,24 +6,27 @@ from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandl
 
 log = logging.getLogger(__name__)
 
-# Кнопки — 3 ряда по 3
+# Кнопки — 3 ряда по 4
 QUICK_BUTTONS = [
-    [KeyboardButton("🔔 Напомнить"), KeyboardButton("📋 Напоминания"), KeyboardButton("🌤 Погода")],
-    [KeyboardButton("💱 Курсы"),    KeyboardButton("🤖 GPT"),          KeyboardButton("📊 Статистика")],
-    [KeyboardButton("🎮 Игра"),     KeyboardButton("⏱ Таймер"),        KeyboardButton("🧮 Калькулятор")],
+    [KeyboardButton("🔔 Напом"),  KeyboardButton("📋 Список"), KeyboardButton("📝 Заметки"),     KeyboardButton("✅ Задачи")],
+    [KeyboardButton("🗺 Маршрут"),    KeyboardButton("📍 Места"),       KeyboardButton("🌤 Погода"),     KeyboardButton("💱 Курсы")],
+    [KeyboardButton("🤖 GPT"),        KeyboardButton("⏱ Таймер"),       KeyboardButton("🧮 Счёт"), KeyboardButton("📊 Стат")],
 ]
 
-# Маппинг текста кнопки → что подставить
+# Маппинг текста кнопки → action
 BUTTON_TO_ACTION = {
-    "🔔 Напомнить":    "hint_rem",      # подсказка — напиши что напомнить
-    "📋 Напоминания":  "cmd_list",
+    "🔔 Напом":    "hint_rem",
+    "📋 Список":  "cmd_list",
+    "📝 Заметки":      "cmd_notes",
+    "✅ Задачи":        "cmd_todo",
+    "🗺 Маршрут":      "hint_route",
+    "📍 Места":        "cmd_places",
     "🌤 Погода":       "cmd_weather",
     "💱 Курсы":         "cmd_rate",
     "🤖 GPT":           "hint_gpt",
-    "📊 Статистика":   "cmd_stats",
-    "🎮 Игра":         "cmd_game",
     "⏱ Таймер":        "hint_timer",
-    "🧮 Калькулятор":  "hint_calc",
+    "🧮 Счёт":  "hint_calc",
+    "📊 Стат":   "cmd_stats",
 }
 
 
@@ -117,6 +120,36 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 await update.message.reply_text("❌ /game недоступен")
                 return
         await cmd_game(update, context)
+    elif action == "cmd_notes":
+        context.args = []
+        try:
+            from notes_addon import cmd_notes
+            await cmd_notes(update, context)
+        except Exception as e:
+            await update.message.reply_text(f"❌ /notes недоступен: {e}")
+    elif action == "cmd_todo":
+        context.args = []
+        try:
+            from todo_addon import cmd_todo
+            await cmd_todo(update, context)
+        except Exception as e:
+            await update.message.reply_text(f"❌ /todo недоступен: {e}")
+    elif action == "cmd_places":
+        context.args = []
+        try:
+            from places_addon import cmd_places
+            await cmd_places(update, context)
+        except Exception as e:
+            await update.message.reply_text(f"❌ /places недоступен: {e}")
+    elif action == "hint_route":
+        await update.message.reply_text(
+            "🗺 Построй маршрут:\n"
+            "  /route Дом to Работа\n"
+            "  /route Москва to Подольск\n"
+            "  /route домой to офис  (с алиасами и падежами)\n"
+            "\n"
+            "Разделители: to, до, \u2192, ->, ;"
+        )
     # В группе после выполнения удаляем сообщение пользователя
     if delete_in_group:
         try:

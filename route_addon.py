@@ -216,6 +216,9 @@ def _is_address_query(s: str) -> bool:
         return True
     if _re.search(r"\bдом\s+\d", s_lower, _re.UNICODE):
         return True
+    # Слово (3+ букв) + число — "Тверская 1", "Доброслободская 5 стр 2", "Революции 1905"
+    if _re.search(r"\b[а-яё][а-яё-]{2,}\s+\d", s_lower, _re.UNICODE):
+        return True
     return False
 
 
@@ -522,6 +525,79 @@ async def _pelias_search(query: str, limit: int = 5) -> list[dict]:
     return out
 
 
+async def _dadata_forward(query: str, limit: int = 5) -> list[dict]:
+    """DaData forward-geocoding — точнее Pelias/Photon на русских адресах.
+
+    /suggest/address (нужен только Token, не Secret). Free tier 10000/день.
+    Возвращает только candidates с geo_lat/geo_lon (regions/cities без точки отбрасываем)."""
+    try:
+        key = Path("/root/telegram_bot/Data/dadata_key.txt").read_text(encoding="utf-8").strip()
+    except Exception:
+        return []
+    if not key:
+        return []
+    import httpx
+    normalized = _normalize_address(query)
+    if not normalized:
+        return []
+    cache_key = f"{normalized}|{limit}"
+    try:
+        import geocode_cache
+        cached = geocode_cache.get("dadata_fwd", cache_key)
+        if cached is not None:
+            log.debug("dadata_fwd cache hit: %r", normalized)
+            return cached
+    except Exception:
+        pass
+
+    url = "https://suggestions.dadata.ru/suggestions/api/4_1/rs/suggest/address"
+    headers = {
+        "Authorization": f"Token {key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": UA,
+    }
+    payload = {"query": normalized, "count": limit}
+    proxy = os.environ.get("ALL_PROXY")
+    out = []
+    try:
+        async with httpx.AsyncClient(proxy=proxy, timeout=10.0, headers=headers) as cli:
+            r = await cli.post(url, json=payload)
+            r.raise_for_status()
+            data = r.json()
+        for s in data.get("suggestions", []):
+            d = s.get("data") or {}
+            lat_raw = d.get("geo_lat")
+            lon_raw = d.get("geo_lon")
+            if not lat_raw or not lon_raw:
+                continue
+            try:
+                lat = float(lat_raw)
+                lon = float(lon_raw)
+            except (TypeError, ValueError):
+                continue
+            value = (s.get("value") or normalized).strip()
+            out.append({
+                "lat": lat,
+                "lon": lon,
+                "display": f"\U0001f3e0 {value[:80]}",
+                "osm_key": "building",
+                "osm_value": "house",
+                "type": "house",
+                "name": value,
+                "_source": "dadata",
+            })
+    except Exception as e:
+        log.warning("dadata_fwd %r failed: %r", query, e)
+    if out:
+        try:
+            import geocode_cache
+            geocode_cache.put("dadata_fwd", cache_key, out)
+        except Exception:
+            pass
+    return out
+
+
 async def _photon_search(query: str, limit: int = 5) -> list[dict]:
     """Двойной запрос: оригинал + '+ Москва' для коротких. Слив с дедупликацией."""
     queries = [query]
@@ -586,6 +662,13 @@ async def _resolve_options(user_id: int, name: str, context=None) -> tuple[list[
         log.warning("find_place: %r", e)
     # 1b. Адресный запрос → сначала Pelias (structured, лучше для русских адресов)
     if _is_address_query(name):
+        # DaData первичный — РФ-специализированный, точнее Pelias и Photon на структурированных адресах
+        dd_opts = await _dadata_forward(name, limit=5)
+        if dd_opts:
+            for o in dd_opts:
+                o["_score"] = _score_opt(o)
+            log.info("dadata hit for address %r: %d opts", name, len(dd_opts))
+            return dd_opts, True
         pelias_opts = await _pelias_search(name, limit=5)
         if pelias_opts:
             for o in pelias_opts:
@@ -693,6 +776,27 @@ def _waypoint_text(p: dict) -> str:
     return f"{p['lat']:.6f},{p['lon']:.6f}"
 
 
+def _google_dir(a: dict, b: dict, mode: str) -> str:
+    """Google Maps Directions deeplink. mode = driving|walking|bicycling|transit.
+    Android-приложение Google Maps уважает travelmode при intent-перехвате."""
+    return (
+        f"https://www.google.com/maps/dir/?api=1"
+        f"&origin={a['lat']:.6f},{a['lon']:.6f}"
+        f"&destination={b['lat']:.6f},{b['lon']:.6f}"
+        f"&travelmode={mode}"
+    )
+
+
+def _dgis(a: dict, b: dict, rstype: str) -> str:
+    """2GIS deeplink. Не перехватывается Яндекс.Навигатором, корректно открывает pedestrian/transit."""
+    # 2GIS использует lon,lat (порядок reversed от Яндекс). rstype = car|pedestrian|transit|bicycle.
+    return (
+        f"https://2gis.ru/routeSearch/rsType/{rstype}"
+        f"/from/{a['lon']:.6f},{a['lat']:.6f}"
+        f"/to/{b['lon']:.6f},{b['lat']:.6f}"
+    )
+
+
 def _yandex(a: dict, b: dict, rtt: str) -> str:
     from urllib.parse import quote
     pa = quote(_waypoint_text(a), safe=",")
@@ -730,8 +834,8 @@ async def _build_and_send(message, a: dict, b: dict):
 
     rows = [
         [InlineKeyboardButton("\U0001f697 Яндекс — авто", url=_yandex(a, b, "auto"))],
-        [InlineKeyboardButton("\U0001f68c Яндекс — общественный", url=_yandex(a, b, "mt"))],
-        [InlineKeyboardButton("\U0001f6b6 Яндекс — пешком", url=_yandex(a, b, "pd"))],
+        [InlineKeyboardButton("\U0001f68c Общественный", url=_google_dir(a, b, "transit"))],
+        [InlineKeyboardButton("\U0001f6b6 Пешком", url=_google_dir(a, b, "walking"))],
         [InlineKeyboardButton("\U0001f5fa Google Maps", url=_google(a, b, "driving"))],
     ]
     await message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(rows))
