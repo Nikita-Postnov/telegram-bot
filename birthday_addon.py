@@ -101,20 +101,27 @@ _morph_instance = None
 
 
 def _normalize_birthday_name(name: str) -> str:
-    """Преобразовать ФИО в формат "ДР <Genitive>". Если уже с префиксом — оставить.
+    """Преобразовывает ФИО в формат "ДР <Genitive>". Если уже с префиксом — оставить.
 
-    "Илья Михалин" → "ДР Ильи Михалина"
-    "ДР Иван" → "ДР Иван" (не трогаем)
-    "Петр Сидоров 27" → "ДР Петра Сидорова 27" (если число случайно осталось — тоже склоним; safe)
+    С стратегия: petrovich (алгоритмическое склонение ФИО) → fallback pymorphy3.
+    "Илья Михалин"   → "ДР Ильи Михалина"
+    "Анна Суровцева" → "ДР Анны Суровцевой"
+    "ДР Иван"        → "ДР Иван" (не трогаем)
+    Ворядок слов: 1=имя; 2=имя+фамилия; 3=имя+отчество+фамилия
     """
     s = (name or "").strip()
     if not s:
         return s
     low = s.lower()
-    # Уже с префиксом ДР — не трогаем
-    if low.startswith("др ") or low.startswith("д.р.") or low.startswith("др_") or low == "др":
+    # Если уже есть префикс ДР — склоняем то, что после негп
+    if low.startswith("др "):
+        rest = s[3:].strip()
+        if not rest:
+            return s
+        return _normalize_birthday_name(rest)
+    if low.startswith("д.р.") or low.startswith("др_") or low == "др":
         return s
-    # Lazy-init MorphAnalyzer (тяжёлая модель ~10MB, кэшируем как singleton)
+
     global _morph_instance
     if _morph_instance is None:
         try:
@@ -123,11 +130,81 @@ def _normalize_birthday_name(name: str) -> str:
         except Exception:
             return f"ДР {s}"
     morph = _morph_instance
+
+    # Определяем пол по`первому слову с тегом Name (через pymorphy3)
+    gender = None
+    for w in s.split():
+        for v in morph.parse(w):
+            tag = str(v.tag)
+            if "Name" in tag:
+                if "masc" in tag:
+                    gender = "male"
+                elif "femn" in tag:
+                    gender = "female"
+                break
+        if gender:
+            break
+
+    # --- petrovich: специализированное склонение ФИО ---
+    try:
+        from petrovich.main import Petrovich
+        from petrovich.enums import Case, Gender as PGender
+        p = Petrovich()
+        pg = PGender.FEMALE if gender == "female" else PGender.MALE
+
+        words = s.split()
+
+        def _pet(w, wtype):
+            try:
+                if wtype == "first":
+                    r = p.firstname(w, Case.GENITIVE, pg)
+                elif wtype == "last":
+                    r = p.lastname(w, Case.GENITIVE, pg)
+                else:
+                    r = p.middlename(w, Case.GENITIVE, pg)
+                return r if r else w
+            except Exception:
+                return w
+
+        if len(words) == 1:
+            r = _pet(words[0], "first")
+            if r == words[0]:
+                r = _pet(words[0], "last")
+            out = [r]
+        elif len(words) == 2:
+            out = [_pet(words[0], "first"), _pet(words[1], "last")]
+        elif len(words) == 3:
+            out = [_pet(words[0], "first"), _pet(words[1], "middle"), _pet(words[2], "last")]
+        else:
+            out = [_pet(words[0], "first")] + [_pet(w, "last") for w in words[1:]]
+
+        result = []
+        for orig, new in zip(words, out):
+            # Если petrovich не склонил слово — fallback pymorphy3
+            if new == orig:
+                try:
+                    variants = morph.parse(orig)
+                    chosen = next(
+                        (v for v in variants if any(t in str(v.tag) for t in ("Surn", "Name", "Patr"))),
+                        variants[0],
+                    )
+                    inflected = chosen.inflect({"gent"})
+                    if inflected and inflected.word:
+                        new = inflected.word
+                except Exception:
+                    pass
+            if orig and orig[0].isupper() and new:
+                new = new.capitalize()
+            result.append(new if new else orig)
+        return "ДР " + " ".join(result)
+    except Exception:
+        pass
+
+    # --- Fallback: pymorphy3 с приоритетом Surn/Name/Patr ---
     out_words = []
     for w in s.split():
         try:
             variants = morph.parse(w)
-            # Приоритет — Surn/Name/Patr (pymorphy3 default иногда ловит как краткое прил.)
             chosen = next(
                 (v for v in variants if any(t in str(v.tag) for t in ("Surn", "Name", "Patr"))),
                 variants[0],
@@ -166,6 +243,14 @@ async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     # Ищем дату — последний аргумент вида ДД.ММ или ДД.ММ.ГГГГ
     import re
     full_text = " ".join(args).strip()
+    # Поддержка "сегодня" / "завтра" как даты
+    _today_words = {"сегодня": 0, "today": 0, "завтра": 1, "tomorrow": 1}
+    _ft_lower = full_text.lower().split()
+    if _ft_lower and _ft_lower[-1] in _today_words:
+        from datetime import datetime as _dtnow, timedelta as _td
+        _delta = _today_words[_ft_lower[-1]]
+        _d = (_dtnow.now(tz=TZ) + _td(days=_delta))
+        full_text = " ".join(full_text.split()[:-1]) + f" {_d.day:02d}.{_d.month:02d}"
 
     # Поддержка русских месяцев: "5 июня", "15 марта 1990"
     _MONTHS_RU = {
@@ -430,8 +515,15 @@ async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     birthdays = _load()
     before    = len(birthdays)
-    deleted = [b for b in _load() if b["name"].lower() == name.lower()]
-    birthdays = [b for b in birthdays if b["name"].lower() != name.lower()]
+
+    def _name_matches(stored: str, query: str) -> bool:
+        """Сравниваем имена, игнорируя префикс ДР и регистр."""
+        s = stored.lower().removeprefix("др ").strip()
+        q = query.lower().removeprefix("др ").strip()
+        return s == q or stored.lower() == q
+
+    deleted   = [b for b in birthdays if _name_matches(b["name"], name)]
+    birthdays = [b for b in birthdays if not _name_matches(b["name"], name)]
 
     if len(birthdays) == before:
         await (update.message or update.effective_message).reply_text(f"День рождения «{name}» не найден.")
@@ -712,6 +804,7 @@ async def cmd_birthday_remind(update: Update, context: ContextTypes.DEFAULT_TYPE
         await (update.message or update.effective_message).reply_text("❌ БД недоступна.")
 
 # ── Регистрация ───────────────────────────────────────────────────────────────
+
 
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("birthday_add",    cmd_birthday_add))
