@@ -122,13 +122,14 @@ def _normalize_birthday_name(name: str) -> str:
         try:
             import pymorphy3 as _pm3
             _m = _pm3.MorphAnalyzer()
-            def _is_gent(w):
+            def _tag_case(w):
                 for v in _m.parse(w):
                     t = str(v.tag)
                     if any(x in t for x in ("Surn","Name","Patr")):
-                        return "gent" in t
-                return False
-            if all(_is_gent(w) for w in rest.split()):
+                        return "gent" if "gent" in t else ("nomn" if "nomn" in t else "other")
+                return "other"
+            cases = [_tag_case(w) for w in rest.split()]
+            if cases and cases[0] == "gent":
                 return "ДР " + rest
         except Exception:
             pass
