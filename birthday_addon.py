@@ -118,6 +118,20 @@ def _normalize_birthday_name(name: str) -> str:
         rest = s[3:].strip()
         if not rest:
             return s
+        # Если все слова уже в родительном (Name/Surn/Patr gent) — не пересклоняем
+        try:
+            import pymorphy3 as _pm3
+            _m = _pm3.MorphAnalyzer()
+            def _is_gent(w):
+                for v in _m.parse(w):
+                    t = str(v.tag)
+                    if any(x in t for x in ("Surn","Name","Patr")):
+                        return "gent" in t
+                return False
+            if all(_is_gent(w) for w in rest.split()):
+                return "ДР " + rest
+        except Exception:
+            pass
         return _normalize_birthday_name(rest)
     if low.startswith("д.р.") or low.startswith("др_") or low == "др":
         return s
