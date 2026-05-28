@@ -15,7 +15,7 @@ from datetime import datetime, date, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram.ext import Application, CommandHandler, ContextTypes, CallbackQueryHandler
 
 from config import TZ, UTC, DB_PATH, is_allowed
 
@@ -345,55 +345,22 @@ async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     else:
         text = f"Сегодня:\n\n🎂 {name}"
 
-    # Сохраняем в наш файл
-    birthdays = _load()
-    # Удаляем если уже есть с таким именем
-    birthdays = [b for b in birthdays if b["name"].lower() != name.lower()]
-    birthdays.append({
-        "name":       name,
-        "day":        day,
-        "month":      month,
-        "birth_year": birth_year,
-        "reminder_text": text,
-        "chat_id":    chat_id,
-        "thread_id":  thread_id,
-        "user_id":    user_id,
-    })
-    _save(birthdays)
-
-    # Создаём ежегодное напоминание через yearly
-    if db:
-        from utils import encode_yearly_spec
-        spec = encode_yearly_spec(month, day, f"{_NOTIFY_HOUR:02d}:{_NOTIFY_MINUTE:02d}")
-        rid  = await db.add_yearly(
-            chat_id=chat_id,
-            user_id=user_id,
-            thread_id=thread_id,
-            text=text,
-            yearly_spec=spec,
-            next_run_utc_ts=fire_ts,
-            created_at_utc_ts=now_utc_ts(),
-        )
-        await wake_poller(context.application)
-
-        if days_left == 0:
-            when_str = "сегодня! 🎉"
-        elif days_left == 1:
-            when_str = "завтра"
-        else:
-            when_str = f"через {days_left} дней"
-
-        await (update.message or update.effective_message).reply_text(
-            f"🎂 Добавлен день рождения!\n"
-            f"Имя: {name}\n"
-            f"Дата: {day} {MONTHS_RU[month]}"
-            + (f" {birth_year} г." if birth_year else "") +
-            f"\nДень рождения: {when_str}\n"
-            f"Напоминание #{rid} создано — буду напоминать каждый год в 07:00"
-        )
-    else:
-        await (update.message or update.effective_message).reply_text("❌ БД недоступна.")
-
+    # Сохраняем pending и показываем кнопки подтверждения
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    context.bot_data[f'bd_pending:{user_id}'] = {
+        'name': name, 'day': day, 'month': month, 'birth_year': birth_year,
+        'chat_id': chat_id, 'thread_id': thread_id, 'user_id': user_id,
+        'text': text, 'days_left': days_left, 'fire_ts': fire_ts,
+    }
+    date_display = f'{day} {MONTHS_RU[month]}' + (f' {birth_year} г.' if birth_year else '')
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton('✅ Да', callback_data=f'bd_confirm:yes:{user_id}'),
+        InlineKeyboardButton('❌ Нет', callback_data=f'bd_confirm:no:{user_id}'),
+    ]])
+    await (update.message or update.effective_message).reply_text(
+        f'Добавить день рождения?\n🎂 {name}\n📅 {date_display}',
+        reply_markup=keyboard,
+    )
 
 MONTH_NAMES_RU = {
     "январь": 1, "января": 1, "янв": 1,
@@ -588,7 +555,11 @@ async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     params   = full_text[field_match.start():].strip()
 
     birthdays = _load()
-    entry = next((b for b in birthdays if b["name"].lower() == old_name.lower()), None)
+    def _name_matches_edit(stored, query):
+        s = stored.lower().removeprefix("др ").strip()
+        q = query.lower().removeprefix("др ").strip()
+        return s == q or stored.lower() == q
+    entry = next((b for b in birthdays if _name_matches_edit(b['name'], old_name)), None)
     if not entry:
         await (update.message or update.effective_message).reply_text(f"День рождения «{old_name}» не найден.\nСписок: /birthdays")
         return
@@ -806,12 +777,77 @@ async def cmd_birthday_remind(update: Update, context: ContextTypes.DEFAULT_TYPE
 # ── Регистрация ───────────────────────────────────────────────────────────────
 
 
+
+async def cmd_birthday_confirm_cb(update, context):
+    """Callback для подтверждения добавления ДР."""
+    from telegram.ext import ContextTypes
+    query = update.callback_query
+    await query.answer()
+    parts = query.data.split(":")
+    action = parts[1]
+    owner_id = int(parts[2])
+    user_id = query.from_user.id
+    if user_id != owner_id:
+        await query.answer("Это не ваш запрос.", show_alert=True)
+        return
+    pending = context.bot_data.pop(f"bd_pending:{user_id}", None)
+    if not pending:
+        await query.edit_message_text("⏱ Запрос устарел.")
+        return
+    if action == "no":
+        await query.edit_message_text("❌ Отменено.")
+        return
+    # Сохраняем
+    from config import now_utc_ts, wake_poller
+    name        = pending["name"]
+    day         = pending["day"]
+    month       = pending["month"]
+    birth_year  = pending["birth_year"]
+    chat_id     = pending["chat_id"]
+    thread_id   = pending["thread_id"]
+    text        = pending["text"]
+    days_left   = pending["days_left"]
+    fire_ts     = pending["fire_ts"]
+    birthdays = _load()
+    birthdays = [b for b in birthdays if b["name"].lower() != name.lower()]
+    birthdays.append({
+        "name": name, "day": day, "month": month, "birth_year": birth_year,
+        "reminder_text": text, "chat_id": chat_id, "thread_id": thread_id, "user_id": user_id,
+    })
+    _save(birthdays)
+    db = context.application.bot_data.get("db")
+    if db:
+        from utils import encode_yearly_spec
+        spec = encode_yearly_spec(month, day, f"{_NOTIFY_HOUR:02d}:{_NOTIFY_MINUTE:02d}")
+        rid = await db.add_yearly(
+            chat_id=chat_id, user_id=user_id, thread_id=thread_id,
+            text=text, yearly_spec=spec, next_run_utc_ts=fire_ts,
+            created_at_utc_ts=now_utc_ts(),
+        )
+        await wake_poller(context.application)
+        if days_left == 0:
+            when_str = "сегодня! 🎉"
+        elif days_left == 1:
+            when_str = "завтра"
+        else:
+            when_str = f"через {days_left} дней"
+        date_display = f"{day} {MONTHS_RU[month]}" + (f" {birth_year} г." if birth_year else "")
+        await query.edit_message_text(
+            f"🎂 Добавлен день рождения!\n"
+            f"Имя: {name}\nДата: {date_display}\n"
+            f"День рождения: {when_str}\n"
+            f"Напоминание #{rid} — каждый год в 07:00"
+        )
+    else:
+        await query.edit_message_text("❌ БД недоступна.")
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("birthday_add",    cmd_birthday_add))
     app.add_handler(CommandHandler("birthdays",       cmd_birthdays))
     app.add_handler(CommandHandler("birthday_del",    cmd_birthday_del))
     app.add_handler(CommandHandler("birthday_edit",   cmd_birthday_edit))
     app.add_handler(CommandHandler("birthday_remind", cmd_birthday_remind))
+    app.add_handler(CallbackQueryHandler(cmd_birthday_confirm_cb, pattern=r"^bd_confirm:"), group=-1)
     log.info("birthday_addon | registered: /birthday_add /birthdays /birthday_del /birthday_edit /birthday_remind")
 
 
