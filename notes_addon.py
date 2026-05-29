@@ -138,17 +138,31 @@ def _get_note_lemmas(note: dict) -> str:
 
 # ── Форматирование ────────────────────────────────────────────────────────────
 
-def _fmt_note(n: dict, short: bool = False) -> str:
+def _fmt_note(n: dict, short: bool = False, query: str = "") -> str:
     pin   = "📌 " if n.get("pinned") else ""
     tags  = " ".join(f"#{t}" for t in n.get("tags", []))
     text  = n["text"]
-    if short and len(text) > 60:
-        text = text[:57] + "…"
     date  = n.get("created_at", "")[:10]
-    parts = [f"{pin}[{n['id']}] {text}"]
-    if tags:
-        parts.append(tags)
-    if not short:
+    if short:
+        # Контекст вокруг совпадения
+        if query:
+            idx = text.lower().find(query.lower())
+            if idx >= 0:
+                start = max(0, idx - 40)
+                end   = min(len(text), idx + len(query) + 80)
+                snippet = ("…" if start > 0 else "") + text[start:end] + ("…" if end < len(text) else "")
+            else:
+                snippet = text[:120] + ("…" if len(text) > 120 else "")
+        else:
+            snippet = text[:120] + ("…" if len(text) > 120 else "")
+        parts = [f"{pin}[{n['id']}] {snippet}"]
+        if tags:
+            parts.append(tags)
+        parts.append(f"📅 {date}")
+    else:
+        parts = [f"{pin}[{n['id']}] {text}"]
+        if tags:
+            parts.append(tags)
         parts.append(f"📅 {date}")
     return "\n".join(parts)
 
@@ -367,12 +381,19 @@ async def cmd_note_find(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.message.reply_text(f"По запросу «{query}» ничего не найдено.")
         return
 
-    parts = [f"🔍 По запросу «{query}» ({len(found)}):\n"]
-    for n in found[:20]:
-        parts.append(_fmt_note(n, short=True))
-        parts.append("")
-
-    await update.message.reply_text("\n".join(parts))
+    msg = update.message or update.effective_message
+    await msg.reply_text(f"🔍 По запросу «{query}» — {len(found)} зам.")
+    for n in found[:5]:
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton("📖 Открыть", callback_data=f'note_open:{n["id"]}'),
+            InlineKeyboardButton("🗑 Удалить", callback_data=f'note_del:{n["id"]}'),
+        ]])
+        await msg.reply_text(_fmt_note(n, short=True, query=query), reply_markup=kb)
+    if len(found) > 5:
+        tail = ["📋 Ещё:"]
+        for n in found[5:20]:
+            tail.append(_fmt_note(n, short=True, query=query))
+        await msg.reply_text("\n\n".join(tail))
 
 
 async def cmd_note_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -676,7 +697,22 @@ async def on_notes_page_callback(update, context):
     await _send_notes_page(update, context, page=page, tag_filter=tag_filter, edit=True)
 
 
+
+async def cb_note_open(update, context):
+    """Открыть заметку полностью по кнопке."""
+    query = update.callback_query
+    await query.answer()
+    note_id = int(query.data.split(":")[1])
+    notes = _load()
+    note = next((n for n in notes if n["id"] == note_id), None)
+    if not note:
+        await query.edit_message_text(f"Заметка #{note_id} не найдена.")
+        return
+    kb = _notes_keyboard(note_id, note.get("pinned", False))
+    await query.edit_message_text(_fmt_note(note, short=False), reply_markup=kb)
+
 def setup(app: Application) -> None:
+    app.add_handler(CallbackQueryHandler(cb_note_open, pattern=r"^note_open:"), group=-1)
     app.add_handler(CommandHandler("note",       cmd_note))
     app.add_handler(CommandHandler("notes",      cmd_notes))
     app.add_handler(CommandHandler("note_show",  cmd_note_show))
