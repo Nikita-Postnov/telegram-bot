@@ -856,12 +856,30 @@ async def cmd_birthday_confirm_cb(update, context):
     else:
         await query.edit_message_text("❌ БД недоступна.")
 
+async def cmd_birthday_test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/birthday_test — вручную запустить проверку ДР (сбрасывает дневной флаг)."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    try:
+        if _birthday_auto_state_path.exists():
+            _birthday_auto_state_path.unlink()
+    except Exception:
+        pass
+    await (update.message or update.effective_message).reply_text("🔄 Запускаю проверку ДР…")
+    try:
+        await check_birthdays_daily(context.application)
+        await (update.message or update.effective_message).reply_text("✅ Проверка завершена.")
+    except Exception as e:
+        await (update.message or update.effective_message).reply_text(f"❌ Ошибка: {e}")
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("birthday_add",    cmd_birthday_add))
     app.add_handler(CommandHandler("birthdays",       cmd_birthdays))
     app.add_handler(CommandHandler("birthday_del",    cmd_birthday_del))
     app.add_handler(CommandHandler("birthday_edit",   cmd_birthday_edit))
     app.add_handler(CommandHandler("birthday_remind", cmd_birthday_remind))
+    app.add_handler(CommandHandler("birthday_test", cmd_birthday_test))
     app.add_handler(CallbackQueryHandler(cmd_birthday_confirm_cb, pattern=r"^bd_confirm:"), group=-1)
     log.info("birthday_addon | registered: /birthday_add /birthdays /birthday_del /birthday_edit /birthday_remind")
 
@@ -911,20 +929,21 @@ async def check_birthdays_daily(app) -> None:
         return f"\U0001f382 {name}{age_str}"
 
     d0 = now.date()
-    d1 = d0 + timedelta(days=1)
-    d2 = d0 + timedelta(days=2)
-
-    sections = []  # (заголовок, список ДР, год для расчёта возраста)
-    today_bdays    = [b for b in bdays if _match(b, d0)]
-    tomorrow_bdays = [b for b in bdays if _match(b, d1)]
-    after_bdays    = [b for b in bdays if _match(b, d2)]
-
-    if today_bdays:
-        sections.append(("\U0001f382 <b>Сегодня день рождения:</b>", today_bdays, d0.year))
-    if tomorrow_bdays:
-        sections.append(("\u23f0 <b>Завтра день рождения:</b>", tomorrow_bdays, d1.year))
-    if after_bdays:
-        sections.append(("\U0001f4c5 <b>Послезавтра день рождения:</b>", after_bdays, d2.year))
+    DELTA_LABELS = {
+        0: "\U0001f382 <b>Сегодня день рождения:</b>",
+        1: "\u23f0 <b>Завтра день рождения:</b>",
+        2: "\U0001f4c5 <b>Послезавтра день рождения:</b>",
+        3: "\U0001f4c5 <b>Через 3 дня день рождения:</b>",
+        4: "\U0001f4c5 <b>Через 4 дня день рождения:</b>",
+    }
+    sections = []
+    all_bds = []
+    for delta in range(5):
+        d = d0 + timedelta(days=delta)
+        hits = [b for b in bdays if _match(b, d)]
+        if hits:
+            sections.append((DELTA_LABELS[delta], hits, d.year))
+            all_bds.extend(hits)
 
     if not sections:
         st["last"] = today_str
@@ -942,7 +961,7 @@ async def check_birthdays_daily(app) -> None:
 
     # Отправляем в каждый уникальный чат (из всех затронутых ДР)
     chat_map = {}  # cid -> tid
-    for b in today_bdays + tomorrow_bdays + after_bdays:
+    for b in all_bds:
         cid = b.get("chat_id")
         if cid and cid not in chat_map:
             chat_map[cid] = b.get("thread_id")
