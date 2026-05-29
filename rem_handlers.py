@@ -208,6 +208,18 @@ async def _ai_parse_recurring(raw_text, user_tz, default_text):
 # ── /rem ──────────────────────────────────────────────────
 
 
+async def _dup_suffix(db, user_id, text, exclude_id=None):
+    """Вернуть предупреждение о дублях для текста напоминания (или пустую строку)."""
+    try:
+        dups = await db.find_same_text(user_id, text, exclude_id)
+    except Exception:
+        return ""
+    if dups:
+        ids = ", ".join(f"#{r.id} — {r.text[:40]}" for r in dups)
+        return f"\n⚠️ Похожее уже есть: {ids}"
+    return ""
+
+
 async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     ctx = _extract_context(update)
     _dup_warn = ""
@@ -269,7 +281,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await send_to_context(
                 update, context,
                 f"✅ Ежегодное напоминание ({day} {RU_MONTHS_GEN.get(mo, '?')} в {t.strftime('%H:%M')}). "
-                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}).",
+                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, yearly_text, rid),
                 reply_markup=reminder_actions_kb(rid, yearly_text, include_hide=True),
             )
             await try_delete_user_command(update, context)
@@ -304,7 +316,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await send_to_context(
                 update, context,
                 f"✅ Повторяющееся напоминание на каждые {_format_interval(sec)}. "
-                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}).",
+                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, text, rid),
                 reply_markup=reminder_actions_kb(rid, text, include_hide=True),
             )
             await try_delete_user_command(update, context)
@@ -329,7 +341,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await send_to_context(
                 update, context,
                 f"✅ Ежемесячное напоминание (каждое {day}-е число в {t.strftime('%H:%M')}). "
-                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}).",
+                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, monthly_text, rid),
                 reply_markup=reminder_actions_kb(rid, monthly_text, include_hide=True),
             )
             await try_delete_user_command(update, context)
@@ -356,7 +368,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 update,
                 context,
                 f"Создано напоминание по дням ({wd_str} в {t.strftime('%H:%M')}). "
-                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}).",
+                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, mw_text, rid),
                 reply_markup=reminder_actions_kb(rid, mw_text, include_hide=True),
             )
             await wake_poller(context.application)
@@ -364,7 +376,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await send_to_context(
                 update, context,
                 f"Создано напоминание по дням ({wd_str} в {t.strftime('%H:%M')}). "
-                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}).",
+                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, yearly_text, rid),
                 reply_markup=reminder_actions_kb(rid, yearly_text, include_hide=True),
             )
             await try_delete_user_command(update, context)
@@ -390,7 +402,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await wake_poller(context.application)
             await send_to_context(
                 update, context,
-                f"✅ Еженедельное напоминание. Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}).",
+                f"✅ Еженедельное напоминание. Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, weekly_text, rid),
                 reply_markup=reminder_actions_kb(rid, weekly_text, include_hide=True),
             )
             await try_delete_user_command(update, context)
@@ -526,7 +538,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await send_to_context(
             update, context,
             f"✅ Повторяющееся напоминание на каждые {_format_interval(sec)}. "
-            f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}).",
+            f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, text, rid),
             reply_markup=reminder_actions_kb(rid, text, include_hide=True),
         )
         await try_delete_user_command(update, context)
@@ -666,7 +678,7 @@ async def cmd_add_every(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await send_to_context(
         update, context,
         f"Создано повторяющееся напоминание №{shown}: каждые {n} {unit}. "
-        f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}).",
+        f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, text, rid),
         reply_markup=reminder_actions_kb(rid, text, include_hide=True),
     )
 
@@ -712,6 +724,6 @@ async def cmd_add_weekdays(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     await send_to_context(
         update, context,
         f"Создано напоминание по будням №{shown} в {hhmm}. "
-        f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}).",
+        f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, text, rid),
         reply_markup=reminder_actions_kb(rid, text, include_hide=True),
     )

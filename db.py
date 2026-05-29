@@ -313,13 +313,15 @@ class Db:
             (chat_id, enabled, thread_id),
         )
 
-    async def find_same_text(self, user_id: int, text: str) -> list:
+    async def find_same_text(self, user_id: int, text: str, exclude_id: int = None) -> list:
         """Найти активные напоминания с таким же текстом (без учёта регистра и префикса)."""
         needle = text.strip().lower().removeprefix("напоминаю: ")
         rows = await self._fetch_rows(
             "SELECT * FROM reminders WHERE user_id=? AND enabled=1", (user_id,)
         )
-        return [r for r in rows if r.text.strip().lower().removeprefix("напоминаю: ") == needle]
+        return [r for r in rows
+                if r.text.strip().lower().removeprefix("напоминаю: ") == needle
+                and (exclude_id is None or r.id != exclude_id)]
 
     async def list_enabled_by_chat(self, chat_id: int) -> list[ReminderRow]:
         return await self._fetch_rows(
