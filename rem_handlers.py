@@ -210,6 +210,7 @@ async def _ai_parse_recurring(raw_text, user_tz, default_text):
 
 async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     ctx = _extract_context(update)
+    _dup_warn = ""
     if ctx is None:
         return
     args = context.args
@@ -585,6 +586,10 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await send_to_context(update, context, f"Время должно быть в будущем ({user_tz.key}).")
             return
 
+    _dups = await db.find_same_text(ctx.user_id, f"Напоминаю: {text}")
+    if _dups:
+        _ids = ", ".join(f"#{r.id} — {r.text[:40]}" for r in _dups)
+        _dup_warn = f"\n⚠️ Похожее уже есть: {_ids}"
     final_text = f"Напоминаю: {text}"
     rid = await db.add_once(
         chat_id=ctx.chat_id, user_id=ctx.user_id, thread_id=ctx.thread_id,
@@ -598,7 +603,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     undo_addon.record(ctx.user_id, "rem_create", {"id": rid, "chat_id": ctx.chat_id}, f"#{rid}: {final_text[:50]}")
     await send_to_context(
         update, context,
-        f"✅  Напоминание на {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}):\n{final_text}\n\nID: {rid}",
+        f"✅  Напоминание на {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}):\n{final_text}\n\nID: {rid}" + _dup_warn,
         reply_markup=reminder_actions_kb(rid, final_text, include_hide=True),
     )
     await try_delete_user_command(update, context)
