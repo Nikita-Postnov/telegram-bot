@@ -897,38 +897,63 @@ async def check_birthdays_daily(app) -> None:
     if not isinstance(bdays, list):
         return
 
-    today_bdays = [b for b in bdays if b.get("day") == now.day and b.get("month") == now.month]
-    if not today_bdays:
+    from datetime import timedelta
+    RU_M = {1:"января",2:"февраля",3:"марта",4:"апреля",5:"мая",6:"июня",
+            7:"июля",8:"августа",9:"сентября",10:"октября",11:"ноября",12:"декабря"}
+
+    def _match(b, d):
+        return b.get("day") == d.day and b.get("month") == d.month
+
+    def _fmt(b, target_year):
+        name = b.get("name", "?")
+        year = b.get("birth_year")
+        age_str = f" ({target_year - year} лет)" if year else ""
+        return f"\U0001f382 {name}{age_str}"
+
+    d0 = now.date()
+    d1 = d0 + timedelta(days=1)
+    d2 = d0 + timedelta(days=2)
+
+    sections = []  # (заголовок, список ДР, год для расчёта возраста)
+    today_bdays    = [b for b in bdays if _match(b, d0)]
+    tomorrow_bdays = [b for b in bdays if _match(b, d1)]
+    after_bdays    = [b for b in bdays if _match(b, d2)]
+
+    if today_bdays:
+        sections.append(("\U0001f382 <b>Сегодня день рождения:</b>", today_bdays, d0.year))
+    if tomorrow_bdays:
+        sections.append(("\u23f0 <b>Завтра день рождения:</b>", tomorrow_bdays, d1.year))
+    if after_bdays:
+        sections.append(("\U0001f4c5 <b>Послезавтра день рождения:</b>", after_bdays, d2.year))
+
+    if not sections:
         st["last"] = today_str
         _birthday_auto_state_path.write_text(json.dumps(st))
         return
 
-    RU_M = {1:"января",2:"февраля",3:"марта",4:"апреля",5:"мая",6:"июня",
-            7:"июля",8:"августа",9:"сентября",10:"октября",11:"ноября",12:"декабря"}
-    lines = ["\U0001f382 <b>Сегодня:</b>", ""]
-    for b in today_bdays:
-        name = b.get("name", "?")
-        year = b.get("birth_year")
-        age_str = f" ({now.year - year} лет)" if year else ""
-        lines.append(f"\U0001f382 {name}{age_str}")
-    text = "\n".join(lines)
+    lines_out = []
+    for title, bds, yr in sections:
+        lines_out.append(title)
+        lines_out.append("")
+        for b in bds:
+            lines_out.append(_fmt(b, yr))
+        lines_out.append("")
+    text = "\n".join(lines_out).strip()
 
-    # Отправить в чат из birthdays.json
-    chat_ids_sent = set()
-    for b in today_bdays:
+    # Отправляем в каждый уникальный чат (из всех затронутых ДР)
+    chat_map = {}  # cid -> tid
+    for b in today_bdays + tomorrow_bdays + after_bdays:
         cid = b.get("chat_id")
-        tid = b.get("thread_id")
-        if cid and cid not in chat_ids_sent:
-            try:
-                await app.bot.send_message(
-                    chat_id=cid,
-                    message_thread_id=tid,
-                    text=text,
-                    parse_mode="HTML",
-                )
-                chat_ids_sent.add(cid)
-            except Exception as e:
-                __import__("logging").getLogger("birthday_auto").error("send error: %r", e)
+        if cid and cid not in chat_map:
+            chat_map[cid] = b.get("thread_id")
+    for cid, tid in chat_map.items():
+        try:
+            await app.bot.send_message(
+                chat_id=cid, message_thread_id=tid,
+                text=text, parse_mode="HTML",
+            )
+        except Exception as e:
+            __import__("logging").getLogger("birthday_auto").error("send error: %r", e)
 
     st["last"] = today_str
     _birthday_auto_state_path.write_text(json.dumps(st))
