@@ -195,11 +195,18 @@ def main() -> None:
     logging.info("combined | v4 with features_addon + healthcheck")
 
     try:
+        from telethon.errors import FloodWaitError as _FloodWaitError
+    except Exception:
+        _FloodWaitError = ()  # если telethon недоступен — не ломаем except
+    try:
         asyncio.run(_run_combined())
-    except FloodWaitError as e:
+    except _FloodWaitError as e:
         raise SystemExit(f"FloodWaitError: sleep {e.seconds} sec") from e
     except KeyboardInterrupt:
         logging.info("combined | interrupted by user")
+    except Exception as e:
+        logging.exception("combined | FATAL при старте: %r", e)
+        raise SystemExit(f"Старт прерван: {type(e).__name__}: {e}") from e
 
 
 if __name__ == "__main__":
