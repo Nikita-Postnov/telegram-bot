@@ -13,7 +13,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 from croniter import croniter
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import Application, ContextTypes
@@ -101,7 +101,7 @@ async def cmd_dash(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text("📊 Дашборд: https://ultravds-bot.tail06d969.ts.net/dash/")
 
 
-async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+def _build_help_pages() -> list:
     part1 = "\n".join([
         "📖 СПРАВКА ПО КОМАНДАМ",
         "",
@@ -434,9 +434,18 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/archive_restore ID — вернуть напоминание из архива",
         "/ping_bot — проверка бота",
         "/ping_meet — пинг встречи",
-        "/meet — показать ссылку на встречу",
-        "/meet_set <url> — задать/изменить ссылку",
-        "/meet_del — удалить ссылку",
+        "/meet — ссылка на встречу (default) + кнопки",
+        "/meet work — именованная встреча «work»",
+        "/meet_list — список всех встреч",
+        "/meet_set <url> — задать/изменить default",
+        "/meet_set work <url> — задать/изменить именованную",
+        "/meet_del [имя] — удалить (default или именованную)",
+        "",
+        "Имя встречи — первое слово после /meet_set, перед ссылкой:",
+        "  /meet_set https://... → встреча default (без имени)",
+        "  /meet_set work https://... → встреча «work»",
+        "  /meet_set созвон https://... → можно по-русски",
+        "Имя не зависит от регистра. Под ссылкой — кнопки 📋/✏️/🗑.",
         "/tts текст — озвучить текст (или реплай)",
         "/tts_url URL — озвучить основной текст страницы",
         "/read URL — озвучить статью целиком (частями)",
@@ -452,15 +461,58 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "  @npostnov_notesbot курс доллара",
         "  @npostnov_notesbot погода Москва",
     ])
-    for _name, _part in [
-        ("part1", part1), ("part2", part2), ("part2b", part2b),
-        ("part3", part3), ("part4", part4),
-    ]:
-        if len(_part) > 3900:
-            logging.warning(
-                "/help %s: %d chars (близко к лимиту TG 4096)", _name, len(_part)
-            )
-        await send_to_context(update, context, _part)
+    return [part1, part2, part2b, part3, part4]
+
+
+_HELP_TITLES = [
+    "Напоминания · Списки · Управление · Настройки",
+    "Места/гео · Маршруты · AI",
+    "QA · 1С · Голос · Макросы",
+    "Заметки · Задачи · ДР · Дайджест",
+    "Погода · Утилиты · Словарь · UPD · Админ · Система",
+]
+
+
+def _help_nav_kb(page: int, total: int):
+    row = []
+    if page > 0:
+        row.append(InlineKeyboardButton("◀ Назад", callback_data=f"help_page:{page-1}"))
+    if page < total - 1:
+        row.append(InlineKeyboardButton("Вперёд ▶", callback_data=f"help_page:{page+1}"))
+    return InlineKeyboardMarkup([row]) if row else None
+
+
+async def _send_help_page(update, context, page: int, edit: bool = False) -> None:
+    pages = _build_help_pages()
+    total = len(pages)
+    page = max(0, min(page, total - 1))
+    title = _HELP_TITLES[page] if page < len(_HELP_TITLES) else ""
+    text = f"📖 Справка — стр. {page+1}/{total}\n{title}\n\n" + pages[page]
+    kb = _help_nav_kb(page, total)
+    if edit and update.callback_query:
+        try:
+            await update.callback_query.edit_message_text(text, reply_markup=kb,
+                link_preview_options=LinkPreviewOptions(is_disabled=True))
+        except Exception:
+            pass
+    else:
+        msg = update.message or update.effective_message
+        await msg.reply_text(text, reply_markup=kb,
+            link_preview_options=LinkPreviewOptions(is_disabled=True))
+
+
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _send_help_page(update, context, 0)
+
+
+async def cb_help_page(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    await q.answer()
+    try:
+        page = int((q.data or "help_page:0").split(":")[1])
+    except (ValueError, IndexError):
+        page = 0
+    await _send_help_page(update, context, page, edit=True)
 
 async def cmd_ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat = update.effective_chat
