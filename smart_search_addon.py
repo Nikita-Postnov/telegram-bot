@@ -386,7 +386,7 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             f"Отвечай только списком найденного, без лишних слов."
         )
         from groq import AsyncGroq
-        client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip())
+        client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip(), timeout=45.0)
         response = await client.chat.completions.create(
             model="llama-3.3-70b-versatile",
             messages=[{"role": "user", "content": prompt}],

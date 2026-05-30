@@ -152,7 +152,7 @@ async def _transcribe(audio_path: str) -> Optional[str]:
     try:
         from groq import AsyncGroq
 
-        client = AsyncGroq(api_key=key)
+        client = AsyncGroq(api_key=key, timeout=45.0)
         with open(audio_path, "rb") as f:
             response = await client.audio.transcriptions.create(
                 file=(os.path.basename(audio_path), f),
@@ -267,7 +267,7 @@ async def _ai_response(text: str, context: ContextTypes.DEFAULT_TYPE) -> str:
         if key:
             from groq import AsyncGroq
 
-            client = AsyncGroq(api_key=key)
+            client = AsyncGroq(api_key=key, timeout=45.0)
             response = await client.chat.completions.create(
                 model="llama-3.3-70b-versatile",
                 messages=[

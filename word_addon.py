@@ -46,7 +46,7 @@ def _save(data: list[dict]) -> None:
 async def _explain_word(word: str) -> dict:
     """Получает объяснение слова через Groq."""
     
-    client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip())
+    client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip(), timeout=45.0)
 
     prompt = (
         f"Объясни слово «{word}» по следующей схеме строго в JSON формате без markdown:\n"
@@ -350,7 +350,7 @@ async def cmd_spell(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     msg = await update.message.reply_text("🔍 Проверяю правописание...")
     try:
-        client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip())
+        client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip(), timeout=45.0)
         response = await groq_call(client.chat.completions.create, 
             model="llama-3.3-70b-versatile",
             messages=[{
