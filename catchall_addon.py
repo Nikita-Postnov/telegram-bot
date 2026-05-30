@@ -51,13 +51,18 @@ async def _classify(text: str) -> dict:
 {{"type": "note|reminder|todo", "text": "оригинальный текст"}}"""
 
     try:
+        import asyncio
         from groq import AsyncGroq
-        client = AsyncGroq(api_key=key)
-        resp = await client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=150,
-            temperature=0.0,
+        from net_utils import groq_call
+        client = AsyncGroq(api_key=key, timeout=8.0)
+        resp = await asyncio.wait_for(
+            groq_call(client.chat.completions.create,
+                model="llama-3.3-70b-versatile",
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=150,
+                temperature=0.0,
+            ),
+            timeout=10.0,
         )
         raw = resp.choices[0].message.content.strip()
         # Пытаемся распарсить JSON
@@ -162,6 +167,11 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     thread_id = getattr(update.message, "message_thread_id", None) or 0
     # Централизованный блэклист (см. Data/silent_threads.json)
     from silent_threads import is_silent
+    logger.info("catchall DEBUG | thread=%s silent=%s pending=%s gpt=%s text=%r",
+                thread_id, is_silent(thread_id),
+                [k for k in context.user_data if k.startswith("pending_") or k.endswith("_pending")],
+                context.bot_data.get("gpt_chat_active", {}).get(f"{user_id}:{thread_id}", False),
+                text[:30])
     if is_silent(thread_id):
         return
     # Игнорируем тексты кнопок quickmenu (попадают как обычные сообщения)
@@ -218,12 +228,17 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # В групповом топике reply на чужое сообщение — диалоговый контекст, не заметка
     if update.message.is_topic_message and update.message.reply_to_message:
-        rt_from = getattr(update.message.reply_to_message, "from_user", None)
-        if rt_from and rt_from.id != context.bot.id:
+        rt = update.message.reply_to_message
+        # В форум-топиках TG цепляет корневое сообщение топика как reply_to —
+        # это НЕ настоящий ответ (его message_id == message_thread_id).
+        is_topic_root = (rt.message_id == update.message.message_thread_id) or bool(getattr(rt, "forum_topic_created", None))
+        rt_from = getattr(rt, "from_user", None)
+        if not is_topic_root and rt_from and rt_from.id != context.bot.id:
             return
     # AI классификация
     result = await _classify(text)
     msg_type = result.get("type", "note")
+    logger.info("catchall DISPATCH | type=%s text=%r", msg_type, text[:40])
 
     if msg_type == "reminder":
         await _save_as_reminder(update, context, text)
