@@ -96,7 +96,7 @@ from bot_render import (
 # ─────────────────────────────────────────────
 from bot_commands import (
     _save_user_chat, cmd_start_inline,
-    cmd_help, cmd_app, cmd_dash, cmd_ping, cmd_ping_meet, cmd_meet,
+    cmd_help, cmd_app, cmd_dash, cmd_ping, cmd_ping_meet, cmd_meet, cmd_meet_set, cmd_meet_del,
     cmd_start, cmd_stop, cmd_tz, cmd_export, cmd_clone, cmd_info,
 )
 
@@ -260,6 +260,8 @@ def build_app(token: str) -> Application:
     app.add_handler(CommandHandler("ping_bot", cmd_ping))
     app.add_handler(CommandHandler("ping_meet", cmd_ping_meet))
     app.add_handler(CommandHandler("meet", cmd_meet))
+    app.add_handler(CommandHandler("meet_set", cmd_meet_set))
+    app.add_handler(CommandHandler("meet_del", cmd_meet_del))
     app.add_handler(CommandHandler("rem", cmd_rem))
     app.add_handler(CommandHandler("rem_every", cmd_add_every))
     app.add_handler(CommandHandler("rem_weekdays", cmd_add_weekdays))
