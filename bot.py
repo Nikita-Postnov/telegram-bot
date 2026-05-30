@@ -189,6 +189,24 @@ async def post_init(app: Application) -> None:
     app.bot_data["meet_url"] = load_meet_url_from_file(default="")
     logging.info("init | db ready | poller started | user_tz loaded (%d entries)", len(user_tz_map))
     await _send_startup_status(app)
+    # Подтверждение после /restart_tg
+    try:
+        _rn = BASE_DIR / "restart_notify.json"
+        if _rn.exists():
+            import json as _json_rn
+            _info = _json_rn.loads(_rn.read_text(encoding="utf-8"))
+            _rn.unlink()
+            try:
+                await app.bot.edit_message_text(
+                    chat_id=_info["chat_id"], message_id=_info["message_id"],
+                    text="✅ TG-бот перезапущен и снова в строю.")
+            except Exception:
+                await app.bot.send_message(
+                    chat_id=_info["chat_id"],
+                    message_thread_id=_info.get("thread_id"),
+                    text="✅ TG-бот перезапущен и снова в строю.")
+    except Exception as _e:
+        logging.warning("restart_notify failed: %r", _e)
 
 
 async def post_shutdown(app: Application) -> None:
