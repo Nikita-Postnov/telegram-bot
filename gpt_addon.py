@@ -167,7 +167,7 @@ async def _ask(
         async def _do_request():
             if provider == "groq":
                 from groq import AsyncGroq
-                client = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH))
+                client = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH), timeout=45.0)
             else:
                 from openai import AsyncOpenAI
                 client = AsyncOpenAI(api_key=_read_key(_OPENAI_KEY_PATH))
@@ -440,7 +440,7 @@ async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     try:
         if provider == "groq":
             from groq import AsyncGroq
-            client   = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH))
+            client   = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH), timeout=45.0)
             response = await groq_call(client.chat.completions.create, 
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
@@ -538,7 +538,7 @@ async def cmd_summarize(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     try:
         if provider == "groq":
             from groq import AsyncGroq
-            client   = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH))
+            client   = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH), timeout=45.0)
             response = await groq_call(client.chat.completions.create, 
                 model=model,
                 messages=[{"role": "user", "content": prompt}],

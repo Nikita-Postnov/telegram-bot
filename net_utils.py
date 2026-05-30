@@ -132,6 +132,8 @@ def with_breaker(breaker: CircuitBreaker):
 
 GROQ_BREAKER = CircuitBreaker(name="groq", failure_threshold=5, recovery_timeout=900)
 
+GROQ_CALL_TIMEOUT = 45.0  # потолок на любой Groq-вызов, сек
+
 async def groq_call(method, *args, **kwargs):
     """Call any AsyncGroq bound-method through GROQ_BREAKER.
 
@@ -139,7 +141,9 @@ async def groq_call(method, *args, **kwargs):
         await groq_call(client.chat.completions.create, model=..., messages=...)
         await groq_call(client.audio.transcriptions.create, file=..., model=...)
     """
-    return await GROQ_BREAKER.call(method, *args, **kwargs)
+    timeout = kwargs.pop("_groq_timeout", GROQ_CALL_TIMEOUT)
+    return await asyncio.wait_for(
+        GROQ_BREAKER.call(method, *args, **kwargs), timeout=timeout)
 
 
 STABILITY_BREAKER = CircuitBreaker(name="stability", failure_threshold=3, recovery_timeout=600)

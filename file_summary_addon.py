@@ -103,7 +103,7 @@ async def _summarize_with_ai(text: str, filename: str, context: ContextTypes.DEF
     try:
         if groq_key:
             from groq import AsyncGroq
-            client   = AsyncGroq(api_key=groq_key)
+            client   = AsyncGroq(api_key=groq_key, timeout=45.0)
             response = await groq_call(client.chat.completions.create, 
                 model="llama-3.3-70b-versatile",
                 messages=[{"role": "user", "content": prompt}],

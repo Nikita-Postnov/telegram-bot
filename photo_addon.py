@@ -114,7 +114,7 @@ async def _vision_describe(context, file_id: str, prompt: str) -> str:
         except Exception:
             pass
     from groq import AsyncGroq
-    client = AsyncGroq(api_key=key)
+    client = AsyncGroq(api_key=key, timeout=45.0)
     resp = await client.chat.completions.create(
         model=VISION_MODEL,
         messages=[{

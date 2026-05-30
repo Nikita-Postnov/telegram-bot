@@ -56,7 +56,7 @@ async def _transcribe_voice(file_id: str, context: ContextTypes.DEFAULT_TYPE) ->
         with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as tmp:
             tmp_path = tmp.name
         await tg_file.download_to_drive(tmp_path)
-        client = AsyncGroq(api_key=key)
+        client = AsyncGroq(api_key=key, timeout=45.0)
         with open(tmp_path, "rb") as f:
             response = await groq_call(client.audio.transcriptions.create, 
                 file=(os.path.basename(tmp_path), f),
@@ -88,7 +88,7 @@ async def _describe_photo(file_id: str, question: str, context: ContextTypes.DEF
         with open(tmp_path, "rb") as f:
             img_b64 = base64.b64encode(f.read()).decode()
         os.unlink(tmp_path)
-        client = AsyncGroq(api_key=key)
+        client = AsyncGroq(api_key=key, timeout=45.0)
         prompt = question if question else "Что изображено на фото? Опиши кратко на русском."
         response = await groq_call(client.chat.completions.create, 
             model="meta-llama/llama-4-scout-17b-16e-instruct",
@@ -115,7 +115,7 @@ async def _ask_ai(prompt: str) -> str:
     try:
         if groq_key:
             from groq import AsyncGroq
-            client   = AsyncGroq(api_key=groq_key)
+            client   = AsyncGroq(api_key=groq_key, timeout=45.0)
             response = await groq_call(client.chat.completions.create, 
                 model="llama-3.3-70b-versatile",
                 messages=[
