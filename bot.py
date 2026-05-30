@@ -222,10 +222,14 @@ async def post_shutdown(app: Application) -> None:
             )
             logging.info("shutdown | all tasks completed")
         except asyncio.TimeoutError:
-            logging.warning("shutdown | timeout — cancelling %d remaining tasks", sum(1 for t in pending if not t.done()))
-            for t in pending:
-                if not t.done():
-                    t.cancel()
+            still = sum(1 for t in pending if not t.done())
+            if still:
+                logging.warning("shutdown | timeout — cancelling %d remaining tasks", still)
+                for t in pending:
+                    if not t.done():
+                        t.cancel()
+            else:
+                logging.info("shutdown | фоновые задачи завершены штатно")
     # 3. Закрываем БД
     db = app.bot_data.get("db")
     if isinstance(db, Db):
