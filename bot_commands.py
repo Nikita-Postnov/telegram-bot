@@ -434,7 +434,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/archive_restore ID — вернуть напоминание из архива",
         "/ping_bot — проверка бота",
         "/ping_meet — пинг встречи",
-        "/meet — встреча",
+        "/meet — показать ссылку на встречу",
+        "/meet_set <url> — задать/изменить ссылку",
+        "/meet_del — удалить ссылку",
         "/tts текст — озвучить текст (или реплай)",
         "/tts_url URL — озвучить основной текст страницы",
         "/read URL — озвучить статью целиком (частями)",
@@ -571,6 +573,46 @@ async def cmd_meet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await send_to_context(update, context, "MEET_URL не задан. Проверьте meet_url.txt рядом с Bot.py.")
         return
     await send_to_context(update, context, meet_url)
+
+
+async def cmd_meet_set(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/meet_set <url> — задать или изменить ссылку на встречу."""
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+    text = ctx.message.text or ""
+    url = re.sub(r"^/meet_set\S*\s*", "", text, count=1).strip()
+    if not url:
+        await send_to_context(update, context,
+            "Использование: /meet_set <ссылка>\nПример: /meet_set https://meet.google.com/abc-defg-hij")
+        return
+    if not re.match(r"^https?://", url, re.IGNORECASE):
+        await send_to_context(update, context, "Ссылка должна начинаться с http:// или https://")
+        return
+    path = BASE_DIR / "meet_url.txt"
+    try:
+        path.write_text(url, encoding="utf-8")
+        context.application.bot_data["meet_url"] = url
+        await send_to_context(update, context, f"✅ Ссылка на встречу сохранена:\n{url}")
+    except Exception as e:
+        logging.exception("meet_set error: %r", e)
+        await send_to_context(update, context, f"❌ Ошибка сохранения: {e}")
+
+
+async def cmd_meet_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/meet_del — удалить ссылку на встречу."""
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+    path = BASE_DIR / "meet_url.txt"
+    try:
+        if path.exists():
+            path.write_text("", encoding="utf-8")
+        context.application.bot_data["meet_url"] = ""
+        await send_to_context(update, context, "🗑 Ссылка на встречу удалена.")
+    except Exception as e:
+        logging.exception("meet_del error: %r", e)
+        await send_to_context(update, context, f"❌ Ошибка удаления: {e}")
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

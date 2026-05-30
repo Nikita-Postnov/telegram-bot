@@ -857,21 +857,53 @@ async def cmd_birthday_confirm_cb(update, context):
         await query.edit_message_text("❌ БД недоступна.")
 
 async def cmd_birthday_test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/birthday_test — вручную запустить проверку ДР (сбрасывает дневной флаг)."""
+    """/birthday_test — превью ближайших ДР (4..0 дней) + ручной запуск рассылки."""
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
         return
+    import json
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    reply = (update.message or update.effective_message).reply_text
+
+    # Строим превью прямо в текущем чате
+    try:
+        bdays = json.loads(_BIRTHDAY_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        bdays = []
+    now = datetime.now(tz=ZoneInfo("Europe/Moscow"))
+    labels = {0: "🎂 Сегодня", 1: "⏰ Завтра", 2: "📅 Послезавтра",
+              3: "📅 Через 3 дня", 4: "📅 Через 4 дня"}
+    out = ["🔎 <b>Проверка ДР (ближайшие 4 дня)</b>", ""]
+    found = False
+    for delta in range(5):
+        d = (now + timedelta(days=delta)).date()
+        hits = [b for b in bdays if b.get("day") == d.day and b.get("month") == d.month]
+        if hits:
+            found = True
+            out.append(f"<b>{labels[delta]}</b> ({d.day:02d}.{d.month:02d}):")
+            for b in hits:
+                yr = b.get("birth_year")
+                age = f" ({d.year - yr})" if yr else ""
+                out.append(f"  🎂 {b.get('name','?')}{age}")
+    if not found:
+        out.append("Нет ДР в ближайшие 4 дня.")
+
+    # Сбрасываем дневной флаг и запускаем реальную рассылку
     try:
         if _birthday_auto_state_path.exists():
             _birthday_auto_state_path.unlink()
     except Exception:
         pass
-    await (update.message or update.effective_message).reply_text("🔄 Запускаю проверку ДР…")
+    sent_note = ""
     try:
         await check_birthdays_daily(context.application)
-        await (update.message or update.effective_message).reply_text("✅ Проверка завершена.")
+        if found:
+            sent_note = "\n\n📤 Уведомления отправлены в чаты, привязанные к ДР."
     except Exception as e:
-        await (update.message or update.effective_message).reply_text(f"❌ Ошибка: {e}")
+        sent_note = f"\n\n❌ Ошибка рассылки: {e}"
+
+    await reply("\n".join(out) + sent_note, parse_mode="HTML")
 
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("birthday_add",    cmd_birthday_add))
