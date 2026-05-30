@@ -420,6 +420,7 @@ def _build_help_pages() -> list:
         "/gitpush — выполнить ~/gitpush.sh (вывод в чат)",
         "/diagnose — выполнить ~/diagnose_all.sh",
         "/smoke — smoke-тест (синтаксис/импорт/регистрация/файлы)",
+        "/restart_tg — перезапустить TG-бота (с подтверждением)",
         "",
         "━━━ ⚙️ Система ━━━",
         "",
