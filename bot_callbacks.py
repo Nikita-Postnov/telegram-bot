@@ -197,7 +197,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     data = q.data or ""
 
     # Чужие неймспейсы — пропускаем (их обработают другие CallbackQueryHandler)
-    if data and (data.startswith("macro:") or data.startswith("note:") or data.startswith("lm-") or data.startswith("note_open:") or data.startswith("note_del:") or data.startswith("bd_confirm:")):
+    if data and (data.startswith("macro:") or data.startswith("note:") or data.startswith("lm-") or data.startswith("note_open:") or data.startswith("note_del:") or data.startswith("bd_confirm:") or data == "1c_simple"):
         return
     # foreign callback prefixes — skip so that addon-registered handlers receive them
     if data.startswith(("tunnel:",)):
