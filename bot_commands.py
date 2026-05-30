@@ -419,6 +419,7 @@ def _build_help_pages() -> list:
         "/shop — список покупок",
         "/gitpush — выполнить ~/gitpush.sh (вывод в чат)",
         "/diagnose — выполнить ~/diagnose_all.sh",
+        "/smoke — smoke-тест (синтаксис/импорт/регистрация/файлы)",
         "",
         "━━━ ⚙️ Система ━━━",
         "",

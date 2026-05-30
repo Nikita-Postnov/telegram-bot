@@ -301,6 +301,8 @@ def build_app(token: str) -> Application:
     qa_checklist_addon.register(app)
     import onec_addon
     onec_addon.register(app)
+    import smoke_addon
+    smoke_addon.register(app)
     import idea_addon
     idea_addon.register(app)
     import rewrite_addon
