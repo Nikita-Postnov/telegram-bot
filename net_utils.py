@@ -65,11 +65,21 @@ class CircuitBreaker:
         self.opened_at: Optional[float] = None
 
     def _transition(self, new_state: str) -> None:
-        if self.state != new_state:
+        changed = self.state != new_state
+        if changed:
             log.info("CircuitBreaker[%s] %s -> %s", self.name, self.state, new_state)
         self.state = new_state
         if new_state == self.STATE_OPEN:
             self.opened_at = time.time()
+            if changed and _alert_hook:
+                try:
+                    _alert_hook(
+                        f"⚠️ CircuitBreaker[{self.name}] OPEN\n"
+                        f"{self.failures} ошибок подряд — запросы к «{self.name}» "
+                        f"блокируются на {int(self.recovery_timeout/60)} мин."
+                    )
+                except Exception:
+                    pass
         elif new_state == self.STATE_CLOSED:
             self.failures = 0
             self.opened_at = None
@@ -128,6 +138,15 @@ def with_breaker(breaker: CircuitBreaker):
         wrapper.__doc__ = coro_func.__doc__
         return wrapper
     return decorator
+
+
+_alert_hook = None  # Optional[Callable[[str], None]] — алерт при открытии breaker
+
+
+def set_alert_hook(fn) -> None:
+    """Регистрирует callback(msg) для уведомления при открытии circuit breaker."""
+    global _alert_hook
+    _alert_hook = fn
 
 
 GROQ_BREAKER = CircuitBreaker(name="groq", failure_threshold=5, recovery_timeout=900)
