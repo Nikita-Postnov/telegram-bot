@@ -189,6 +189,28 @@ async def post_init(app: Application) -> None:
     app.bot_data["meet_url"] = load_meet_url_from_file(default="")
     logging.info("init | db ready | poller started | user_tz loaded (%d entries)", len(user_tz_map))
     await _send_startup_status(app)
+    # Алерт в TG при открытии circuit breaker
+    try:
+        import net_utils as _nu
+        def _read_int(p):
+            try:
+                return int(p.read_text(encoding="utf-8").strip())
+            except Exception:
+                return None
+        _al_chat = _read_int(STATUS_CHAT_ID_FILE)
+        _al_topic = _read_int(STATUS_TOPIC_ID_FILE)
+        def _breaker_alert(msg: str) -> None:
+            if not _al_chat:
+                return
+            try:
+                asyncio.create_task(app.bot.send_message(
+                    chat_id=_al_chat, message_thread_id=_al_topic, text=msg))
+            except Exception:
+                pass
+        _nu.set_alert_hook(_breaker_alert)
+        logging.info("breaker alert hook | registered")
+    except Exception as _e:
+        logging.warning("breaker alert hook failed: %r", _e)
     # Подтверждение после /restart_tg
     try:
         _rn = BASE_DIR / "restart_notify.json"
