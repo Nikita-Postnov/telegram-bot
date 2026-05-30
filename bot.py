@@ -457,15 +457,15 @@ def load_or_prompt_meet_url() -> str:
     path = _meet_url_store_path()
     if path.exists():
         raw = path.read_text(encoding="utf-8").strip()
+        if not raw:
+            return ""  # пустой файл = ссылка не задана (после /meet_del), не падаем
         err = _meet_url_validation_error(raw)
         if err is None:
             return raw
-        raise RuntimeError(f"MEET_URL в файле {path} некорректен: {err}")
+        logging.warning("MEET_URL в файле %s некорректен (%s) — игнорирую", path, err)
+        return ""
     if not getattr(sys.stdin, "isatty", lambda: False)():
-        raise RuntimeError(
-            "MEET_URL не задан. Создайте meet_url.txt рядом с Bot.py "
-            "или запустите Bot.py из терминала для ввода ссылки."
-        )
+        return ""  # нет файла и не интерактивный запуск — просто пусто, не падаем
     raw_in = input("Введите MEET_URL (ссылка на созвон): ").strip()
     err = _meet_url_validation_error(raw_in)
     if err is not None:
