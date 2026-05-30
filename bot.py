@@ -297,6 +297,8 @@ def build_app(token: str) -> Application:
     pairwise_addon.register(app)
     import qa_checklist_addon
     qa_checklist_addon.register(app)
+    import onec_addon
+    onec_addon.register(app)
     import idea_addon
     idea_addon.register(app)
     import rewrite_addon
