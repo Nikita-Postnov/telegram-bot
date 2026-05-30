@@ -167,11 +167,6 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     thread_id = getattr(update.message, "message_thread_id", None) or 0
     # Централизованный блэклист (см. Data/silent_threads.json)
     from silent_threads import is_silent
-    logger.info("catchall DEBUG | thread=%s silent=%s pending=%s gpt=%s text=%r",
-                thread_id, is_silent(thread_id),
-                [k for k in context.user_data if k.startswith("pending_") or k.endswith("_pending")],
-                context.bot_data.get("gpt_chat_active", {}).get(f"{user_id}:{thread_id}", False),
-                text[:30])
     if is_silent(thread_id):
         return
     # Игнорируем тексты кнопок quickmenu (попадают как обычные сообщения)
@@ -238,7 +233,6 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # AI классификация
     result = await _classify(text)
     msg_type = result.get("type", "note")
-    logger.info("catchall DISPATCH | type=%s text=%r", msg_type, text[:40])
 
     if msg_type == "reminder":
         await _save_as_reminder(update, context, text)
