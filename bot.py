@@ -295,6 +295,8 @@ def build_app(token: str) -> Application:
     bva_equiv_addon.register(app)
     import pairwise_addon
     pairwise_addon.register(app)
+    import qa_checklist_addon
+    qa_checklist_addon.register(app)
     import idea_addon
     idea_addon.register(app)
     import rewrite_addon
