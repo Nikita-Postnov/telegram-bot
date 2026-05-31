@@ -77,9 +77,10 @@ def render_rows_with_numbers(
     rows: list[ReminderRow],
     limit: int,
     tz: ZoneInfo = TZ,
+    start: int = 1,
 ) -> str:
     lines: list[str] = []
-    for i, r in enumerate(rows[:limit], start=1):
+    for i, r in enumerate(rows[:limit], start=start):
         tid = f", topic={r.thread_id}" if r.thread_id is not None else ""
         full_text = re.sub(r"\s+", " ", r.text.strip()) or "Без текста"
         if r.kind == KIND_GEO:
@@ -97,9 +98,9 @@ def reminder_position(rows: list[ReminderRow], reminder_id: int) -> Optional[int
     return None
 
 
-def build_rows_kb_numbered(rows: list[ReminderRow], limit: int = 10) -> Optional[InlineKeyboardMarkup]:
+def build_rows_kb_numbered(rows: list[ReminderRow], limit: int = 10, start: int = 1) -> Optional[InlineKeyboardMarkup]:
     kb_rows: list[list[InlineKeyboardButton]] = []
-    for i, r in enumerate(rows[:limit], start=1):
+    for i, r in enumerate(rows[:limit], start=start):
         kb_rows.append([
             InlineKeyboardButton(f"🗑 {i}", callback_data=f"del:{r.id}"),
             InlineKeyboardButton(f"⏸ {i}", callback_data=f"pause:{r.id}"),
