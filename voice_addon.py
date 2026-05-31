@@ -587,8 +587,7 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # Централизованный блэклист (см. Data/silent_threads.json)
     from silent_threads import is_silent
     thread_id = getattr(message, "message_thread_id", None) or 0
-    if is_silent(thread_id):
-        return
+    silent = is_silent(thread_id)
     duration = getattr(voice, "duration", 0)
     if duration > 300:
         await message.reply_text("❌ Голосовое слишком длинное (макс 5 минут).")
@@ -629,6 +628,14 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 return
         except Exception as _e:
             log.exception("macro check failed: %s", _e)
+        if silent:
+            try:
+                if msg:
+                    await msg.delete()
+            except Exception:
+                pass
+            log.info("voice: silent topic %s, auto-triggers suppressed", thread_id)
+            return
 
         # Voice pending для /q — свободная форма через AI
         voice_pending = context.user_data.get("quick_voice_pending")
