@@ -324,9 +324,31 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 # ── Регистрация ───────────────────────────────────────────────────────────────
 
+async def cmd_todos_renumber(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    data = _load()
+    if not data:
+        await update.message.reply_text("📋 Списков задач нет.")
+        return
+    total = 0
+    lists_done = 0
+    for list_name, tasks in data.items():
+        if not isinstance(tasks, list) or not tasks:
+            continue
+        tasks.sort(key=lambda x: x.get("id", 0))
+        for i, x in enumerate(tasks, 1):
+            x["id"] = i
+        total += len(tasks)
+        lists_done += 1
+    _save(data)
+    await update.message.reply_text(
+        f"✅ Задачи перенумерованы: {lists_done} списков, {total} задач. Каждый список — 1..N."
+    )
+
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("todo",       cmd_todo))
     app.add_handler(CommandHandler("todo_add",   cmd_todo_add))
     app.add_handler(CommandHandler("todo_lists", cmd_todo_lists))
+    app.add_handler(CommandHandler("todos_renumber", cmd_todos_renumber))
     app.add_handler(CallbackQueryHandler(on_callback, pattern="^todo_"), group=-1)
     log.info("todo_addon | registered: /todo /todo_add /todo_lists")
