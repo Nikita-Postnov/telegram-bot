@@ -20,7 +20,7 @@ from config import (
 )
 from utils import RU_MONTHS_GEN, escape_md
 from db import Db, ReminderRow
-from bot_helpers import send_to_context, thread_id_from_update
+from bot_helpers import send_to_context, thread_id_from_update, resolve_rid
 from bot_render import (
     render_rows_with_numbers,
     build_rows_kb_numbered, build_mixed_rows_kb_numbered,
@@ -42,12 +42,9 @@ async def cmd_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if len(args) != 1:
         await send_to_context(update, context, "Формат: /del ID")
         return
-    try:
-        rid = int(args[0])
-        if rid <= 0:
-            raise ValueError("id")
-    except ValueError:
-        await send_to_context(update, context, "ID должен быть числом > 0.")
+    rid = resolve_rid(context, args[0])
+    if rid is None:
+        await send_to_context(update, context, "Укажи номер из /list (или ID).")
         return
     db: Db = context.application.bot_data["db"]
     ok = await db.disable_by_id_for_user(ctx.chat_id, ctx.user_id, rid)
@@ -101,12 +98,9 @@ async def cmd_pause(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if len(args) != 1:
         await send_to_context(update, context, "Формат: /pause ID")
         return
-    try:
-        rid = int(args[0])
-        if rid <= 0:
-            raise ValueError("id")
-    except ValueError:
-        await send_to_context(update, context, "ID должен быть числом > 0.")
+    rid = resolve_rid(context, args[0])
+    if rid is None:
+        await send_to_context(update, context, "Укажи номер из /list (или ID).")
         return
     db: Db = context.application.bot_data["db"]
     ok = await db.pause_by_id_for_user(ctx.chat_id, ctx.user_id, rid)

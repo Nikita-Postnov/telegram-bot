@@ -75,6 +75,7 @@ from cross_notify import send_vk_message_sync
 #  Helpers (bot_helpers.py)
 # ─────────────────────────────────────────────
 from bot_helpers import (
+    resolve_rid,
     _thread_id_from_message, thread_id_from_update,
     send_to_context, try_delete_user_command,
     _message_text_or_caption, _timer_key,
@@ -544,7 +545,7 @@ async def cmd_edit_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "/edit 42 через 2 часа"
         )
         return
-    rid = int(args[0])
+    rid = resolve_rid(context, args[0])
     time_tokens = args[1:]
     user_tz = _user_tz(context.application.bot_data, int(user.id))
     db = context.application.bot_data["db"]
