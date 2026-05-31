@@ -65,6 +65,8 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     pages = (total + PAGE - 1) // PAGE
     page  = max(0, min(page, pages - 1))
     slice_rows = rows[page * PAGE:(page + 1) * PAGE]
+    if context.user_data is not None:
+        context.user_data["rem_pos"] = {i: r.id for i, r in enumerate(slice_rows, 1)}
 
     out    = render_rows_with_numbers(slice_rows, limit=PAGE, tz=user_tz)
     header = f"Напоминания {page*PAGE+1}–{min((page+1)*PAGE, total)} из {total}\n\n"

@@ -90,3 +90,18 @@ def _timer_key(update: Update) -> tuple[int, Optional[int], int]:
     if chat is None or user is None:
         raise ValueError("chat/user")
     return int(chat.id), thread_id_from_update(update), int(user.id)
+
+
+def resolve_rid(context: ContextTypes.DEFAULT_TYPE, raw: str):
+    """Позиция из последнего /list (context.user_data['rem_pos']) → реальный id.
+    Если число не является известной позицией — трактуем как реальный id (обратная совместимость)."""
+    if not raw:
+        return None
+    raw = raw.strip().lstrip("#")
+    if not raw.isdigit():
+        return None
+    n = int(raw)
+    if n <= 0:
+        return None
+    pos_map = (getattr(context, "user_data", None) or {}).get("rem_pos") or {}
+    return pos_map.get(n, n)

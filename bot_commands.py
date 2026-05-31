@@ -39,6 +39,7 @@ from utils import (
 )
 from db import Db, ReminderRow
 from bot_helpers import (
+    resolve_rid,
     send_to_context, try_delete_user_command, thread_id_from_update,
     _message_text_or_caption, _timer_key,
 )
@@ -140,7 +141,7 @@ def _build_help_pages() -> list:
         "",
         "━━━ 📋 Списки и поиск ━━━",
         "",
-        "/list (alias: /remember) — активные напоминания",
+        "/list (alias: /remember) — активные напоминания (нумеруются позициями 1..N)",
         "/list_all (alias: /remember_all) — все (TG + VK)",
         "/next — ближайшие 5",
         "/next_all — по всей группе",
@@ -157,14 +158,14 @@ def _build_help_pages() -> list:
         "",
         "━━━ 🛠 Управление ━━━",
         "",
-        "/del 42 — удалить",
+        "/del N — удалить (N — № из /list; можно и реальный #ID)",
         "/del_all — удалить все",
         "/del_topic — удалить в текущем топике",
-        "/pause 42 — поставить на паузу",
-        "/resume 42 — возобновить",
+        "/pause N — поставить на паузу (N — № из /list)",
+        "/resume #ID — возобновить (по реальному #ID, см. /list_all)",
         "/clone 42 — дублировать",
-        "/info 42 — подробности + кнопки сдвига",
-        "/edit 42 завтра 10:00 — изменить время",
+        "/info N — подробности + кнопки сдвига (N — № из /list)",
+        "/edit N завтра 10:00 — изменить время (N — № из /list)",
         "",
         "━━━ ⚙️ Настройки ━━━",
         "",
@@ -337,6 +338,7 @@ def _build_help_pages() -> list:
         "/note_tags — все теги",
         "/note_remind 5 09:00 — напоминание из заметки",
         "/note_upgrade 5 доп. текст — дописать к существующей заметке",
+        "/notes_renumber — перенумеровать заметки 1..N (убрать дыры)",
         "Любой текст без команды → сохраняется как заметка",
         "",
         "━━━ ✅ Задачи ━━━",
@@ -347,6 +349,7 @@ def _build_help_pages() -> list:
         "/todo_add ?Прочитать статью — низкий",
         "/todo_add Дизайн #проект — в список «проект»",
         "/todo_lists — все списки",
+        "/todos_renumber — перенумеровать задачи 1..N по спискам",
         "(выполнить/удалить задачу — кнопки в /todo или в Mini App)",
         "",
         "━━━ 🎂 Дни рождения ━━━",
@@ -843,10 +846,9 @@ async def cmd_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await send_to_context(update, context, "Формат: /info ID")
         return
 
-    try:
-        rid = int(args[0])
-    except ValueError:
-        await send_to_context(update, context, "ID должен быть числом.")
+    rid = resolve_rid(context, args[0])
+    if rid is None:
+        await send_to_context(update, context, "Укажи номер из /list (или ID).")
         return
 
     db: Db = context.application.bot_data["db"]
