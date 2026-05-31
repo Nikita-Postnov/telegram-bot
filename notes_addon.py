@@ -214,13 +214,13 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if tags:
         tags_str = " ".join(f"#{t}" for t in tags)
         await update.message.reply_text(
-            f"📝 Заметка #{note['id']} сохранена\n"
+            f"📝 Заметка #{note['id']} сохранена\n«{text[:200]}»\n"
             f"Теги: {tags_str}",
             reply_markup=_notes_keyboard(note["id"], False),
         )
     else:
         sent = await update.message.reply_text(
-            f"📝 Заметка #{note['id']} сохранена\n"
+            f"📝 Заметка #{note['id']} сохранена\n«{text[:200]}»\n"
             f"Теги: определяю...",
             reply_markup=_notes_keyboard(note["id"], False),
         )
@@ -235,7 +235,7 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             tags_str = " ".join(f"#{t}" for t in ai_tags)
             try:
                 await sent.edit_text(
-                    f"📝 Заметка #{note['id']} сохранена\n"
+                    f"📝 Заметка #{note['id']} сохранена\n«{text[:200]}»\n"
                     f"Теги: {tags_str} ✨",
                     reply_markup=_notes_keyboard(note["id"], False),
                 )
@@ -244,7 +244,7 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         else:
             try:
                 await sent.edit_text(
-                    f"📝 Заметка #{note['id']} сохранена\n"
+                    f"📝 Заметка #{note['id']} сохранена\n«{text[:200]}»\n"
                     f"Теги: без тегов",
                     reply_markup=_notes_keyboard(note["id"], False),
                 )
