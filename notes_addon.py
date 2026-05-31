@@ -711,6 +711,21 @@ async def cb_note_open(update, context):
     kb = _notes_keyboard(note_id, note.get("pinned", False))
     await query.edit_message_text(_fmt_note(note, short=False), reply_markup=kb)
 
+async def cmd_notes_renumber(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    notes = _load()
+    if not notes:
+        await update.message.reply_text("📝 Заметок нет — нечего перенумеровывать.")
+        return
+    notes.sort(key=lambda n: n.get("id", 0))
+    for i, n in enumerate(notes, 1):
+        n["id"] = i
+    _save(notes)
+    await update.message.reply_text(
+        f"✅ Заметки перенумерованы: 1..{len(notes)} (дыры убраны).\n"
+        f"Поиск переиндексируется автоматически (~10 мин)."
+    )
+
+
 def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_note_open, pattern=r"^note_open:"), group=-1)
     app.add_handler(CommandHandler("note",       cmd_note))
@@ -723,6 +738,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("note_pin",   cmd_note_pin))
     app.add_handler(CommandHandler("note_tags",  cmd_note_tags))
     app.add_handler(CommandHandler("note_remind", cmd_note_remind))
+    app.add_handler(CommandHandler("notes_renumber", cmd_notes_renumber))
     app.add_handler(CallbackQueryHandler(on_callback, pattern="^note_"), group=-1)
     app.add_handler(CallbackQueryHandler(on_notes_page_callback, pattern="^notes_page:"), group=-1)
     log.info("notes_addon | registered: /note /notes /note_find /note_edit /note_del /note_pin /note_tags")
