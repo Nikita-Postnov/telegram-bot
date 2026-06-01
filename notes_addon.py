@@ -23,6 +23,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import BadRequest
 from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
@@ -675,7 +676,11 @@ async def _send_notes_page(update, context, page=0, tag_filter=None, edit=False)
         nav_row.append(InlineKeyboardButton("Вперёд ▶", callback_data=f"notes_page:{page+1}:{tag_token}"))
     kb = InlineKeyboardMarkup([nav_row]) if nav_row else None
     if edit and update.callback_query:
-        await update.callback_query.edit_message_text(text, reply_markup=kb)
+        try:
+            await update.callback_query.edit_message_text(text, reply_markup=kb)
+        except BadRequest as e:
+            if "not modified" not in str(e).lower():
+                raise
     else:
         await update.message.reply_text(text, reply_markup=kb)
 

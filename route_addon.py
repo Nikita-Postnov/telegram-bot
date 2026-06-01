@@ -830,13 +830,12 @@ async def _build_and_send(message, a: dict, b: dict):
                      ("\U0001f6b2 Велик", bike_r)]:
         lines.append(f"{label}: {_fmt_dt(r['distance_m'], r['duration_s'])}" if r else f"{label}: \u2014")
     lines.append("")
-    lines.append("\U0001f68c Общественный \u2014 открой в Яндекс.Картах \u2193")
+    lines.append("\U0001f5fa Открой маршрут в 2ГИС \u2193")
 
     rows = [
-        [InlineKeyboardButton("\U0001f697 Яндекс — авто", url=_yandex(a, b, "auto"))],
-        [InlineKeyboardButton("\U0001f68c Общественный", url=_google_dir(a, b, "transit"))],
-        [InlineKeyboardButton("\U0001f6b6 Пешком", url=_google_dir(a, b, "walking"))],
-        [InlineKeyboardButton("\U0001f5fa Google Maps", url=_google(a, b, "driving"))],
+        [InlineKeyboardButton("\U0001f697 2ГИС — авто", url=_dgis(a, b, "car"))],
+        [InlineKeyboardButton("\U0001f6b6 Пешком", url=_dgis(a, b, "pedestrian"))],
+        [InlineKeyboardButton("\U0001f6b2 Велик", url=_dgis(a, b, "bicycle"))],
     ]
     await message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(rows))
 
