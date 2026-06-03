@@ -32,10 +32,12 @@ class TestResolveRid:
         assert bh.resolve_rid(ctx, "473") == 473
         assert bh.resolve_rid(ctx, "99") == 99
 
-    def test_hash_prefix_stripped(self):
+    def test_hash_prefix_forces_literal_id(self):
         import bot_helpers as bh
         ctx = _ctx({1: 473})
-        assert bh.resolve_rid(ctx, "#1") == 473
+        assert bh.resolve_rid(ctx, "#1") == 1
+        assert bh.resolve_rid(ctx, "#473") == 473
+        assert bh.resolve_rid(ctx, "1") == 473
 
     def test_no_rem_pos_uses_literal(self):
         import bot_helpers as bh
