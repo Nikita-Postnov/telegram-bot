@@ -394,7 +394,17 @@ async def _auto_backup_loop(app) -> None:
 
             date_str    = datetime.now(tz=tz).strftime("%Y-%m-%d")
             backup_path = backup_dir / f"reminders_{date_str}.db"
-            shutil.copy2(db_path, backup_path)
+            # WAL-safe консистентная копия (со всем WAL), а не плоский cp
+            import sqlite3 as _sq
+            _src = _sq.connect(str(db_path))
+            try:
+                _dst = _sq.connect(str(backup_path))
+                try:
+                    _src.backup(_dst)
+                finally:
+                    _dst.close()
+            finally:
+                _src.close()
 
             # Отправляем уведомление
             allowed_path = Path("/root/telegram_bot/Data/gpt_allowed_user_id.txt")

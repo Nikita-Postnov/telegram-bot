@@ -135,6 +135,8 @@ async def cmd_next(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await send_to_context(update, context, msg)
         return
 
+    if context.user_data is not None:
+        context.user_data["rem_pos"] = {i: r.id for i, r in enumerate(rows, 1)}
     out = render_rows_with_numbers(rows, limit=5, tz=user_tz)
     kb = build_rows_kb_numbered(rows, limit=5)
     await send_to_context(update, context, escape_md(out), md=True, reply_markup=kb)
@@ -154,6 +156,8 @@ async def cmd_next_all(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await send_to_context(update, context, "Активных напоминаний нет.")
         return
 
+    if context.user_data is not None:
+        context.user_data["rem_pos"] = {i: r.id for i, r in enumerate(rows, 1)}
     out = render_rows_with_numbers(rows, limit=5, tz=user_tz)
     kb = build_rows_kb_numbered(rows, limit=5)
     await send_to_context(update, context, escape_md(out), md=True, reply_markup=kb)

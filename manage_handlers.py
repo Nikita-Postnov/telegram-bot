@@ -128,6 +128,8 @@ async def cmd_resume(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             await send_to_context(update, context, "Нет напоминаний на паузе. Формат: /resume ID")
         else:
             out = "⏸ На паузе:\n" + render_rows_with_numbers(paused, limit=20, tz=user_tz)
+            if context.user_data is not None:
+                context.user_data["rem_pos"] = {i: r.id for i, r in enumerate(paused[:20], 1)}
             kb = build_mixed_rows_kb_numbered([], paused, active_limit=0, paused_limit=10)
             await send_to_context(update, context, escape_md(out), md=True, reply_markup=kb)
         return

@@ -94,14 +94,19 @@ def _timer_key(update: Update) -> tuple[int, Optional[int], int]:
 
 def resolve_rid(context: ContextTypes.DEFAULT_TYPE, raw: str):
     """Позиция из последнего /list (context.user_data['rem_pos']) → реальный id.
-    Если число не является известной позицией — трактуем как реальный id (обратная совместимость)."""
+    «#N» — всегда реальный id (явно). Голое «N» — позиция из последнего /list,
+    иначе трактуем как реальный id (обратная совместимость)."""
     if not raw:
         return None
-    raw = raw.strip().lstrip("#")
+    raw = raw.strip()
+    force_id = raw.startswith("#")
+    raw = raw.lstrip("#")
     if not raw.isdigit():
         return None
     n = int(raw)
     if n <= 0:
         return None
+    if force_id:
+        return n
     pos_map = (getattr(context, "user_data", None) or {}).get("rem_pos") or {}
     return pos_map.get(n, n)

@@ -29,7 +29,7 @@ if [ "$DB_CHECK" != "ok" ]; then
 fi
 
 ERRORS=0
-cp "$DATA/reminders.db" "$BACKUP_DIR/" 2>/dev/null || ERRORS=$((ERRORS+1))
+sqlite3 "$DATA/reminders.db" ".backup '$BACKUP_DIR/reminders.db'" 2>/dev/null || ERRORS=$((ERRORS+1))
 for f in birthdays.json notes.json todos.json words.json upd_values.json digest_config.json; do
     cp "$DATA/$f" "$BACKUP_DIR/" 2>/dev/null || ERRORS=$((ERRORS+1))
 done
