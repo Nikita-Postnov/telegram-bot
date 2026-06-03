@@ -96,7 +96,7 @@ def _extract_src_photo(query) -> tuple[str, str] | None:
     return src.photo[-1].file_id, (src.caption or "").strip()
 
 
-async def _vision_describe(context, file_id: str, prompt: str) -> str:
+async def _vision_describe(context, file_id: str, prompt: str, max_tokens: int = 800, temperature: float = 0.3) -> str:
     """Скачать фото из TG, base64, отправить в Groq Vision, вернуть текст."""
     try:
         key = GROQ_KEY_PATH.read_text(encoding="utf-8").strip()
@@ -127,8 +127,8 @@ async def _vision_describe(context, file_id: str, prompt: str) -> str:
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
             ],
         }],
-        max_tokens=800,
-        temperature=0.3,
+        max_tokens=max_tokens,
+        temperature=temperature,
     )
     return resp.choices[0].message.content.strip()
 
@@ -187,7 +187,11 @@ async def on_photo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         try:
             ocr_text = await _vision_describe(
                 context, file_id,
-                "Извлеки и верни ТОЛЬКО весь текст с изображения дословно, без описаний и комментариев. Если текста нет — напиши: (текст не найден).",
+                "Это фото документа или записки — текст может быть ПЕЧАТНЫМ или РУКОПИСНЫМ. "
+                "Внимательно разбери почерк и транскрибируй ВЕСЬ текст дословно, строку за строкой, "
+                "сохраняя порядок и переносы строк. Не описывай изображение и не добавляй комментарии. "
+                "Выведи только сам текст. Если текста нет — напиши: (текст не найден).",
+                max_tokens=2000, temperature=0.0,
             )
         except Exception as e:
             log.warning("ocr error: %r", e)
