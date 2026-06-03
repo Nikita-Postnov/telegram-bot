@@ -32,6 +32,9 @@ _PHOTO_KB = InlineKeyboardMarkup([
         InlineKeyboardButton("\U0001f441 Vision", callback_data="ph:vision"),
     ],
     [
+        InlineKeyboardButton("\U0001f4dd Текст с фото → заметка", callback_data="ph:ocr"),
+    ],
+    [
         InlineKeyboardButton("\u2702\ufe0f Редактировать", callback_data="ph:edit"),
         InlineKeyboardButton("\U0001f5d1 Отмена", callback_data="ph:cancel"),
     ],
@@ -176,6 +179,40 @@ async def on_photo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         )
         return
 
+    if action == "ocr":
+        try:
+            await query.edit_message_text("🔎 Распознаю текст…")
+        except Exception:
+            pass
+        try:
+            ocr_text = await _vision_describe(
+                context, file_id,
+                "Извлеки и верни ТОЛЬКО весь текст с изображения дословно, без описаний и комментариев. Если текста нет — напиши: (текст не найден).",
+            )
+        except Exception as e:
+            log.warning("ocr error: %r", e)
+            try:
+                await query.edit_message_text(f"❌ OCR не сработал: {e}")
+            except Exception:
+                pass
+            return
+        ocr_text = (ocr_text or "").strip()
+        notes = _load_notes()
+        new_id = _next_note_id(notes)
+        notes.append({
+            "id": new_id,
+            "text": ocr_text or "(текст не распознан)",
+            "photo_file_id": file_id,
+            "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+            "tags": [],
+            "pinned": False,
+            "source": "photo_ocr",
+        })
+        _save_notes(notes)
+        await query.edit_message_text(
+            f"📝 Заметка #{new_id} создана из распознанного текста:\n\n{(ocr_text or '(пусто)')[:600]}"
+        )
+        return
     if action == "vision":
         try:
             await query.edit_message_text("\U0001f441 Анализирую фото…")
@@ -260,13 +297,13 @@ async def on_photo_savevision_cb(update: Update, context: ContextTypes.DEFAULT_T
 
 
 def setup(app: Application, group: int = 0) -> None:
-    """Только в личке. В группах фото не триггерят кнопки (там свой контекст)."""
+    """Меню по фото во всех чатах (бот персональный, доступ через middleware)."""
     app.add_handler(
-        MessageHandler(filters.PHOTO & filters.ChatType.PRIVATE, on_photo),
-        group=group,
+        MessageHandler(filters.PHOTO, on_photo),
+        group=-1,
     )
     app.add_handler(
-        CallbackQueryHandler(on_photo_callback, pattern=r"^ph:(note|vision|edit|cancel)$"),
+        CallbackQueryHandler(on_photo_callback, pattern=r"^ph:(note|vision|edit|cancel|ocr)$"),
         group=-1,
     )
     app.add_handler(

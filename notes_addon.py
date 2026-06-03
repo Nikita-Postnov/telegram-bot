@@ -289,6 +289,11 @@ async def cmd_note_show(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             _fmt_note(note, short=False),
             reply_markup=_notes_keyboard(note_id, note.get("pinned", False)),
         )
+        if note.get("photo_file_id"):
+            try:
+                await update.message.reply_photo(note["photo_file_id"])
+            except Exception:
+                pass
         return
 
     import re as _re
@@ -309,6 +314,11 @@ async def cmd_note_show(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             _fmt_note(n, short=False),
             reply_markup=_notes_keyboard(n["id"], n.get("pinned", False)),
         )
+        if n.get("photo_file_id"):
+            try:
+                await update.message.reply_photo(n["photo_file_id"])
+            except Exception:
+                pass
         return
 
     parts = [f"🔍 Найдено {len(found)} по «{query}». Открой нужную: /note_show <ID>\n"]
@@ -715,6 +725,11 @@ async def cb_note_open(update, context):
         return
     kb = _notes_keyboard(note_id, note.get("pinned", False))
     await query.edit_message_text(_fmt_note(note, short=False), reply_markup=kb)
+    if note.get("photo_file_id"):
+        try:
+            await query.message.reply_photo(note["photo_file_id"])
+        except Exception:
+            pass
 
 async def cmd_notes_renumber(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     notes = _load()
