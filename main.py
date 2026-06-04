@@ -44,6 +44,9 @@ import remind_addon
 import undo_addon
 import db_migrations
 import rate_limiter
+import error_handler
+import health_check
+import cache_manager
 
 HEALTHCHECK_PATH = BASE_DIR / "healthcheck.txt"
 HEALTHCHECK_INTERVAL = 60
