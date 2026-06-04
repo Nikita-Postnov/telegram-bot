@@ -96,6 +96,74 @@ def _extract_src_photo(query) -> tuple[str, str] | None:
     return src.photo[-1].file_id, (src.caption or "").strip()
 
 
+def _prep_image_b64(raw: bytes) -> str:
+    """Подготовка фото для OCR/Vision: EXIF-поворот, нормализация размера
+    (длинная сторона 1000..1600px, JPEG < ~3МБ под лимит Groq 4МБ base64),
+    мягкий autocontrast + резкость. При любой ошибке — исходные байты as-is."""
+    import base64 as _b64
+    try:
+        import io
+        from PIL import Image, ImageOps, ImageFilter
+        try:
+            RES = Image.Resampling.LANCZOS
+        except AttributeError:
+            RES = Image.LANCZOS
+        im = Image.open(io.BytesIO(raw))
+        im = ImageOps.exif_transpose(im)
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        long_side = max(im.size)
+        if long_side < 1000:
+            sc = 1000 / long_side
+            im = im.resize((round(im.width * sc), round(im.height * sc)), RES)
+        elif long_side > 1600:
+            sc = 1600 / long_side
+            im = im.resize((round(im.width * sc), round(im.height * sc)), RES)
+        im = ImageOps.autocontrast(im, cutoff=1)
+        im = im.filter(ImageFilter.UnsharpMask(radius=1.5, percent=120, threshold=3))
+        data = None
+        for q in (90, 80, 70, 60):
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, format="JPEG", quality=q, optimize=True)
+            data = buf.getvalue()
+            if len(data) <= 2_900_000:
+                break
+        return _b64.b64encode(data).decode("ascii")
+    except Exception:
+        return _b64.b64encode(raw).decode("ascii")
+
+
+async def _ocr_extract(context, file_id: str) -> str:
+    """OCR в два прохода: распознавание + скептическая самопроверка по тому же фото."""
+    p1 = (
+        "Это фото документа или записки на РУССКОМ языке — текст может быть ПЕЧАТНЫМ "
+        "или РУКОПИСНЫМ (в том числе прописью). Транскрибируй ВЕСЬ текст дословно, "
+        "строку за строкой, сохраняя порядок и переносы строк. ВАЖНО: выписывай ровно "
+        "те буквы, которые реально видишь. НЕ заменяй непонятное или незнакомое слово "
+        "на похожее знакомое — передай точные буквы, даже если слово кажется странным. "
+        "Не описывай изображение и не добавляй комментарии. Выведи только сам текст. "
+        "Если текста нет — напиши: (текст не найден)."
+    )
+    draft = (await _vision_describe(context, file_id, p1, max_tokens=2000, temperature=0.0) or "").strip()
+    if not draft or draft.lower().startswith("(текст"):
+        return draft
+    p2 = (
+        "Ниже черновик распознавания текста с ЭТОГО фото. Перечитай изображение заново, "
+        "слово за словом, буква за буквой. Черновик мог ПОДОГНАТЬ непонятные слова под "
+        "похожие знакомые — если буквы в черновике не совпадают с тем, что реально "
+        "написано, исправь на фактические буквы. Особое внимание рукописным/прописным "
+        "словам. Сохрани переносы строк. Верни ТОЛЬКО итоговый текст, без пояснений "
+        "и префиксов.\n\n=== ЧЕРНОВИК ===\n" + draft
+    )
+    try:
+        fixed = (await _vision_describe(context, file_id, p2, max_tokens=2000, temperature=0.0) or "").strip()
+    except Exception:
+        return draft
+    if not fixed or len(fixed) < len(draft) * 0.5:
+        return draft
+    return fixed
+
+
 async def _vision_describe(context, file_id: str, prompt: str, max_tokens: int = 800, temperature: float = 0.3) -> str:
     """Скачать фото из TG, base64, отправить в Groq Vision, вернуть текст."""
     try:
@@ -110,7 +178,8 @@ async def _vision_describe(context, file_id: str, prompt: str, max_tokens: int =
     try:
         await f.download_to_drive(tmp_path)
         with open(tmp_path, "rb") as img:
-            b64 = base64.b64encode(img.read()).decode("ascii")
+            raw_bytes = img.read()
+        b64 = _prep_image_b64(raw_bytes)
     finally:
         try:
             os.unlink(tmp_path)
@@ -181,42 +250,36 @@ async def on_photo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     if action == "ocr":
         try:
-            await query.edit_message_text("🔎 Распознаю текст…")
+            await query.edit_message_text("\U0001f50e Распознаю текст…")
         except Exception:
             pass
         try:
-            ocr_text = await _vision_describe(
-                context, file_id,
-                "Это фото документа или записки — текст может быть ПЕЧАТНЫМ или РУКОПИСНЫМ. "
-                "Внимательно разбери почерк и транскрибируй ВЕСЬ текст дословно, строку за строкой, "
-                "сохраняя порядок и переносы строк. Не описывай изображение и не добавляй комментарии. "
-                "Выведи только сам текст. Если текста нет — напиши: (текст не найден).",
-                max_tokens=2000, temperature=0.0,
-            )
+            ocr_text = (await _ocr_extract(context, file_id) or "").strip()
         except Exception as e:
             log.warning("ocr error: %r", e)
             try:
-                await query.edit_message_text(f"❌ OCR не сработал: {e}")
+                await query.edit_message_text(f"\u274c OCR не сработал: {e}")
             except Exception:
                 pass
             return
-        ocr_text = (ocr_text or "").strip()
-        notes = _load_notes()
-        new_id = _next_note_id(notes)
-        notes.append({
-            "id": new_id,
-            "text": ocr_text or "(текст не распознан)",
-            "photo_file_id": file_id,
-            "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-            "tags": [],
-            "pinned": False,
-            "source": "photo_ocr",
-        })
-        _save_notes(notes)
-        await query.edit_message_text(
-            f"📝 Заметка #{new_id} создана из распознанного текста:\n\n{(ocr_text or '(пусто)')[:600]}"
-        )
+        ocr_text = ocr_text or "(текст не распознан)"
+        context.user_data["photo_ocr_preview"] = {
+            "file_id": file_id, "text": ocr_text, "ts": time.time(),
+        }
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("\U0001f4be Сохранить", callback_data="ph:ocrsave"),
+             InlineKeyboardButton("\u270f\ufe0f Редактировать", callback_data="ph:ocredit")],
+            [InlineKeyboardButton("\U0001f5d1 Отмена", callback_data="ph:ocrcancel")],
+        ])
+        try:
+            await query.edit_message_text(
+                f"\U0001f50e Распознанный текст:\n\n{ocr_text[:3500]}\n\nСохранить как заметку?",
+                reply_markup=kb,
+            )
+        except Exception:
+            pass
         return
+
     if action == "vision":
         try:
             await query.edit_message_text("\U0001f441 Анализирую фото…")
@@ -300,6 +363,97 @@ async def on_photo_savevision_cb(update: Update, context: ContextTypes.DEFAULT_T
         pass
 
 
+def _save_ocr_note(text: str, file_id: str) -> int:
+    notes = _load_notes()
+    nid = _next_note_id(notes)
+    notes.append({
+        "id": nid,
+        "text": (text or "(пусто)")[:4000],
+        "photo_file_id": file_id,
+        "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "tags": [],
+        "pinned": False,
+        "source": "photo_ocr",
+    })
+    _save_notes(notes)
+    return nid
+
+
+async def on_photo_ocr_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Превью OCR: Сохранить / Редактировать / Отмена."""
+    query = update.callback_query
+    await query.answer()
+    action = query.data.split(":", 1)[1]
+    if action == "ocrcancel":
+        context.user_data.pop("photo_ocr_preview", None)
+        try:
+            await query.delete_message()
+        except Exception:
+            try:
+                await query.edit_message_text("\U0001f5d1 Отменено.")
+            except Exception:
+                pass
+        return
+    prev = context.user_data.get("photo_ocr_preview")
+    if not prev or time.time() - prev.get("ts", 0) > PHOTO_TTL:
+        context.user_data.pop("photo_ocr_preview", None)
+        try:
+            await query.edit_message_text("\u274c Распознанный текст устарел (>10 мин).")
+        except Exception:
+            pass
+        return
+    if action == "ocrsave":
+        nid = _save_ocr_note(prev["text"], prev["file_id"])
+        context.user_data.pop("photo_ocr_preview", None)
+        try:
+            await query.edit_message_text(f"\U0001f4dd Заметка #{nid} сохранена:\n\n{prev['text'][:600]}")
+        except Exception:
+            pass
+        return
+    if action == "ocredit":
+        context.user_data["photo_ocr_edit"] = {"file_id": prev["file_id"], "ts": time.time()}
+        kb = None
+        try:
+            from telegram import CopyTextButton
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton(
+                "\U0001f4cb Скопировать текст", copy_text=CopyTextButton(text=prev["text"][:256]))]])
+        except Exception:
+            kb = None
+        context.user_data.pop("photo_ocr_preview", None)
+        try:
+            await query.edit_message_text(
+                f"\u270f\ufe0f Текущий разбор:\n\n{prev['text'][:3500]}\n\n"
+                "Пришлите исправленный вариант следующим сообщением (10 мин). "
+                "Текст выше можно выделить и скопировать.",
+                reply_markup=kb,
+            )
+        except Exception:
+            pass
+        return
+
+
+async def on_photo_ocr_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Захват исправленного текста после кнопки Редактировать (OCR-превью)."""
+    ed = context.user_data.get("photo_ocr_edit")
+    if not ed:
+        return
+    if time.time() - ed.get("ts", 0) > PHOTO_TTL:
+        context.user_data.pop("photo_ocr_edit", None)
+        return
+    msg = update.message
+    if not msg or not msg.text:
+        return
+    new_text = msg.text.strip()
+    context.user_data.pop("photo_ocr_edit", None)
+    nid = _save_ocr_note(new_text, ed["file_id"])
+    try:
+        await msg.reply_text(f"\U0001f4dd Заметка #{nid} сохранена с исправленным текстом:\n\n{new_text[:600]}")
+    except Exception:
+        pass
+    from telegram.ext import ApplicationHandlerStop
+    raise ApplicationHandlerStop
+
+
 def setup(app: Application, group: int = 0) -> None:
     """Меню по фото во всех чатах (бот персональный, доступ через middleware)."""
     app.add_handler(
@@ -312,5 +466,13 @@ def setup(app: Application, group: int = 0) -> None:
     )
     app.add_handler(
         CallbackQueryHandler(on_photo_savevision_cb, pattern=r"^ph:savevision$"),
+        group=-1,
+    )
+    app.add_handler(
+        CallbackQueryHandler(on_photo_ocr_cb, pattern=r"^ph:(ocrsave|ocredit|ocrcancel)$"),
+        group=-1,
+    )
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, on_photo_ocr_text),
         group=-1,
     )
