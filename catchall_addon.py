@@ -2,6 +2,7 @@ import json
 from html import escape as _esc
 import os
 import logging
+from notes_storage import load_notes, save_notes, next_note_id, extract_tags
 from datetime import datetime
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -19,14 +20,14 @@ NOTES_PATH = os.path.join(os.path.dirname(__file__), "Data", "notes.json")
 _GROQ_KEY = Path("/root/telegram_bot/Data/groq_key.txt")
 
 
-def _load_notes() -> list:
+def load_notes() -> list:
     if os.path.exists(NOTES_PATH):
         with open(NOTES_PATH, "r", encoding="utf-8") as f:
             return json.load(f)
     return []
 
 
-def _save_notes(notes: list):
+def save_notes(notes: list):
     with open(NOTES_PATH, "w", encoding="utf-8") as f:
         json.dump(notes, f, ensure_ascii=False, indent=2)
 
@@ -80,7 +81,7 @@ async def _classify(text: str) -> dict:
 
 async def _save_as_note(update, context, text):
     """Сохранить как заметку."""
-    notes = _load_notes()
+    notes = load_notes()
     existing_ids = [n.get("id", 0) for n in notes if isinstance(n.get("id"), int)]
     new_id = max(existing_ids, default=0) + 1
     note = {
@@ -92,7 +93,7 @@ async def _save_as_note(update, context, text):
         "source": "auto"
     }
     notes.append(note)
-    _save_notes(notes)
+    save_notes(notes)
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("✏️ Изменить", callback_data=f"catchall_edit:{new_id}"),
         InlineKeyboardButton("🗑 Удалить", callback_data=f"catchall_del:{new_id}")
@@ -195,14 +196,14 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             note_id = _pending_edit["note_id"]
             context.user_data.pop("pending_catchall_edit", None)
-            notes = _load_notes()
+            notes = load_notes()
             note = next((n for n in notes if n.get("id") == note_id), None)
             if not note:
                 await update.message.reply_text(f"❌ Заметка #{note_id} не найдена (удалена?)")
                 return
             note["text"] = text
             note["edited_at"] = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-            _save_notes(notes)
+            save_notes(notes)
             preview = _esc(text[:80]) + ("…" if len(text) > 80 else "")
             kb = InlineKeyboardMarkup([[
                 InlineKeyboardButton("✏️ Изменить", callback_data=f"catchall_edit:{note_id}"),
@@ -250,11 +251,11 @@ async def catchall_del_callback(update: Update, context: ContextTypes.DEFAULT_TY
     except (ValueError, IndexError):
         await query.edit_message_text("❌ Ошибка: неверный индекс.")
         return
-    notes = _load_notes()
+    notes = load_notes()
     note = next((n for n in notes if n.get("id") == note_id), None)
     if note:
         notes.remove(note)
-        _save_notes(notes)
+        save_notes(notes)
         try:
             await query.delete_message()
         except Exception:
@@ -272,7 +273,7 @@ async def catchall_edit_callback(update: Update, context: ContextTypes.DEFAULT_T
         note_id = int(query.data.split(":")[1])
     except (ValueError, IndexError):
         return
-    notes = _load_notes()
+    notes = load_notes()
     note = next((n for n in notes if n.get("id") == note_id), None)
     if not note:
         try:

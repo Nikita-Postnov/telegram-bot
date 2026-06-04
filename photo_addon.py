@@ -6,6 +6,7 @@ Vision: временное скачивание в tempfile + base64 + Groq llam
 from __future__ import annotations
 import json
 import logging
+from notes_storage import load_notes, save_notes, next_note_id, extract_tags
 import os
 import time
 import tempfile
@@ -41,7 +42,7 @@ _PHOTO_KB = InlineKeyboardMarkup([
 ])
 
 
-def _load_notes() -> list:
+def load_notes() -> list:
     if NOTES_PATH.exists():
         try:
             return json.loads(NOTES_PATH.read_text(encoding="utf-8"))
@@ -50,14 +51,14 @@ def _load_notes() -> list:
     return []
 
 
-def _save_notes(notes: list) -> None:
+def save_notes(notes: list) -> None:
     NOTES_PATH.write_text(
         json.dumps(notes, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
 
-def _next_note_id(notes: list) -> int:
+def next_note_id(notes: list) -> int:
     ids = [n.get("id", 0) for n in notes if isinstance(n.get("id"), int)]
     return max(ids, default=0) + 1
 
@@ -228,8 +229,8 @@ async def on_photo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
 
     if action == "note":
-        notes = _load_notes()
-        new_id = _next_note_id(notes)
+        notes = load_notes()
+        new_id = next_note_id(notes)
         note = {
             "id": new_id,
             "text": caption or "\U0001f4f8 Фото",
@@ -240,7 +241,7 @@ async def on_photo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "source": "photo",
         }
         notes.append(note)
-        _save_notes(notes)
+        save_notes(notes)
         preview = (caption or "\U0001f4f8 Фото")[:80]
         await query.edit_message_text(
             f"\U0001f4dd Заметка #{new_id} сохранена\n<i>{preview}</i>",
@@ -345,8 +346,8 @@ async def on_photo_savevision_cb(update: Update, context: ContextTypes.DEFAULT_T
         except Exception:
             pass
         return
-    notes = _load_notes()
-    new_id = _next_note_id(notes)
+    notes = load_notes()
+    new_id = next_note_id(notes)
     note = {
         "id": new_id,
         "text": pending["description"][:3000],
@@ -357,7 +358,7 @@ async def on_photo_savevision_cb(update: Update, context: ContextTypes.DEFAULT_T
         "source": "photo_vision",
     }
     notes.append(note)
-    _save_notes(notes)
+    save_notes(notes)
     context.user_data.pop("photo_vision_pending", None)
     try:
         await query.edit_message_text(f"\U0001f4dd Заметка #{new_id} сохранена с Vision-описанием")
@@ -366,8 +367,8 @@ async def on_photo_savevision_cb(update: Update, context: ContextTypes.DEFAULT_T
 
 
 def _save_ocr_note(text: str, file_id: str) -> int:
-    notes = _load_notes()
-    nid = _next_note_id(notes)
+    notes = load_notes()
+    nid = next_note_id(notes)
     notes.append({
         "id": nid,
         "text": (text or "(пусто)")[:4000],
@@ -377,7 +378,7 @@ def _save_ocr_note(text: str, file_id: str) -> int:
         "pinned": False,
         "source": "photo_ocr",
     })
-    _save_notes(notes)
+    save_notes(notes)
     return nid
 
 

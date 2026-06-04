@@ -14,7 +14,8 @@ from telegram.ext import filters
 
 
 from config import TZ, is_allowed
-from notes_addon import _load, _save, _next_id, _extract_tags, _notes_keyboard
+from notes_addon import _notes_keyboard
+from notes_storage import load_notes as _load, save_notes as _save, next_note_id as _next_id, extract_tags as _extract_tags
 import undo_addon
 
 log = logging.getLogger(__name__)

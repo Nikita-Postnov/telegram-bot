@@ -42,6 +42,8 @@ import template_addon
 import inline_addon
 import remind_addon
 import undo_addon
+import db_migrations
+import rate_limiter
 
 HEALTHCHECK_PATH = BASE_DIR / "healthcheck.txt"
 HEALTHCHECK_INTERVAL = 60
@@ -83,6 +85,7 @@ async def _run_combined() -> None:
     logging.info("combined | starting PTB reminder bot (long polling)")
     async with app:
         await post_init(app)
+        db_migrations.apply_migrations()
         features_addon.setup(app)
         gpt_addon.setup(app)
         system_addon.setup(app)

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from notes_storage import load_notes, save_notes
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -34,14 +35,14 @@ TODOS_PATH = Path("/root/telegram_bot/Data/todos.json")
 GROQ_KEY_PATH = Path("/root/telegram_bot/Data/groq_key.txt")
 
 
-def _load_notes() -> list[dict]:
+def load_notes() -> list[dict]:
     try:
         return json.loads(NOTES_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
 
 
-def _save_notes(notes: list[dict]) -> None:
+def save_notes(notes: list[dict]) -> None:
     NOTES_PATH.write_text(
         json.dumps(notes, ensure_ascii=False, indent=2),
         encoding="utf-8",
@@ -165,7 +166,7 @@ async def _collect_items(context, user_id: int) -> dict:
         except Exception as e:
             log.warning("smart_del: cannot list reminders: %r", e)
 
-    for n in _load_notes():
+    for n in load_notes():
         out["notes"].append({"id": n["id"], "text": n.get("text", "")})
 
     todos_raw = _load_todos()
@@ -250,13 +251,13 @@ async def cmd_smart_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ───── note ─────
     if obj_type == "note":
         nid = decision.get("id")
-        notes = _load_notes()
+        notes = load_notes()
         target = next((n for n in notes if n["id"] == nid), None)
         if target is None:
             await status.edit_text(f"❌ Заметка #{nid} не найдена.")
             return
         notes_new = [n for n in notes if n["id"] != nid]
-        _save_notes(notes_new)
+        save_notes(notes_new)
         await status.edit_text(
             f"✅ Удалена заметка #{nid}\n«{target.get('text', '')[:120]}»"
         )
