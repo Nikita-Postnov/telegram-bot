@@ -9,6 +9,7 @@ quick_addon.py — быстрые команды.
 from __future__ import annotations
 
 import logging
+from rate_limiter import check_rate_limit
 import math
 import re
 import sqlite3
@@ -346,6 +347,12 @@ async def on_quick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 
 async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id if update.effective_user else None
+    if user_id:
+        allowed, error_msg = check_rate_limit(user_id)
+        if not allowed:
+            await send_to_context(update, context, error_msg)
+            return
     """Ловим текст после выбора времени в /quick."""
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
