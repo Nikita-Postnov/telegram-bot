@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+from cache_manager import cache_tags_distribution, get_cached_tags
 import asyncio
 import re
 from datetime import datetime
