@@ -286,6 +286,35 @@ async def _create_geo_reminder(update, context, action_text: str, place_query: s
     return True
 
 
+async def create_reminder_from_text(application, chat_id, user_id, thread_id, raw_text):
+    """AI-парсинг свободного текста -> одноразовое напоминание. Возвращает (rid, dt_local, text)."""
+    user_tz = _user_tz(application.bot_data, user_id)
+    now_local = datetime.now(tz=user_tz)
+    from groq import AsyncGroq
+    client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip(), timeout=45.0)
+    system = _SYSTEM_PROMPT.format(now=now_local.strftime("%Y-%m-%d %H:%M %A"), tz=str(user_tz))
+    response = await client.chat.completions.create(
+        model="llama-3.3-70b-versatile",
+        messages=[{"role": "system", "content": system}, {"role": "user", "content": raw_text}],
+        max_tokens=200, temperature=0)
+    raw = response.choices[0].message.content.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0]
+    data = json.loads(raw)
+    text = data["text"]
+    dt_local = datetime(year=data["year"], month=data["month"], day=data["day"],
+                        hour=data["hour"], minute=data["minute"], tzinfo=user_tz)
+    if dt_local <= now_local:
+        dt_local += timedelta(days=1)
+    dt_utc_ts = int(dt_local.astimezone(UTC).timestamp())
+    created = now_utc_ts()
+    db = application.bot_data["db"]
+    rid = await db.add_once(chat_id=chat_id, user_id=user_id, thread_id=thread_id,
+                            text=text, next_run_utc_ts=dt_utc_ts, created_at_utc_ts=created)
+    await wake_poller(application)
+    return rid, dt_local, text
+
+
 async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):

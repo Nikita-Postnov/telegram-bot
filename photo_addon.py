@@ -269,6 +269,8 @@ async def on_photo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("\U0001f4be Сохранить", callback_data="ph:ocrsave"),
              InlineKeyboardButton("\u270f\ufe0f Редактировать", callback_data="ph:ocredit")],
+            [InlineKeyboardButton("\U0001f4cb В задачи", callback_data="ph:ocrtodo"),
+             InlineKeyboardButton("\u23f0 В напоминание", callback_data="ph:ocrrem")],
             [InlineKeyboardButton("\U0001f5d1 Отмена", callback_data="ph:ocrcancel")],
         ])
         try:
@@ -402,6 +404,59 @@ async def on_photo_ocr_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         except Exception:
             pass
         return
+    if action == "ocrtodo":
+        import todo_addon as _t
+        _data = _t._load()
+        _tasks = _t._get_list(_data, _t.DEFAULT_LIST)
+        _pr, _txt = _t._parse_priority(prev["text"])
+        _task = {
+            "id": _t._next_id(_tasks),
+            "text": _txt or prev["text"],
+            "priority": _pr,
+            "done": False,
+            "created_at": datetime.now(tz=_t.TZ).strftime("%Y-%m-%d %H:%M"),
+        }
+        _tasks.append(_task)
+        _t._save(_data)
+        context.user_data.pop("photo_ocr_preview", None)
+        try:
+            await query.edit_message_text(f"\U0001f4cb Задача добавлена в «{_t.DEFAULT_LIST}»:\n\n{_task['text'][:600]}")
+        except Exception:
+            pass
+        return
+    if action == "ocrrem":
+        res = None
+        try:
+            from remind_addon import create_reminder_from_text
+            _chat_id = query.message.chat_id
+            _user_id = update.effective_user.id
+            _thread_id = getattr(query.message, "message_thread_id", None)
+            res = await create_reminder_from_text(context.application, _chat_id, _user_id, _thread_id, prev["text"])
+        except Exception as e:
+            log.warning("ocr->rem error: %r", e)
+            res = None
+        if not res:
+            try:
+                await query.message.reply_text("\u23f0 Не нашёл дату/время в тексте. Поправь через \u270f\ufe0f или сохрани как заметку.")
+            except Exception:
+                pass
+            return
+        rid, dt_local, rtext = res
+        context.user_data.pop("photo_ocr_preview", None)
+        kb_rem = None
+        try:
+            from bot import reminder_actions_kb
+            kb_rem = reminder_actions_kb(rid, rtext, include_hide=True)
+        except Exception:
+            kb_rem = None
+        try:
+            await query.edit_message_text(
+                f"\u23f0 Напоминание #{rid}: {dt_local.strftime('%d.%m.%Y %H:%M')}\n{rtext}",
+                reply_markup=kb_rem,
+            )
+        except Exception:
+            pass
+        return
     if action == "ocrsave":
         nid = _save_ocr_note(prev["text"], prev["file_id"])
         context.user_data.pop("photo_ocr_preview", None)
@@ -469,7 +524,7 @@ def setup(app: Application, group: int = 0) -> None:
         group=-1,
     )
     app.add_handler(
-        CallbackQueryHandler(on_photo_ocr_cb, pattern=r"^ph:(ocrsave|ocredit|ocrcancel)$"),
+        CallbackQueryHandler(on_photo_ocr_cb, pattern=r"^ph:(ocrsave|ocredit|ocrcancel|ocrtodo|ocrrem)$"),
         group=-1,
     )
     app.add_handler(
