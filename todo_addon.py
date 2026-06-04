@@ -59,8 +59,12 @@ def _save(data: dict) -> None:
     _TODO_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _get_list(data: dict, list_name: str) -> list:
-    return data.setdefault(list_name, [])
+def _get_list(data: dict, user_id: int, list_name: str) -> list:
+    """Get task list for user. Auto-creates user entry if missing."""
+    user_key = str(user_id)
+    if user_key not in data:
+        data[user_key] = {}
+    return data[user_key].setdefault(list_name, [])
 
 
 def _next_id(tasks: list) -> int:
@@ -106,7 +110,7 @@ async def cmd_todo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     list_name = " ".join(context.args or []).strip() or DEFAULT_LIST
     data      = _load()
-    tasks     = _get_list(data, list_name)
+    tasks     = _get_list(data, user_id, list_name)
 
     if not tasks:
         await update.message.reply_text(
@@ -202,7 +206,7 @@ async def cmd_todo_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     data  = _load()
-    tasks = _get_list(data, list_name)
+    tasks = _get_list(data, user_id, list_name)
     task  = {
         "id":         _next_id(tasks),
         "text":       text,
@@ -263,7 +267,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         _, list_name, task_id_str = data_str.split(":", 2)
         task_id = int(task_id_str)
         data    = _load()
-        tasks   = _get_list(data, list_name)
+        tasks   = _get_list(data, user_id, list_name)
         task    = next((t for t in tasks if t["id"] == task_id), None)
         if not task:
             await q.edit_message_reply_markup(reply_markup=None)
@@ -285,7 +289,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         _, list_name, task_id_str = data_str.split(":", 2)
         task_id = int(task_id_str)
         data    = _load()
-        tasks   = _get_list(data, list_name)
+        tasks   = _get_list(data, user_id, list_name)
         before  = len(tasks)
         deleted = [t for t in tasks if t["id"] == task_id]
         data[list_name] = [t for t in tasks if t["id"] != task_id]
@@ -302,7 +306,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data_str.startswith("todo_clear:"):
         list_name = data_str[11:]
         data      = _load()
-        tasks     = _get_list(data, list_name)
+        tasks     = _get_list(data, user_id, list_name)
         before    = len(tasks)
         data[list_name] = [t for t in tasks if not t.get("done")]
         cleared   = before - len(data[list_name])
