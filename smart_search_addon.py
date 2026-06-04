@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from search_improver import SearchImprover
 import re
 import sqlite3
 from datetime import datetime
@@ -472,8 +473,40 @@ async def _fts5_rebuild_loop():
             log.warning("FTS5 reindex error: %r", e)
 
 
+async def cmd_search_fuzzy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Fuzzy search with typo tolerance"""
+    query = " ".join(context.args or [])
+    if not query:
+        await send_to_context(update, context, "Use: /search_fuzzy <query>")
+        return
+    
+    user_id = update.effective_user.id
+    improver = SearchImprover()
+    
+    try:
+        all_results = _search_and_combine(query, user_id)
+        if not all_results:
+            await send_to_context(update, context, "No results found")
+            return
+        
+        ranked = improver.rank_results(all_results, query)
+        improver.cache_search_result(query, user_id, ranked)
+        
+        lines = [f"Search: {query}"]
+        for i, r in enumerate(ranked[:10], 1):
+            text = r.get("text", "")[:50]
+            score = int(r.get("relevance_score", 0))
+            lines.append(f"{i}. {text} ({score}%)")
+        
+        msg = "\n".join(lines)
+        await send_to_context(update, context, msg[:3000])
+    except Exception as e:
+        await send_to_context(update, context, f"Error: {e}")
+
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("search", cmd_search))
+    app.add_handler(CommandHandler("search_fuzzy", cmd_search_fuzzy))
 
     import asyncio
     asyncio.create_task(_fts5_rebuild_loop())
