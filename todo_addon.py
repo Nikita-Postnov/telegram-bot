@@ -209,6 +209,7 @@ async def cmd_todo_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "priority":   priority,
         "done":       False,
         "created_at": datetime.now(tz=TZ).strftime("%Y-%m-%d %H:%M"),
+        "deadline_at": None,
     }
     tasks.append(task)
     _save(data)
@@ -345,10 +346,56 @@ async def cmd_todos_renumber(update: Update, context: ContextTypes.DEFAULT_TYPE)
     )
 
 
+async def cmd_todo_deadline(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Установить дедлайн: /todo_deadline <id> [время]"""
+    user_id = update.effective_user.id
+    args = context.args or []
+    
+    if not args:
+        await update.message.reply_text("📅 /todo_deadline <id> [время]\nПримеры: /todo_deadline 5 завтра 18:00")
+        return
+    
+    try:
+        task_id = int(args[0])
+    except (ValueError, IndexError):
+        await update.message.reply_text("❌ Формат: /todo_deadline <id> [время]")
+        return
+    
+    data = _load()
+    found = False
+    for list_name, tasks in data.items():
+        if not isinstance(tasks, list):
+            continue
+        for task in tasks:
+            if task.get("id") == task_id:
+                if len(args) == 1:
+                    deadline = task.get("deadline_at")
+                    msg = f"📅 Дедлайн: {deadline}" if deadline else f"📅 #{task_id}: нет дедлайна"
+                    await update.message.reply_text(msg)
+                else:
+                    from utils import _parse_reminder_time
+                    time_str = " ".join(args[1:])
+                    dt_local = _parse_reminder_time(time_str, _user_tz(user_id, context))
+                    if dt_local and dt_local > datetime.now(tz=TZ):
+                        task["deadline_at"] = dt_local.isoformat()
+                        _save(data)
+                        await update.message.reply_text(f"✅ Дедлайн: {dt_local.strftime('%Y-%m-%d %H:%M')}")
+                    else:
+                        await update.message.reply_text("❌ Не могу парсить время")
+                found = True
+                break
+        if found:
+            break
+    
+    if not found:
+        await update.message.reply_text(f"❌ Задача #{task_id} не найдена")
+
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("todo",       cmd_todo))
     app.add_handler(CommandHandler("todo_add",   cmd_todo_add))
     app.add_handler(CommandHandler("todo_lists", cmd_todo_lists))
+    app.add_handler(CommandHandler("todo_deadline", cmd_todo_deadline))
     app.add_handler(CommandHandler("todos_renumber", cmd_todos_renumber))
     app.add_handler(CallbackQueryHandler(on_callback, pattern="^todo_"), group=-1)
     log.info("todo_addon | registered: /todo /todo_add /todo_lists")

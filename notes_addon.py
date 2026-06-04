@@ -747,6 +747,69 @@ async def cmd_notes_renumber(update: Update, context: ContextTypes.DEFAULT_TYPE)
     )
 
 
+
+async def cmd_note_archive(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Архивировать заметку вместо удаления: /note_archive <id>"""
+    user_id = update.effective_user.id
+    args = context.args or []
+    
+    if not args:
+        await update.message.reply_text("📦 Архивировать заметку: /note_archive <id>")
+        return
+    
+    try:
+        note_id = int(args[0])
+    except (ValueError, IndexError):
+        await update.message.reply_text("❌ /note_archive <номер_заметки>")
+        return
+    
+    notes = _load()
+    note = next((n for n in notes if n["id"] == note_id), None)
+    
+    if not note:
+        await update.message.reply_text(f"❌ Заметка #{note_id} не найдена")
+        return
+    
+    if note.get("archived_at"):
+        await update.message.reply_text(f"ℹ️ Заметка #{note_id} уже в архиве")
+        return
+    
+    from datetime import datetime
+    from config import TZ
+    note["archived_at"] = datetime.now(tz=TZ).isoformat()
+    _save(notes)
+    await update.message.reply_text(f"📦 Заметка #{note_id} архивирована")
+
+async def cmd_note_restore(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Восстановить архивированную заметку: /note_restore <id>"""
+    user_id = update.effective_user.id
+    args = context.args or []
+    
+    if not args:
+        await update.message.reply_text("📂 Восстановить заметку: /note_restore <id>")
+        return
+    
+    try:
+        note_id = int(args[0])
+    except (ValueError, IndexError):
+        await update.message.reply_text("❌ /note_restore <номер_заметки>")
+        return
+    
+    notes = _load()
+    note = next((n for n in notes if n["id"] == note_id), None)
+    
+    if not note:
+        await update.message.reply_text(f"❌ Заметка #{note_id} не найдена")
+        return
+    
+    if not note.get("archived_at"):
+        await update.message.reply_text(f"ℹ️ Заметка #{note_id} не в архиве")
+        return
+    
+    note["archived_at"] = None
+    _save(notes)
+    await update.message.reply_text(f"📂 Заметка #{note_id} восстановлена")
+
 def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_note_open, pattern=r"^note_open:"), group=-1)
     app.add_handler(CommandHandler("note",       cmd_note))
@@ -762,4 +825,4 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("notes_renumber", cmd_notes_renumber))
     app.add_handler(CallbackQueryHandler(on_callback, pattern="^note_"), group=-1)
     app.add_handler(CallbackQueryHandler(on_notes_page_callback, pattern="^notes_page:"), group=-1)
-    log.info("notes_addon | registered: /note /notes /note_find /note_edit /note_del /note_pin /note_tags")
+    log.info("notes_addon | registered: /note /notes /note_find /note_edit /note_del /note_pin /note_tags /note_archive /note_restore")
