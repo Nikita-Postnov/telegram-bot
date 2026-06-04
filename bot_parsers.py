@@ -194,6 +194,9 @@ def parse_every_interval_and_text(
         # If the very next token looks like HH:MM, treat it as anchor time,
         # not as part of the reminder text.
         anchor_hhmm: Optional[str] = None
+        if (len(text_tokens) >= 2 and text_tokens[0].lower() in ("в", "во", "at")
+                and _looks_like_time_token(text_tokens[1])):
+            text_tokens = text_tokens[1:]
         if text_tokens and _looks_like_time_token(text_tokens[0]):
             anchor_hhmm = normalize_time_token(text_tokens[0])
             text_tokens = text_tokens[1:]
