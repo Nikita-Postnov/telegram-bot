@@ -153,6 +153,15 @@ async def poller(app: Application) -> None:
                                 itr = croniter(r.cron_expr, now_u)
                                 nxt = itr.get_next(datetime)
                                 await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                                if getattr(r, "checklist", None):  # reset checklist on cron
+                                    try:
+                                        import json as _rj
+                                        _its = _rj.loads(r.checklist)
+                                        for _it in _its:
+                                            _it["d"] = False
+                                        await db.update_checklist(r.id, _rj.dumps(_its, ensure_ascii=False))
+                                    except Exception:
+                                        pass
                             except Exception as e:
                                 logging.exception("cron reschedule error | id=%s expr=%r err=%r", r.id, r.cron_expr, e)
                                 await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
