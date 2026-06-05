@@ -72,6 +72,34 @@ async def cmd_rem_check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     user_tz = _user_tz(context.application.bot_data, ctx.user_id)
+    import re as _re
+    _daily = _re.match(r"^(?:каждый день|ежедневно)\s+(\d{1,2})[:.](\d{2})\s+(.+)$", head, _re.IGNORECASE)
+    if _daily:
+        _h, _m, _title = int(_daily.group(1)), int(_daily.group(2)), _daily.group(3).strip()
+        if not (0 <= _h < 24 and 0 <= _m < 60):
+            await send_to_context(update, context, "Неверное время, формат HH:MM.")
+            return
+        from croniter import croniter as _croniter
+        _cron = f"{_m} {_h} * * *"
+        _now = datetime.now(tz=user_tz)
+        _nxt = _croniter(_cron, _now).get_next(datetime)
+        _items = [{"t": t, "d": False} for t in items_raw]
+        _db = context.application.bot_data["db"]
+        _rid = await _db.add_cron(
+            chat_id=ctx.chat_id, user_id=ctx.user_id, thread_id=ctx.thread_id,
+            text=_title, cron_expr=_cron,
+            next_run_utc_ts=int(_nxt.astimezone(UTC).timestamp()),
+            created_at_utc_ts=now_utc_ts(),
+        )
+        await _db.update_checklist(_rid, json.dumps(_items, ensure_ascii=False))
+        await wake_poller(context.application)
+        await send_to_context(
+            update, context,
+            f"✅ Ежедневный чек-лист в {_h:02d}:{_m:02d} ({user_tz.key}), ID {_rid}:\n\n" + _format_text(_title, _items),
+            reply_markup=_build_kb(_rid, _items),
+        )
+        await try_delete_user_command(update, context)
+        return
     try:
         dt_local, title = parse_natural_when_and_text(
             head.split(), default_text="", require_text=True, user_tz=user_tz,
