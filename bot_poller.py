@@ -54,6 +54,12 @@ async def poller(app: Application) -> None:
                     # Determine if recurring for snooze keyboard
                     is_recurring = r.kind in (KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY, KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY, KIND_CRON)
                     kb = fired_reminder_kb(r.id, is_recurring)
+                    if getattr(r, "checklist", None):
+                        try:
+                            import checklist_addon as _cl, json as _cljson
+                            kb = _cl._build_kb(r.id, _cljson.loads(r.checklist))
+                        except Exception:
+                            pass
 
                     # Тихие часы: откладываем если сейчас запрещённый период
                     if is_quiet_now(r.user_id):

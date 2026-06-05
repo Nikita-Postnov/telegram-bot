@@ -77,11 +77,27 @@ def migration_002_schema_baseline():
     finally:
         conn.close()
 
+def migration_003_add_checklist():
+    """Add checklist column to reminders (JSON array of {t, d} items)."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(reminders)").fetchall()]
+        if "checklist" not in cols:
+            conn.execute("ALTER TABLE reminders ADD COLUMN checklist TEXT")
+            conn.commit()
+            log.info("Migration 003: checklist column added")
+        else:
+            log.info("Migration 003: checklist column already exists")
+    finally:
+        conn.close()
+
+
 # ============ RUNNER ============
 
 MIGRATIONS = [
     ("001_create_migrations_table", migration_001_create_migrations_table),
     ("002_schema_baseline", migration_002_schema_baseline),
+    ("003_add_checklist", migration_003_add_checklist),
 ]
 
 def apply_migrations():
