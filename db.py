@@ -43,6 +43,7 @@ class ReminderRow:
     trigger_type: Optional[str] = None
     not_before_local_hhmm: Optional[str] = None
     not_after_local_hhmm: Optional[str] = None
+    checklist: Optional[str] = None
 
 
 class Db:
@@ -109,6 +110,7 @@ class Db:
             trigger_type=str(r["trigger_type"]) if "trigger_type" in keys and r["trigger_type"] is not None else None,
             not_before_local_hhmm=str(r["not_before_local_hhmm"]) if "not_before_local_hhmm" in keys and r["not_before_local_hhmm"] is not None else None,
             not_after_local_hhmm=str(r["not_after_local_hhmm"]) if "not_after_local_hhmm" in keys and r["not_after_local_hhmm"] is not None else None,
+            checklist=str(r["checklist"]) if "checklist" in keys and r["checklist"] is not None else None,
         )
 
     def _exec_fetchall(self, sql: str, params: tuple) -> list:
@@ -643,6 +645,12 @@ class Db:
         await self._update(
             "UPDATE reminders SET next_run_utc_ts = COALESCE(?, next_run_utc_ts), enabled = ? WHERE id = ?;",
             (next_run_utc_ts, enabled, reminder_id),
+        )
+
+    async def update_checklist(self, reminder_id: int, checklist_json: Optional[str]) -> None:
+        await self._update(
+            "UPDATE reminders SET checklist = ? WHERE id = ?;",
+            (checklist_json, reminder_id),
         )
 
     async def update_text_by_id_for_user(
