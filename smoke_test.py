@@ -41,7 +41,8 @@ print(f"[2] Импорт аддонов: {len(addons)} модулей, ошиб�
 cmd_count = 0
 try:
     import bot
-    from telegram.ext import CommandHandler
+    from telegram.ext import CommandHandler, MessageHandler
+    from telegram.ext.filters import BaseFilter
     import re
     async def _build_and_count():
         meet_url = bot.load_or_prompt_meet_url()  # ловит краш пустого/битого meet_url
@@ -62,6 +63,9 @@ try:
             for h in group:
                 if isinstance(h, CommandHandler):
                     cmds |= set(h.commands)
+                if isinstance(h, MessageHandler) and not isinstance(h.filters, BaseFilter):
+                    _cb = getattr(h.callback, "__name__", repr(h.callback))
+                    errors.append(f"BADFILTER {_cb}: filters={type(h.filters).__name__} (not BaseFilter)")
         return total, len(cmds)
     total, cmd_count = asyncio.run(_build_and_count())
     setup_err = sum(1 for e in errors if e.startswith("SETUP"))
