@@ -205,6 +205,6 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 def setup(app) -> None:
     app.add_handler(CommandHandler("order", cmd_order))
     app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, on_order_text), group=-1,
+        MessageHandler(filters.TEXT & ~filters.COMMAND, on_order_text), group=-2,
     )
     app.add_handler(CallbackQueryHandler(cb_order, pattern=r"^ord:"), group=-1)
