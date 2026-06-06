@@ -86,17 +86,22 @@ def _collect_structured_data(user_id: int, tz: ZoneInfo) -> dict[str, list[dict]
         todos = json.loads(todos_path.read_text(encoding="utf-8"))
         if todos:
             items = []
-            for list_name, tasks in todos.items():
-                active = [t for t in tasks if not t.get("done")]
-                for t in active:
-                    prio = t.get("priority", "normal")
-                    prio_icon = {"high": "🔴", "normal": "", "low": "🔵"}.get(prio, "")
-                    items.append({
-                        "id": f"{list_name}:{t['id']}",
-                        "text": t["text"],
-                        "display": f'{prio_icon}{t["text"]} ({list_name})',
-                        "search_text": f'{t["text"]} {list_name}'.lower(),
-                    })
+            user_todos = todos.get(str(user_id), {})
+            if isinstance(user_todos, dict):
+                for list_name, tasks in user_todos.items():
+                    if not isinstance(tasks, list):
+                        continue
+                    active = [t for t in tasks if isinstance(t, dict) and not t.get("done")]
+                    for t in active:
+                        prio = t.get("priority", "normal")
+                        prio_icon = {"high": "🔴", "normal": "", "low": "🔵"}.get(prio, "")
+                        _txt = t.get("text", "")
+                        items.append({
+                            "id": f"{list_name}:{t.get('id', 0)}",
+                            "text": _txt,
+                            "display": f'{prio_icon}{_txt} ({list_name})',
+                            "search_text": f'{_txt} {list_name}'.lower(),
+                        })
             data["todo"] = items
     except Exception:
         pass
@@ -445,14 +450,25 @@ def rebuild_search_index() -> tuple[int, int, int]:
     todos_count = 0
     try:
         todos = json.loads(Path(todos_path).read_text("utf-8"))
-        for list_name, items in todos.items():
-            for t in items:
-                txt = t.get("text", "") + f" [{list_name}]"
-                cur.execute(
-                    "INSERT INTO search_index (kind, ref_id, user_id, text, roots) VALUES (?, ?, ?, ?, ?)",
-                    ("todo", t.get("id", 0), 507121583, txt, _roots(txt)),
-                )
-                todos_count += 1
+        for user_key, user_lists in todos.items():
+            if not isinstance(user_lists, dict):
+                continue
+            try:
+                uid_int = int(user_key)
+            except (ValueError, TypeError):
+                continue
+            for list_name, items in user_lists.items():
+                if not isinstance(items, list):
+                    continue
+                for t in items:
+                    if not isinstance(t, dict):
+                        continue
+                    txt = t.get("text", "") + f" [{list_name}]"
+                    cur.execute(
+                        "INSERT INTO search_index (kind, ref_id, user_id, text, roots) VALUES (?, ?, ?, ?, ?)",
+                        ("todo", t.get("id", 0), uid_int, txt, _roots(txt)),
+                    )
+                    todos_count += 1
     except Exception:
         pass
 
