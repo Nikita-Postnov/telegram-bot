@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, time
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import Application, ContextTypes, ApplicationHandlerStop
@@ -263,6 +263,21 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         context.user_data.pop("pending_snooze_chat_id", None)
         context.user_data.pop("pending_snooze_thread_id", None)
         await q.answer("Отправьте новый текст напоминания следующим сообщением.", show_alert=True)
+        try:
+            _old = await db.get_by_id(rid)
+            _old_text = (_old.text if _old is not None else "") or ""
+            if _old_text:
+                _kb = InlineKeyboardMarkup([[InlineKeyboardButton(
+                    "📋 Вставить старый текст",
+                    copy_text=CopyTextButton(text=_old_text[:256]),
+                )]])
+                await send_to_context(
+                    update, context,
+                    f"Текущий текст №{rid}:\n{_old_text}\n\nНажмите кнопку — текст скопируется. Вставьте его в поле (долгий тап → Вставить), отредактируйте и отправьте.",
+                    reply_markup=_kb,
+                )
+        except Exception as _e:
+            logging.warning("edit: send old text failed | id=%s err=%r", rid, _e)
         logging.info("cb edit prompt | id=%s chat_id=%s user_id=%s", rid, chat_id, user_id)
         return
 
