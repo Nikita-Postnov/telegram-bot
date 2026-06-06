@@ -95,17 +95,27 @@ def _get_active_todos(max_items: int = 10) -> list[str]:
     priority_icons = {"high": "🔴", "normal": "🟡", "low": "🟢"}
     lines = []
 
-    for list_name, tasks in data.items():
+    def _emit(list_name, tasks):
+        if not isinstance(tasks, list):
+            return
         active = sorted(
-            [t for t in tasks if not t.get("done")],
+            [t for t in tasks if isinstance(t, dict) and not t.get("done")],
             key=lambda t: priority_order.get(t.get("priority", "normal"), 1)
         )
         if active:
             lines.append(f"📋 {list_name}:")
             for t in active[:max_items]:
                 icon = priority_icons.get(t.get("priority", "normal"), "🟡")
-                text = t["text"][:50] + "…" if len(t["text"]) > 50 else t["text"]
+                _txt = t.get("text", "")
+                text = _txt[:50] + "…" if len(_txt) > 50 else _txt
                 lines.append(f"  {icon} {text}")
+
+    for key, value in data.items():
+        if isinstance(value, dict):  # per-user: {user_id: {list_name: [tasks]}}
+            for list_name, tasks in value.items():
+                _emit(list_name, tasks)
+        else:  # flat legacy: {list_name: [tasks]}
+            _emit(key, value)
 
     return lines
 
