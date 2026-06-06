@@ -1,4 +1,5 @@
 """Запуск shell-скриптов из чата (только для админа)."""
+import asyncio
 import subprocess
 import logging
 from telegram import Update
@@ -8,6 +9,20 @@ log = logging.getLogger(__name__)
 ADMIN_USER_ID = 507121583
 
 
+async def _safe_edit(msg, text: str, **kwargs) -> bool:
+    """Отправка с ретраем — переживает лаги прокси (httpx.ReadError и пр.)."""
+    for attempt in range(3):
+        try:
+            await msg.edit_text(text, **kwargs)
+            return True
+        except Exception as _e:
+            if attempt == 2:
+                log.warning("edit_text failed after retries: %r", _e)
+                return False
+            await asyncio.sleep(2)
+    return False
+
+
 async def _run_script(update: Update, context: ContextTypes.DEFAULT_TYPE,
                        script_path: str, name: str, timeout: int = 60) -> None:
     user = update.effective_user
@@ -15,9 +30,14 @@ async def _run_script(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return
     msg = await update.message.reply_text(f"\u2699\ufe0f {name}\u2026")
     try:
-        result = subprocess.run(
-            ["bash", script_path],
-            capture_output=True, text=True, timeout=timeout,
+        # subprocess.run блокирующий — выносим в executor, чтобы не вешать event loop
+        loop = asyncio.get_event_loop()
+        result = await loop.run_in_executor(
+            None,
+            lambda: subprocess.run(
+                ["bash", script_path],
+                capture_output=True, text=True, timeout=timeout,
+            ),
         )
         out = (result.stdout or "").strip()
         err = (result.stderr or "").strip()
@@ -33,12 +53,12 @@ async def _run_script(update: Update, context: ContextTypes.DEFAULT_TYPE,
             text += f"\n\nerr:\n<pre>{_html_escape(err[:500])}</pre>"
         if len(text) > 4000:
             text = text[:3900] + "\n\u2026(обрезано)"
-        await msg.edit_text(text, parse_mode="HTML")
+        await _safe_edit(msg, text, parse_mode="HTML")
     except subprocess.TimeoutExpired:
-        await msg.edit_text(f"\u23f1 {name}: timeout {timeout}s")
+        await _safe_edit(msg, f"\u23f1 {name}: timeout {timeout}s")
     except Exception as e:
         log.exception("%s failed", name)
-        await msg.edit_text(f"\u274c {name}: {e}")
+        await _safe_edit(msg, f"\u274c {name}: {e}")
 
 
 def _html_escape(s: str) -> str:
@@ -46,7 +66,7 @@ def _html_escape(s: str) -> str:
 
 
 async def cmd_gitpush(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await _run_script(update, context, "/root/gitpush.sh", "gitpush", timeout=120)
+    await _run_script(update, context, "/root/gitpush.sh", "gitpush", timeout=300)
 
 
 async def cmd_diagnose(update: Update, context: ContextTypes.DEFAULT_TYPE):
