@@ -202,8 +202,36 @@ async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     raise ApplicationHandlerStop
 
 
+async def cmd_orders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/orders — показать все заказы (по всем людям), без сессии."""
+    ctx = _extract_context(update)
+    if ctx is None:
+        return
+    await try_delete_user_command(update, context)
+    data = _load()
+    u = data.get(str(ctx.user_id), {})
+    blocks = []
+    if isinstance(u, dict):
+        for person, items in u.items():
+            if not isinstance(items, list) or not items:
+                continue
+            lines = [f"🍽 {person}:"]
+            for i, it in enumerate(items, 1):
+                mark = "✅" if it.get("d") else "▫️"
+                lines.append(f"{mark} {i}. {it.get('t', '')}")
+            done = sum(1 for it in items if it.get("d"))
+            lines.append(f"— {done}/{len(items)}")
+            blocks.append("\n".join(lines))
+    if not blocks:
+        await send_to_context(update, context, "🍽 Заказов нет. /order чтобы начать.")
+        raise ApplicationHandlerStop
+    await send_to_context(update, context, "\n\n".join(blocks))
+    raise ApplicationHandlerStop
+
+
 def setup(app) -> None:
     app.add_handler(CommandHandler("order", cmd_order))
+    app.add_handler(CommandHandler("orders", cmd_orders))
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, on_order_text), group=-2,
     )
