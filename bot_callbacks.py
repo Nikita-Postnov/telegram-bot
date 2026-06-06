@@ -11,11 +11,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import html
 from datetime import datetime, timedelta, time
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import Application, ContextTypes, ApplicationHandlerStop
@@ -267,14 +268,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             _old = await db.get_by_id(rid)
             _old_text = (_old.text if _old is not None else "") or ""
             if _old_text:
-                _kb = InlineKeyboardMarkup([[InlineKeyboardButton(
-                    "📋 Копировать старый текст",
-                    copy_text=CopyTextButton(text=_old_text[:256]),
-                )]])
-                await send_to_context(
-                    update, context,
-                    f"Текущий текст №{rid}:\n{_old_text}\n\nНажмите кнопку — текст скопируется. Вставьте его в поле (долгий тап → Вставить), отредактируйте и отправьте.",
-                    reply_markup=_kb,
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=(f"Текущий текст №{rid} (нажмите, чтобы скопировать):\n"
+                          f"<code>{html.escape(_old_text)}</code>\n\n"
+                          f"Скопируйте, вставьте в поле, отредактируйте и отправьте."),
+                    message_thread_id=scope_tid,
+                    parse_mode="HTML",
                 )
         except Exception as _e:
             logging.warning("edit: send old text failed | id=%s err=%r", rid, _e)
