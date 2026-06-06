@@ -179,6 +179,18 @@ def _detect_command(text: str) -> Optional[str]:
     )
     if any(m in t for m in _GEO_MARKERS):
         return None
+    # 'напомни' не первым словом: 'слушай, напомни завтра позвонить маме' ->
+    # обрезаем фразу до триггера, чтобы сработал обычный ^(напомни...) -> /rem.
+    # Гео-фразы отсеяны выше; multi-action эвристика ниже увидит обрезанный t.
+    import re as _remre
+    _REM_MIDPHRASE = _remre.compile(
+        r"\b(напомни|напомню|напомнить|напоминание|не забудь)\b",
+        _remre.IGNORECASE,
+    )
+    _mm = _REM_MIDPHRASE.search(text)
+    if _mm and _mm.start() > 0:
+        text = text[_mm.start():].strip()
+        t = text.strip().lower().strip(". ")
 
     # Multi-action эвристика: если фраза содержит союз "и" + длиннее 5 слов,
     # это вероятно multi-step запрос ("что сегодня и погода") — отдаём AI.
