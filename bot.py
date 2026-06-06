@@ -390,6 +390,8 @@ def build_app(token: str) -> Application:
     geo_monitor_addon.setup(app)
     import checklist_addon
     checklist_addon.setup(app)
+    import order_addon
+    order_addon.setup(app)
     import catchall_addon
     catchall_addon.setup(app, group=1)
     import watchdog_addon
