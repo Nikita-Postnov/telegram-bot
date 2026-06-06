@@ -306,6 +306,20 @@ def _convert_colloquial_time(args: list[str]) -> list[str]:
         return m.group(0)
     new_text = _t3.sub(_t3_repl, new_text)
 
+    # 5) голое наречие времени в начале (опц. после дня): 'вечером' → '19:00'
+    _ADVERB_TIME = {
+        "утром": "09:00", "днём": "14:00", "днем": "14:00",
+        "вечером": "19:00", "ночью": "23:00",
+    }
+    if not _re.search(r"\d{1,2}:\d{2}", new_text):
+        _adv = _re.compile(
+            r"^(сегодня\s+|завтра\s+|послезавтра\s+)?(утром|днём|днем|вечером|ночью)\b",
+            _re.IGNORECASE,
+        )
+        def _adv_repl(m):
+            day = m.group(1) or ""
+            return f"{day}{_ADVERB_TIME[m.group(2).lower()]}"
+        new_text = _adv.sub(_adv_repl, new_text, count=1)
     return new_text.split()
 
 
