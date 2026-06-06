@@ -170,12 +170,16 @@ async def _collect_items(context, user_id: int) -> dict:
         out["notes"].append({"id": n["id"], "text": n.get("text", "")})
 
     todos_raw = _load_todos()
-    for list_name, items in todos_raw.items():
-        for idx, item in enumerate(items):
-            text = item.get("text") if isinstance(item, dict) else str(item)
-            if not text:
+    user_todos = todos_raw.get(str(user_id), {})
+    if isinstance(user_todos, dict):
+        for list_name, items in user_todos.items():
+            if not isinstance(items, list):
                 continue
-            out["todos"].append({"list": list_name, "idx": idx, "text": text})
+            for idx, item in enumerate(items):
+                text = item.get("text") if isinstance(item, dict) else str(item)
+                if not text:
+                    continue
+                out["todos"].append({"list": list_name, "idx": idx, "text": text})
 
     return out
 
@@ -265,17 +269,19 @@ async def cmd_smart_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # ───── todo ─────
     if obj_type == "todo":
-        list_name = decision.get("list", "default")
+        list_name = decision.get("list", "главный")
         idx = decision.get("idx")
         todos = _load_todos()
-        items_list = todos.get(list_name, [])
+        user_key = str(user.id)
+        user_todos = todos.get(user_key, {})
+        items_list = user_todos.get(list_name, []) if isinstance(user_todos, dict) else []
         if idx is None or not (0 <= idx < len(items_list)):
             await status.edit_text(
                 f"❌ Задача в «{list_name}»#{idx} не найдена."
             )
             return
         removed = items_list.pop(idx)
-        todos[list_name] = items_list
+        todos.setdefault(user_key, {})[list_name] = items_list
         _save_todos(todos)
         text = (
             removed.get("text") if isinstance(removed, dict) else str(removed)
