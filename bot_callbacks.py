@@ -268,7 +268,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             _old_text = (_old.text if _old is not None else "") or ""
             if _old_text:
                 _kb = InlineKeyboardMarkup([[InlineKeyboardButton(
-                    "📋 Вставить старый текст",
+                    "📋 Копировать старый текст",
                     copy_text=CopyTextButton(text=_old_text[:256]),
                 )]])
                 await send_to_context(
