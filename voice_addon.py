@@ -691,6 +691,29 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             except Exception as e:
                 log.exception("voice quick_pending error: %r", e)
                 context.user_data.pop("quick_voice_pending", None)
+        # Voice pending для /order — добавить позицию
+        if context.user_data.get("pending_order"):
+            try:
+                from order_addon import _get_items, _set_items, _person_of, _format_text, _build_kb
+                person = _person_of(context)
+                items = _get_items(user_id, person)
+                edit_idx = context.user_data.pop("order_edit_idx", None)
+                if edit_idx is not None and 0 <= edit_idx < len(items):
+                    items[edit_idx]["t"] = text
+                else:
+                    items.append({"t": text, "d": False})
+                _set_items(user_id, person, items)
+                context.user_data["pending_order"] = False
+                msg = await _safe_send_or_edit(
+                    message, msg,
+                    f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n" + _safe_html(_format_text(person, items)),
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=_build_kb(items),
+                )
+                return
+            except Exception as e:
+                log.exception("voice order pending error: %r", e)
+                context.user_data.pop("pending_order", None)
         # Special: "добавь в заметку <ID> <text>" → cmd_note_upgrade
         import re as _re_nu
         _m_nu = _re_nu.match(

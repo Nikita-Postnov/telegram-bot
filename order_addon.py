@@ -249,13 +249,25 @@ async def _cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await query.edit_message_text(_format_text(person, items), reply_markup=_build_kb(items))
 
     elif action == "done":
-        context.user_data.pop("pending_order", None)
-        context.user_data.pop("order_person", None)
-        context.user_data.pop("order_edit_idx", None)
         done = sum(1 for it in items if it.get("d"))
-        await query.edit_message_text(
-            f"✅ Заказ закрыт — {person}. Отмечено {done}/{len(items)}."
-        )
+        total = len(items)
+        remaining = [it for it in items if not it.get("d")]
+        if remaining:
+            # выданные убираем, продолжаем с оставшимися
+            _set_items(user_id, person, remaining)
+            _txt = _format_text(person, remaining)
+            if done:
+                _txt += f"\n\n✅ Выдано {done}, осталось {len(remaining)}."
+            try:
+                await query.edit_message_text(_txt, reply_markup=_build_kb(remaining))
+            except BadRequest:
+                await query.answer("Нет отмеченных позиций")
+        else:
+            _drop_person(user_id, person)
+            context.user_data.pop("pending_order", None)
+            context.user_data.pop("order_person", None)
+            context.user_data.pop("order_edit_idx", None)
+            await query.edit_message_text(f"✅ Заказ закрыт — {person}. Выдано {done}/{total}.")
 
 
 async def _msg_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
