@@ -361,6 +361,8 @@ def build_app(token: str) -> Application:
     import route_addon
     route_addon.register(app)
     register_order(app)
+    import check_addon
+    check_addon.register(app)
     import tts_addon
     tts_addon.setup(app)
     import tts_url_addon
