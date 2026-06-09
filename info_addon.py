@@ -72,6 +72,13 @@ _WEATHER_RU = {
     "sleet": "Мокрый снег", "ice pellets": "Град",
     "patchy snow possible": "Возможен снег",
     "patchy light rain with thunder": "Местами дождь с грозой",
+    "thundery outbreaks in nearby": "Местами гроза",
+    "thundery outbreaks possible": "Возможна гроза",
+    "blowing snow": "Позёмка",
+    "moderate or heavy rain shower": "Сильный ливень",
+    "moderate or heavy freezing rain": "Сильный ледяной дождь",
+    "moderate or heavy rain with thunder": "Сильный дождь с грозой",
+    "patchy light snow with thunder": "Местами снег с грозой",
 }
 
 def _translate_weather(desc: str) -> str:

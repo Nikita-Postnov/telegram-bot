@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional
 from zoneinfo import ZoneInfo
 import html
 import traceback
-
+from order_addon import register as register_order
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
@@ -360,6 +360,7 @@ def build_app(token: str) -> Application:
     shell_addon.register(app)
     import route_addon
     route_addon.register(app)
+    register_order(app)
     import tts_addon
     tts_addon.setup(app)
     import tts_url_addon
@@ -390,8 +391,6 @@ def build_app(token: str) -> Application:
     geo_monitor_addon.setup(app)
     import checklist_addon
     checklist_addon.setup(app)
-    import order_addon
-    order_addon.setup(app)
     import catchall_addon
     catchall_addon.setup(app, group=1)
     import watchdog_addon

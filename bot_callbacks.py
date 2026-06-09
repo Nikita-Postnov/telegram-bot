@@ -201,7 +201,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data and (data.startswith("macro:") or data.startswith("note:") or data.startswith("lm-") or data.startswith("note_open:") or data.startswith("note_del:") or data.startswith("bd_confirm:") or data == "1c_simple" or data.startswith("meet:") or data.startswith("help_page:") or data.startswith("restart_tg:")):
         return
     # foreign callback prefixes — skip so that addon-registered handlers receive them
-    if data.startswith(("tunnel:",)):
+    if data.startswith(("tunnel:", "ord:",)):
         return
     chat_id = int(chat.id)
     user_id = int(user.id)
