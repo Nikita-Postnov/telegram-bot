@@ -9,6 +9,7 @@ import json
 import logging
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import BadRequest
 from telegram.ext import (
     ContextTypes, CommandHandler, CallbackQueryHandler,
     MessageHandler, filters, ApplicationHandlerStop,
@@ -96,6 +97,9 @@ def _build_kb(items: list) -> InlineKeyboardMarkup:
         ])
     if items:
         rows.append([
+            InlineKeyboardButton("➕ Добавить", callback_data="ord:add"),
+        ])
+        rows.append([
             InlineKeyboardButton("🧹 Очистить", callback_data="ord:clear"),
             InlineKeyboardButton("📋 Все заказы", callback_data="ord:all"),
         ])
@@ -103,7 +107,10 @@ def _build_kb(items: list) -> InlineKeyboardMarkup:
             InlineKeyboardButton("✅ Готово", callback_data="ord:done"),
         ])
     else:
-        rows.append([InlineKeyboardButton("📋 Все заказы", callback_data="ord:all")])
+        rows.append([
+            InlineKeyboardButton("➕ Добавить", callback_data="ord:add"),
+            InlineKeyboardButton("📋 Все заказы", callback_data="ord:all"),
+        ])
     return InlineKeyboardMarkup(rows)
 
 
@@ -172,7 +179,6 @@ async def _cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # --- открыть чужой заказ из обзора ---
     if action == "open":
         person = arg
-        context.user_data["pending_order"] = True
         context.user_data["order_person"] = person
         items = _get_items(user_id, person)
         await query.edit_message_text(_format_text(person, items), reply_markup=_build_kb(items))
@@ -195,6 +201,17 @@ async def _cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # --- дальше работаем с текущим person ---
     person = _person_of(context)
     items = _get_items(user_id, person)
+
+    if action == "add":
+        context.user_data["pending_order"] = True
+        try:
+            await query.edit_message_text(
+                _format_text(person, items) + "\n\n➕ Отправь текст позиции:",
+                reply_markup=_build_kb(items),
+            )
+        except BadRequest:
+            await query.answer("➕ Отправь текст позиции", show_alert=False)
+        return
 
     if action == "tog":
         idx = int(arg)
@@ -251,7 +268,6 @@ async def _msg_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not text:
         return
 
-    await try_delete_user_command(update, context)
     items = _get_items(user_id, person)
 
     edit_idx = context.user_data.pop("order_edit_idx", None)
@@ -261,6 +277,7 @@ async def _msg_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         items.append({"t": text, "d": False})
 
     _set_items(user_id, person, items)
+    context.user_data["pending_order"] = False  # одноразовый захват
     await send_to_context(update, context, _format_text(person, items), reply_markup=_build_kb(items))
     raise ApplicationHandlerStop
 
@@ -268,7 +285,7 @@ async def _msg_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 def register(app):
     app.add_handler(CommandHandler("order", cmd_order))
     app.add_handler(CommandHandler("orders", cmd_orders))
-    app.add_handler(CallbackQueryHandler(_cb_order, pattern=r"^ord:"))
+    app.add_handler(CallbackQueryHandler(_cb_order, pattern=r"^ord:"), group=-1)
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND, _msg_order),
         group=5,
