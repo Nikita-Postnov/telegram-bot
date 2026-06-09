@@ -1,9 +1,8 @@
-"""order_addon.py — /order: набор заказа в кафе построчно.
+"""order_addon.py — /order: набор заказа в кафе построчно. /orders: сводка всех.
 
-/order [имя]  — старт сессии заказа для человека (по умолчанию «Никита»).
-Пока сессия активна, каждое текстовое сообщение = новая позиция.
-Кнопки: ☐/✅ (заказано), ✏️ (редактировать), 🗑 (удалить),
-🧹 Очистить, ✅ Готово (закрыть сессию).
+/order [имя]  — старт сессию заказа для человека (по умолчанию «Никита»).
+/orders       — показать все заказы (по всем людям) + кнопки открыть/удалить.
+Кнопки позиции: ☐/✅ (заказано), ✏️ (редактировать), 🗑 (удалить).
 Хранение per-user в Data/orders.json: {user_id: {person: [{"t": str, "d": bool}, ...]}}.
 """
 import json
@@ -54,6 +53,15 @@ def _set_items(user_id: int, person: str, items: list) -> None:
     _save(data)
 
 
+def _drop_person(user_id: int, person: str) -> None:
+    data = _load()
+    u = data.get(str(user_id))
+    if isinstance(u, dict) and person in u:
+        del u[person]
+        data[str(user_id)] = u
+        _save(data)
+
+
 def _person_of(context) -> str:
     return context.user_data.get("order_person") or _DEFAULT_PERSON
 
@@ -89,9 +97,40 @@ def _build_kb(items: list) -> InlineKeyboardMarkup:
     if items:
         rows.append([
             InlineKeyboardButton("🧹 Очистить", callback_data="ord:clear"),
+            InlineKeyboardButton("📋 Все заказы", callback_data="ord:all"),
+        ])
+        rows.append([
             InlineKeyboardButton("✅ Готово", callback_data="ord:done"),
         ])
+    else:
+        rows.append([InlineKeyboardButton("📋 Все заказы", callback_data="ord:all")])
     return InlineKeyboardMarkup(rows)
+
+
+def _orders_overview(user_id: int):
+    """Сводка всех заказов + кнопки открыть/удалить по людям. -> (text, markup|None)."""
+    data = _load()
+    u = data.get(str(user_id), {})
+    blocks = []
+    rows = []
+    if isinstance(u, dict):
+        for person, items in u.items():
+            if not isinstance(items, list) or not items:
+                continue
+            lines = [f"🍽 {person}:"]
+            for i, it in enumerate(items, 1):
+                mark = "✅" if it.get("d") else "▫️"
+                lines.append(f"{mark} {i}. {it.get('t', '')}")
+            done = sum(1 for it in items if it.get("d"))
+            lines.append(f"— {done}/{len(items)}")
+            blocks.append("\n".join(lines))
+            rows.append([
+                InlineKeyboardButton(f"✏️ {person}", callback_data=f"ord:open:{person}"),
+                InlineKeyboardButton(f"🗑 {person}", callback_data=f"ord:dropall:{person}"),
+            ])
+    if not blocks:
+        return "🍽 Заказов нет. /order чтобы начать.", None
+    return "\n\n".join(blocks), InlineKeyboardMarkup(rows)
 
 
 async def cmd_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -104,135 +143,134 @@ async def cmd_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         person = _DEFAULT_PERSON
     context.user_data["pending_order"] = True
     context.user_data["order_person"] = person
-    context.user_data.pop("pending_order_edit", None)
-    items = _get_items(ctx.user_id, person)
-    await send_to_context(
-        update, context, _format_text(person, items), reply_markup=_build_kb(items),
-    )
-    raise ApplicationHandlerStop
-
-
-async def on_order_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not context.user_data.get("pending_order"):
-        return
-    ctx = _extract_context(update)
-    if ctx is None:
-        return
-    text = (ctx.message.text or "").strip()
-    if not text:
-        return
-    person = _person_of(context)
-    items = _get_items(ctx.user_id, person)
-    edit_idx = context.user_data.pop("pending_order_edit", None)
-    if edit_idx is not None and 0 <= edit_idx < len(items):
-        items[edit_idx]["t"] = text
-    else:
-        items.append({"t": text, "d": False})
-    _set_items(ctx.user_id, person, items)
-    await send_to_context(
-        update, context, _format_text(person, items), reply_markup=_build_kb(items),
-    )
-    raise ApplicationHandlerStop
-
-
-async def cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    q = update.callback_query
-    ctx = _extract_context(update)
-    if ctx is None:
-        await q.answer()
-        return
-    data = q.data or ""
-    person = _person_of(context)
-    items = _get_items(ctx.user_id, person)
-
-    if data == "ord:clear":
-        _set_items(ctx.user_id, person, [])
-        await q.answer("Очищено")
-        try:
-            await q.edit_message_text(
-                _format_text(person, []), reply_markup=_build_kb([]),
-            )
-        except Exception:
-            pass
-        raise ApplicationHandlerStop
-
-    if data == "ord:done":
-        context.user_data.pop("pending_order", None)
-        context.user_data.pop("pending_order_edit", None)
-        await q.answer("Список закреплён — зачитай официанту")
-        try:
-            await q.edit_message_reply_markup(reply_markup=None)
-        except Exception:
-            pass
-        raise ApplicationHandlerStop
-
-    parts = data.split(":")
-    if len(parts) == 3:
-        action, idx_s = parts[1], parts[2]
-        try:
-            idx = int(idx_s)
-        except ValueError:
-            await q.answer()
-            raise ApplicationHandlerStop
-        if 0 <= idx < len(items):
-            if action == "tog":
-                items[idx]["d"] = not items[idx].get("d")
-                _set_items(ctx.user_id, person, items)
-                await q.answer()
-            elif action == "del":
-                removed = items.pop(idx)
-                _set_items(ctx.user_id, person, items)
-                await q.answer(f"Удалено: {removed.get('t', '')[:30]}")
-            elif action == "edit":
-                context.user_data["pending_order"] = True
-                context.user_data["pending_order_edit"] = idx
-                await q.answer(
-                    f"Отправь новый текст для «{items[idx].get('t', '')[:40]}»",
-                    show_alert=True,
-                )
-                raise ApplicationHandlerStop
-            try:
-                await q.edit_message_text(
-                    _format_text(person, items), reply_markup=_build_kb(items),
-                )
-            except Exception:
-                pass
-    else:
-        await q.answer()
-    raise ApplicationHandlerStop
+    user_id = update.effective_user.id
+    items = _get_items(user_id, person)
+    text = _format_text(person, items)
+    kb = _build_kb(items)
+    await send_to_context(update, context, text, reply_markup=kb)
 
 
 async def cmd_orders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/orders — показать все заказы (по всем людям), без сессии."""
     ctx = _extract_context(update)
     if ctx is None:
         return
     await try_delete_user_command(update, context)
-    data = _load()
-    u = data.get(str(ctx.user_id), {})
-    blocks = []
-    if isinstance(u, dict):
-        for person, items in u.items():
-            if not isinstance(items, list) or not items:
-                continue
-            lines = [f"🍽 {person}:"]
-            for i, it in enumerate(items, 1):
-                mark = "✅" if it.get("d") else "▫️"
-                lines.append(f"{mark} {i}. {it.get('t', '')}")
-            done = sum(1 for it in items if it.get("d"))
-            lines.append(f"— {done}/{len(items)}")
-            blocks.append("\n".join(lines))
-    if not blocks:
-        await send_to_context(update, context, "🍽 Заказов нет. /order чтобы начать.")
-        raise ApplicationHandlerStop
-    await send_to_context(update, context, "\n\n".join(blocks))
+    user_id = update.effective_user.id
+    text, kb = _orders_overview(user_id)
+    await send_to_context(update, context, text, reply_markup=kb)
+
+
+async def _cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    data = query.data  # ord:action[:arg]
+    user_id = update.effective_user.id
+    parts = data.split(":", 2)
+    action = parts[1] if len(parts) > 1 else ""
+    arg = parts[2] if len(parts) > 2 else ""
+
+    # --- открыть чужой заказ из обзора ---
+    if action == "open":
+        person = arg
+        context.user_data["pending_order"] = True
+        context.user_data["order_person"] = person
+        items = _get_items(user_id, person)
+        await query.edit_message_text(_format_text(person, items), reply_markup=_build_kb(items))
+        return
+
+    # --- удалить всё по имени из обзора ---
+    if action == "dropall":
+        person = arg
+        _drop_person(user_id, person)
+        text, kb = _orders_overview(user_id)
+        await query.edit_message_text(text, reply_markup=kb)
+        return
+
+    # --- обзор всех заказов ---
+    if action == "all":
+        text, kb = _orders_overview(user_id)
+        await query.edit_message_text(text, reply_markup=kb if kb else None)
+        return
+
+    # --- дальше работаем с текущим person ---
+    person = _person_of(context)
+    items = _get_items(user_id, person)
+
+    if action == "tog":
+        idx = int(arg)
+        if 0 <= idx < len(items):
+            items[idx]["d"] = not items[idx].get("d", False)
+            _set_items(user_id, person, items)
+        await query.edit_message_text(_format_text(person, items), reply_markup=_build_kb(items))
+
+    elif action == "del":
+        idx = int(arg)
+        if 0 <= idx < len(items):
+            items.pop(idx)
+            _set_items(user_id, person, items)
+        await query.edit_message_text(_format_text(person, items), reply_markup=_build_kb(items))
+
+    elif action == "edit":
+        idx = int(arg)
+        context.user_data["order_edit_idx"] = idx
+        context.user_data["pending_order"] = True
+        label = items[idx].get("t", "") if 0 <= idx < len(items) else "?"
+        await query.edit_message_text(
+            f"✏️ Редактирую позицию {idx+1}: «{label}»\nОтправь новый текст:",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("❌ Отмена", callback_data="ord:editcancel")
+            ]])
+        )
+
+    elif action == "editcancel":
+        context.user_data.pop("order_edit_idx", None)
+        await query.edit_message_text(_format_text(person, items), reply_markup=_build_kb(items))
+
+    elif action == "clear":
+        _set_items(user_id, person, [])
+        items = []
+        await query.edit_message_text(_format_text(person, items), reply_markup=_build_kb(items))
+
+    elif action == "done":
+        context.user_data.pop("pending_order", None)
+        context.user_data.pop("order_person", None)
+        context.user_data.pop("order_edit_idx", None)
+        done = sum(1 for it in items if it.get("d"))
+        await query.edit_message_text(
+            f"✅ Заказ закрыт — {person}. Отмечено {done}/{len(items)}."
+        )
+
+
+async def _msg_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Перехватывает текстовые сообщения когда активна сессия заказа."""
+    if not context.user_data.get("pending_order"):
+        return
+    user_id = update.effective_user.id
+    person = _person_of(context)
+    text = (update.message.text or "").strip()
+    if not text:
+        return
+
+    await try_delete_user_command(update, context)
+    items = _get_items(user_id, person)
+
+    edit_idx = context.user_data.pop("order_edit_idx", None)
+    if edit_idx is not None and 0 <= edit_idx < len(items):
+        items[edit_idx]["t"] = text
+    else:
+        items.append({"t": text, "d": False})
+
+    _set_items(user_id, person, items)
+    await send_to_context(update, context, _format_text(person, items), reply_markup=_build_kb(items))
     raise ApplicationHandlerStop
 
 
-def setup(app) -> None:
+def register(app):
     app.add_handler(CommandHandler("order", cmd_order))
     app.add_handler(CommandHandler("orders", cmd_orders))
+    app.add_handler(CallbackQueryHandler(_cb_order, pattern=r"^ord:"))
     app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, on_order_text), group=-2,
+        MessageHandler(filters.TEXT & ~filters.COMMAND, _msg_order),
+        group=5,
     )
-    app.add_handler(CallbackQueryHandler(cb_order, pattern=r"^ord:"), group=-1)
+    log.info("order_addon registered")
