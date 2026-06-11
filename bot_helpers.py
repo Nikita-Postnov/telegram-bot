@@ -61,6 +61,7 @@ async def send_to_context(
 
 
 async def try_delete_user_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    return  # отключено: не удаляем сообщения пользователя
     msg = update.effective_message
     chat = update.effective_chat
     if msg is None or chat is None:
