@@ -184,6 +184,9 @@ def _build_help_pages() -> list:
         "/tz Europe/Moscow — часовой пояс",
         "/quieton 23:00 08:00 — тихие часы",
         "/quietoff — выключить тихие часы",
+        "/silent_add — заглушить текущий топик (или /silent_add ID)",
+        "/silent_del — вернуть звук топику (или /silent_del ID)",
+        "/silent_list — список тихих топиков",
     ])
 
     part2 = "\n".join([
