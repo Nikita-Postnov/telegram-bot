@@ -691,7 +691,7 @@ async def _send_notes_page(update, context, page=0, tag_filter=None, edit=False)
     _vr = []
     for _n in page_notes:
         _vr.append(InlineKeyboardButton(f"👁 {_n['id']}", callback_data=f"note_open:{_n['id']}"))
-        if len(_vr) == 5:
+        if len(_vr) == 4:
             view_rows.append(_vr); _vr = []
     if _vr:
         view_rows.append(_vr)
