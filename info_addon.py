@@ -83,8 +83,20 @@ _WEATHER_RU = {
     "freezing fog": "Ледяной туман", "dust": "Пыльная мгла",
 }
 
+_WEATHER_FALLBACK = [
+    ("smog", "Смог"), ("haze", "Дымка"),
+    ("freezing fog", "Ледяной туман"), ("fog", "Туман"), ("mist", "Туман"),
+    ("thunder", "Гроза"), ("blizzard", "Метель"),
+]
+
 def _translate_weather(desc: str) -> str:
-    return _WEATHER_RU.get(desc.lower().strip(), desc)
+    d = (desc or "").lower().strip()
+    if d in _WEATHER_RU:
+        return _WEATHER_RU[d]
+    for _kw, _ru in _WEATHER_FALLBACK:
+        if _kw in d:
+            return _ru
+    return desc
 
 def _get_weather(city: str) -> Optional[str]:
     try:
