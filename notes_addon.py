@@ -687,7 +687,16 @@ async def _send_notes_page(update, context, page=0, tag_filter=None, edit=False)
         nav_row.append(InlineKeyboardButton("◀ Назад", callback_data=f"notes_page:{page-1}:{tag_token}"))
     if page < total_pages - 1:
         nav_row.append(InlineKeyboardButton("Вперёд ▶", callback_data=f"notes_page:{page+1}:{tag_token}"))
-    kb = InlineKeyboardMarkup([nav_row]) if nav_row else None
+    view_rows = []
+    _vr = []
+    for _n in page_notes:
+        _vr.append(InlineKeyboardButton(f"👁 {_n['id']}", callback_data=f"note_open:{_n['id']}"))
+        if len(_vr) == 5:
+            view_rows.append(_vr); _vr = []
+    if _vr:
+        view_rows.append(_vr)
+    _kb_rows = view_rows + ([nav_row] if nav_row else [])
+    kb = InlineKeyboardMarkup(_kb_rows) if _kb_rows else None
     if edit and update.callback_query:
         try:
             await update.callback_query.edit_message_text(text, reply_markup=kb)
@@ -724,10 +733,10 @@ async def cb_note_open(update, context):
     notes = _load()
     note = next((n for n in notes if n["id"] == note_id), None)
     if not note:
-        await query.edit_message_text(f"Заметка #{note_id} не найдена.")
+        await query.message.reply_text(f"Заметка #{note_id} не найдена.")
         return
     kb = _notes_keyboard(note_id, note.get("pinned", False))
-    await query.edit_message_text(_fmt_note(note, short=False), reply_markup=kb)
+    await query.message.reply_text(_fmt_note(note, short=False), reply_markup=kb)
     if note.get("photo_file_id"):
         try:
             await query.message.reply_photo(note["photo_file_id"])
