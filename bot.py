@@ -363,6 +363,8 @@ def build_app(token: str) -> Application:
     register_order(app)
     import check_addon
     check_addon.register(app)
+    import silent_threads
+    silent_threads.register(app)
     import tts_addon
     tts_addon.setup(app)
     import tts_url_addon
