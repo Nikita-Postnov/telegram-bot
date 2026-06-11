@@ -185,7 +185,9 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_allowed(user_id, context.bot_data):
         return
 
-    text = " ".join(context.args or []).strip()
+    raw = (update.message.text or "")
+    _parts = raw.split(None, 1)  # отделяем /note, сохраняя переносы в теле
+    text = _parts[1].strip() if len(_parts) > 1 else ""
 
     # Если нет аргументов но есть reply — берём текст из него
     if not text and update.message.reply_to_message:
