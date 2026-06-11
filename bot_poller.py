@@ -54,10 +54,20 @@ async def poller(app: Application) -> None:
                     # Determine if recurring for snooze keyboard
                     is_recurring = r.kind in (KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY, KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY, KIND_CRON)
                     kb = fired_reminder_kb(r.id, is_recurring)
+                    send_text = r.text
                     if getattr(r, "checklist", None):
                         try:
-                            import checklist_addon as _cl, json as _cljson
-                            kb = _cl._build_kb(r.id, _cljson.loads(r.checklist))
+                            import json as _cljson
+                            _cldata = _cljson.loads(r.checklist)
+                            if isinstance(_cldata, dict) and _cldata.get("cl_ref"):
+                                import check_addon as _ca
+                                _clname = _cldata["cl_ref"]
+                                _clitems = _ca._get_items(r.user_id, _clname)
+                                send_text = "⏰ " + _ca._format_text(_clname, _clitems)
+                                kb = _ca._build_fired_kb(r.id, _clitems)
+                            else:
+                                import checklist_addon as _cl
+                                kb = _cl._build_kb(r.id, _cldata)
                         except Exception:
                             pass
 
@@ -93,7 +103,7 @@ async def poller(app: Application) -> None:
                             )
                         else:
                             await bot.send_message(
-                                chat_id=r.chat_id, text=r.text,
+                                chat_id=r.chat_id, text=send_text,
                                 message_thread_id=r.thread_id,
                                 disable_web_page_preview=True, reply_markup=kb,
                             )
