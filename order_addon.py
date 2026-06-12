@@ -97,9 +97,6 @@ def _build_kb(items: list) -> InlineKeyboardMarkup:
         ])
     if items:
         rows.append([
-            InlineKeyboardButton("➕ Добавить", callback_data="ord:add"),
-        ])
-        rows.append([
             InlineKeyboardButton("🧹 Очистить", callback_data="ord:clear"),
             InlineKeyboardButton("📋 Все заказы", callback_data="ord:all"),
         ])
@@ -108,7 +105,6 @@ def _build_kb(items: list) -> InlineKeyboardMarkup:
         ])
     else:
         rows.append([
-            InlineKeyboardButton("➕ Добавить", callback_data="ord:add"),
             InlineKeyboardButton("📋 Все заказы", callback_data="ord:all"),
         ])
     return InlineKeyboardMarkup(rows)
@@ -152,7 +148,7 @@ async def cmd_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data["order_person"] = person
     user_id = update.effective_user.id
     items = _get_items(user_id, person)
-    text = _format_text(person, items)
+    text = _format_text(person, items) + "\n\nОтправляй позиции по одной. /stop_typing — закончить."
     kb = _build_kb(items)
     await send_to_context(update, context, text, reply_markup=kb)
 
@@ -180,6 +176,7 @@ async def _cb_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if action == "open":
         person = arg
         context.user_data["order_person"] = person
+        context.user_data["pending_order"] = True
         items = _get_items(user_id, person)
         await query.edit_message_text(_format_text(person, items), reply_markup=_build_kb(items))
         return
