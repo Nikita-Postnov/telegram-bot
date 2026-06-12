@@ -1,171 +1,193 @@
-"""
-testdata_addon.py — /testdata: генерация тестовых данных через AI (Groq).
-
-/testdata
-Поле: email
-
-/testdata
-Поле: пароль
-Контекст: регистрация
-Ограничения: минимум 8 символов, нужна цифра и спецсимвол
-"""
-from __future__ import annotations
-
-import re
-import logging
-import asyncio
+"""testdata_addon.py — /testdata: генератор тест-данных для QA (карты, ИНН, СНИЛС, суммы, даты и т.д.)."""
+import random
+import html
 
 from telegram import Update
 from telegram.ext import ContextTypes, CommandHandler
-from groq import AsyncGroq
 
-log = logging.getLogger(__name__)
 
-_GROQ_KEY_PATH = "/root/telegram_bot/Data/groq_key.txt"
+# ─── контрольные суммы ───
+def _luhn_checksum(s: str) -> int:
+    digits = [int(c) for c in s]
+    odd = digits[-1::-2]
+    even = digits[-2::-2]
+    total = sum(odd)
+    for d in even:
+        total += sum(divmod(d * 2, 10))
+    return total % 10
 
-KNOWN_TYPES = {
-    "email": "email",
-    "phone": "phone", "телефон": "phone", "номер телефона": "phone",
-    "password": "password", "пароль": "password",
-    "name": "name", "имя": "name", "фамилия": "name", "ф.и.о": "name",
-    "age": "age", "возраст": "age",
-    "login": "login", "логин": "login", "username": "login",
+
+def _luhn_check_digit(payload: str) -> int:
+    return (10 - _luhn_checksum(payload + "0")) % 10
+
+
+def _gen_card(prefix: str, length: int = 16) -> str:
+    payload = prefix + "".join(str(random.randint(0, 9)) for _ in range(length - len(prefix) - 1))
+    return payload + str(_luhn_check_digit(payload))
+
+
+def _fmt_card(num: str) -> str:
+    return " ".join(num[i:i + 4] for i in range(0, len(num), 4))
+
+
+def _gen_inn10() -> str:
+    b = [random.randint(0, 9) for _ in range(9)]
+    w = [2, 4, 10, 3, 5, 9, 4, 6, 8]
+    c = (sum(x * y for x, y in zip(b, w)) % 11) % 10
+    return "".join(map(str, b + [c]))
+
+
+def _gen_inn12() -> str:
+    b = [random.randint(0, 9) for _ in range(10)]
+    n11 = (sum(x * y for x, y in zip(b, [7, 2, 4, 10, 3, 5, 9, 4, 6, 8])) % 11) % 10
+    n12 = (sum(x * y for x, y in zip(b + [n11], [3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8])) % 11) % 10
+    return "".join(map(str, b + [n11, n12]))
+
+
+def _gen_snils() -> str:
+    b = [random.randint(0, 9) for _ in range(9)]
+    s = sum(x * (9 - i) for i, x in enumerate(b))
+    chk = s if s < 100 else (0 if s in (100, 101) else (s % 101 if s % 101 != 100 else 0))
+    n = "".join(map(str, b))
+    return f"{n[:3]}-{n[3:6]}-{n[6:9]} {chk:02d}"
+
+
+# ─── генераторы блоков ───
+def _block_card() -> str:
+    visa = _gen_card("4")
+    mc = _gen_card("55")
+    mir = _gen_card("2202")
+    bad = visa[:-1] + str((int(visa[-1]) + 1) % 10)  # ломаем контрольную цифру
+    return (
+        "💳 <b>Банковские карты</b>\n\n"
+        "<b>Валидные (Luhn ✓):</b>\n"
+        f"Visa: <code>{_fmt_card(visa)}</code>\n"
+        f"Mastercard: <code>{_fmt_card(mc)}</code>\n"
+        f"Мир: <code>{_fmt_card(mir)}</code>\n\n"
+        "<b>Невалидные (для негатива):</b>\n"
+        f"Битый Luhn: <code>{_fmt_card(bad)}</code>\n"
+        f"Короткая: <code>{visa[:15]}</code>\n"
+        f"С буквами: <code>{visa[:12]}ABCD</code>\n\n"
+        "CVV: <code>123</code> · срок ✓: <code>12/30</code> · просрочен: <code>01/20</code>"
+    )
+
+
+def _block_inn() -> str:
+    return (
+        "🏢 <b>ИНН</b>\n\n"
+        "<b>Валидные:</b>\n"
+        f"Юрлицо (10): <code>{_gen_inn10()}</code>\n"
+        f"Физлицо (12): <code>{_gen_inn12()}</code>\n\n"
+        "<b>Невалидные:</b>\n"
+        f"Битая контр. сумма: <code>{_gen_inn10()[:-1] + '0'}</code>\n"
+        "Короткий: <code>12345</code> · с буквами: <code>77AB012345</code>"
+    )
+
+
+def _block_snils() -> str:
+    return (
+        "🪪 <b>СНИЛС</b>\n\n"
+        "<b>Валидные:</b>\n"
+        f"<code>{_gen_snils()}</code>\n"
+        f"<code>{_gen_snils()}</code>\n\n"
+        "<b>Невалидные:</b>\n"
+        "Битая контр. сумма: <code>112-233-445 00</code>\n"
+        "Короткий: <code>112-233 44</code>"
+    )
+
+
+def _block_amount() -> str:
+    return (
+        "💰 <b>Суммы (граничные / негативные)</b>\n\n"
+        "<code>0</code> — ноль\n"
+        "<code>0.01</code> — минимальная\n"
+        "<code>-0.01</code> — отрицательная\n"
+        "<code>999999.99</code> — крупная\n"
+        "<code>1000000.00</code> — лимит/превышение\n"
+        "<code>0.001</code> — лишний знак после запятой\n"
+        "<code>100,00</code> — запятая вместо точки\n"
+        "<code>1e6</code> — научная нотация\n"
+        "<code>9999999999999.99</code> — переполнение\n"
+        "<code>abc</code> — нечисло\n"
+        "<code>  100  </code> — пробелы"
+    )
+
+
+def _block_date() -> str:
+    return (
+        "📅 <b>Даты (граничные / невалидные)</b>\n\n"
+        "<code>2024-02-29</code> — високосный ✓\n"
+        "<code>2023-02-29</code> — невалидный (не високосный)\n"
+        "<code>0001-01-01</code> — минимальная\n"
+        "<code>9999-12-31</code> — максимальная\n"
+        "<code>2026-13-01</code> — месяц 13\n"
+        "<code>2026-00-10</code> — месяц 00\n"
+        "<code>31.13.2026</code> — невалидный формат\n"
+        "<code>2026-02-30</code> — 30 февраля\n"
+        "Срок карты ✓: <code>12/30</code> · просрочен: <code>01/20</code>"
+    )
+
+
+def _block_phone() -> str:
+    n = "".join(str(random.randint(0, 9)) for _ in range(10))
+    return (
+        "📞 <b>Телефоны</b>\n\n"
+        "<b>Валидные:</b>\n"
+        f"<code>+79{n[:9]}</code>\n"
+        f"<code>8 (9{n[1:3]}) {n[3:6]}-{n[6:8]}-{n[8:10]}</code>\n\n"
+        "<b>Невалидные:</b>\n"
+        "Короткий: <code>+7916</code> · без кода: <code>1234567</code>\n"
+        "С буквами: <code>+7916ABC4567</code> · лишние цифры: <code>+791612345678901</code>"
+    )
+
+
+def _block_email() -> str:
+    return (
+        "📧 <b>Email</b>\n\n"
+        "<b>Валидные:</b>\n"
+        "<code>test@example.com</code>\n"
+        "<code>user.name+tag@sub.domain.ru</code>\n\n"
+        "<b>Невалидные:</b>\n"
+        "<code>test@</code> · <code>@example.com</code> · <code>test example.com</code>\n"
+        "<code>test@@example.com</code> · <code>test@.com</code> · <code>тест@почта.рф</code> (юникод)"
+    )
+
+
+_CATS = {
+    "карт": _block_card, "card": _block_card, "карта": _block_card,
+    "инн": _block_inn, "inn": _block_inn,
+    "снилс": _block_snils, "snils": _block_snils,
+    "сумм": _block_amount, "amount": _block_amount, "деньги": _block_amount,
+    "дат": _block_date, "date": _block_date,
+    "телефон": _block_phone, "phone": _block_phone, "тел": _block_phone,
+    "email": _block_email, "почта": _block_email, "мейл": _block_email,
 }
-
-_SYSTEM_PROMPT = """\
-Ты генератор тестовых данных. Отвечай СТРОГО по шаблону, без вступлений и пояснений.
-
-Шаблон ответа (используй именно эти заголовки):
-Валидные данные:
-- пример1
-- пример2
-- пример3
-
-Невалидные данные:
-- пример1
-- пример2
-- пример3
-- пример4
-
-Граничные данные:
-- пример1
-- пример2
-
-Особые случаи:
-- пример1
-- пример2
-- пример3
-
-Правила:
-- Давай конкретные примеры, не описания
-- Не смешивай валидные и невалидные
-- Если ограничений нет — используй разумную базовую модель поля
-- Не придумывай бизнес-правила как факт
-- Отвечай только по-русски, но примеры данных — на нужном языке (например email на латинице)
-"""
-
-_ERR_NOFIELD = (
-    "Ошибка: не удалось определить поле для генерации тестовых данных.\n\n"
-    "Ожидаемый формат:\n"
-    "<code>Поле: email</code>\n"
-    "или\n"
-    "<code>Поле: пароль\nКонтекст: регистрация\nОграничения: минимум 8 символов</code>"
-)
-
-
-def _parse_input(text: str) -> dict | None:
-    """Возвращает dict с ключами field, field_type, context, constraints или None."""
-    result = {}
-
-    # Поле
-    m = re.search(r"(?:Поле|Field)\s*:\s*(.+)", text, re.IGNORECASE)
-    if not m:
-        return None
-    result["field"] = m.group(1).strip()
-
-    # Тип поля — определяем автоматически
-    field_lower = result["field"].lower()
-    result["field_type"] = KNOWN_TYPES.get(field_lower, "generic string")
-
-    # Контекст
-    m = re.search(r"(?:Контекст|Context)\s*:\s*(.+)", text, re.IGNORECASE)
-    result["context"] = m.group(1).strip() if m else ""
-
-    # Ограничения
-    m = re.search(r"(?:Ограничения|Constraints)\s*:\s*(.+)", text, re.IGNORECASE)
-    result["constraints"] = m.group(1).strip() if m else ""
-
-    return result
-
-
-def _build_prompt(data: dict) -> str:
-    parts = [f"Поле: {data['field']} (тип: {data['field_type']})"]
-    if data["context"]:
-        parts.append(f"Контекст: {data['context']}")
-    if data["constraints"]:
-        parts.append(f"Ограничения: {data['constraints']}")
-    parts.append("\nСгенерируй тестовые данные по шаблону.")
-    return "\n".join(parts)
 
 
 async def cmd_testdata(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    text = update.message.text or ""
-    body = re.sub(r"^/testdata\S*\s*", "", text, count=1).strip()
-
-    if not body:
+    arg = (context.args[0].lower() if context.args else "")
+    block = None
+    for key, fn in _CATS.items():
+        if arg.startswith(key):
+            block = fn
+            break
+    if block is None:
         await update.message.reply_text(
-            "Использование:\n"
-            "<code>/testdata\nПоле: email</code>\n\n"
-            "или\n\n"
-            "<code>/testdata\nПоле: пароль\nКонтекст: регистрация\nОграничения: минимум 8 символов</code>",
-            parse_mode="HTML"
+            "🧪 <b>Генератор тест-данных</b>\n\n"
+            "Категории:\n"
+            "• <code>/testdata карта</code> — банковские карты (Luhn)\n"
+            "• <code>/testdata инн</code> — ИНН 10/12\n"
+            "• <code>/testdata снилс</code> — СНИЛС\n"
+            "• <code>/testdata сумма</code> — граничные суммы\n"
+            "• <code>/testdata дата</code> — граничные даты\n"
+            "• <code>/testdata телефон</code> — телефоны\n"
+            "• <code>/testdata email</code> — email\n\n"
+            "Каждая — валидные + невалидные значения для негативных тестов.",
+            parse_mode="HTML",
         )
         return
-
-    parsed = _parse_input(body)
-    if parsed is None:
-        await update.message.reply_text(_ERR_NOFIELD, parse_mode="HTML")
-        return
-
-    msg = await update.message.reply_text("⏳ Генерирую тестовые данные...")
-
-    try:
-        with open(_GROQ_KEY_PATH) as f:
-            key = f.read().strip()
-    except Exception:
-        await msg.edit_text("❌ Groq ключ не найден.")
-        return
-
-    prompt = _build_prompt(parsed)
-    client = AsyncGroq(api_key=key, timeout=15.0)
-
-    try:
-        resp = await asyncio.wait_for(
-            client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[
-                    {"role": "system", "content": _SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
-                max_tokens=600,
-                temperature=0.4,
-            ),
-            timeout=20.0,
-        )
-        result = resp.choices[0].message.content.strip()
-
-        header = f"<b>Поле:</b> {parsed['field']}"
-        if parsed["context"]:
-            header += f"\n<b>Контекст:</b> {parsed['context']}"
-        if parsed["constraints"]:
-            header += f"\n<b>Ограничения:</b> {parsed['constraints']}"
-
-        await msg.edit_text(f"{header}\n\n{result}", parse_mode="HTML")
-
-    except Exception as e:
-        log.exception("testdata error: %r", e)
-        await msg.edit_text("❌ Ошибка генерации, попробуй ещё раз.")
+    await update.message.reply_text(block(), parse_mode="HTML")
 
 
-def register(app) -> None:
+def register(app):
     app.add_handler(CommandHandler("testdata", cmd_testdata))
