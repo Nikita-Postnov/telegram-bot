@@ -154,21 +154,21 @@ def _block_email() -> str:
 
 
 _CATS = {
-    "карт": _block_card, "card": _block_card, "карта": _block_card,
+    "карт": _block_card, "card": _block_card,
     "инн": _block_inn, "inn": _block_inn,
     "снилс": _block_snils, "snils": _block_snils,
-    "сумм": _block_amount, "amount": _block_amount, "деньги": _block_amount,
+    "сумм": _block_amount, "amount": _block_amount, "деньг": _block_amount, "оплат": _block_amount,
     "дат": _block_date, "date": _block_date,
-    "телефон": _block_phone, "phone": _block_phone, "тел": _block_phone,
-    "email": _block_email, "почта": _block_email, "мейл": _block_email,
+    "телефон": _block_phone, "phone": _block_phone, "тел": _block_phone, "номер": _block_phone,
+    "email": _block_email, "почт": _block_email, "мейл": _block_email, "mail": _block_email, "@": _block_email,
 }
 
 
 async def cmd_testdata(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    arg = (context.args[0].lower() if context.args else "")
+    arg = " ".join(context.args).lower() if context.args else ""
     block = None
     for key, fn in _CATS.items():
-        if arg.startswith(key):
+        if key in arg:
             block = fn
             break
     if block is None:
