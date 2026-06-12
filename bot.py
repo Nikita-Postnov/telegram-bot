@@ -168,12 +168,14 @@ async def post_init(app: Application) -> None:
                 BotCommandScopeDefault,
                 BotCommandScopeAllPrivateChats,
                 BotCommandScopeAllGroupChats,
+                BotCommandScopeAllChatAdministrators,
             )
             for _scope in (BotCommandScopeDefault(),
                            BotCommandScopeAllPrivateChats(),
-                           BotCommandScopeAllGroupChats()):
+                           BotCommandScopeAllGroupChats(),
+                           BotCommandScopeAllChatAdministrators()):
                 await app.bot.set_my_commands(_menu, scope=_scope)
-            logging.info("set_my_commands: %d commands x3 scopes", len(_menu))
+            logging.info("set_my_commands: %d commands (all scopes)", len(_menu))
     except Exception as _e:
         logging.warning("set_my_commands failed: %r", _e)
 
