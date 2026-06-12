@@ -465,7 +465,6 @@ def _build_help_pages() -> list:
         "/tunnel — публичный HTTPS-URL (Tailscale Funnel)",
         "/dash — короткая ссылка на дашборд",
         "/app — открыть Mini App (заметки/задачи)",
-        "/shop — список покупок",
         "/gitpush — выполнить ~/gitpush.sh (вывод в чат)",
         "/diagnose — выполнить ~/diagnose_all.sh",
         "/smoke — smoke-тест (синтаксис/импорт/регистрация/файлы)",
