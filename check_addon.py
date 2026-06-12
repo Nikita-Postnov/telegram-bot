@@ -106,7 +106,6 @@ def _build_kb(items: list) -> InlineKeyboardMarkup:
         ])
     if items:
         rows.append([
-            InlineKeyboardButton("➕ Добавить", callback_data="cl:add"),
             InlineKeyboardButton("✅ Отметить всё", callback_data="cl:allon"),
         ])
         rows.append([
@@ -119,7 +118,6 @@ def _build_kb(items: list) -> InlineKeyboardMarkup:
         ])
     else:
         rows.append([
-            InlineKeyboardButton("➕ Добавить", callback_data="cl:add"),
             InlineKeyboardButton("📋 Все списки", callback_data="cl:all"),
         ])
     return InlineKeyboardMarkup(rows)
@@ -199,6 +197,7 @@ async def _cb_check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if action == "open":
         name = arg
         context.user_data["check_name"] = name
+        context.user_data["pending_check"] = True
         items = _get_items(user_id, name)
         await query.edit_message_text(_format_text(name, items), reply_markup=_build_kb(items))
         return
