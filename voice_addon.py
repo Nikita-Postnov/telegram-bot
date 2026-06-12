@@ -703,7 +703,6 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 else:
                     items.append({"t": text, "d": False})
                 _set_items(user_id, person, items)
-                context.user_data["pending_order"] = False
                 msg = await _safe_send_or_edit(
                     message, msg,
                     f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n" + _safe_html(_format_text(person, items)),

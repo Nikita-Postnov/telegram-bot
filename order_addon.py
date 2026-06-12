@@ -289,7 +289,6 @@ async def _msg_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         items.append({"t": text, "d": False})
 
     _set_items(user_id, person, items)
-    context.user_data["pending_order"] = False  # одноразовый захват
     await send_to_context(update, context, _format_text(person, items), reply_markup=_build_kb(items))
     raise ApplicationHandlerStop
 

@@ -466,9 +466,11 @@ async def _msg_check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def cmd_stop_typing(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     had = context.user_data.pop("pending_check", None)
+    had_order = context.user_data.pop("pending_order", None)
     context.user_data.pop("pending_check_remind", None)
     context.user_data.pop("check_edit_idx", None)
-    if had:
+    context.user_data.pop("order_edit_idx", None)
+    if had or had_order:
         await send_to_context(update, context, "✅ Ввод пунктов завершён.")
     else:
         await send_to_context(update, context, "Нет активного ввода.")
