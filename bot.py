@@ -418,6 +418,8 @@ def build_app(token: str) -> Application:
     what_addon.register(app)
     import stats_addon
     stats_addon.register(app)
+    import qa_addon
+    qa_addon.register(app)
     import tts_addon
     tts_addon.setup(app)
     import tts_url_addon
