@@ -365,6 +365,8 @@ def build_app(token: str) -> Application:
     check_addon.register(app)
     import silent_threads
     silent_threads.register(app)
+    import what_addon
+    what_addon.register(app)
     import tts_addon
     tts_addon.setup(app)
     import tts_url_addon
