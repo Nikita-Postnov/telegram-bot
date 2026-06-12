@@ -475,8 +475,15 @@ async def cmd_stop_typing(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await send_to_context(update, context, "Нет активного ввода.")
 
 
+async def cmd_shop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/shop — список покупок (чек-лист «Покупки»)."""
+    context.args = ["Покупки"]
+    await cmd_check(update, context)
+
+
 def register(app):
     app.add_handler(CommandHandler("check", cmd_check))
+    app.add_handler(CommandHandler("shop", cmd_shop))
     app.add_handler(CommandHandler("stop_typing", cmd_stop_typing))
     app.add_handler(CommandHandler("checks", cmd_checks))
     app.add_handler(CallbackQueryHandler(_cb_check, pattern=r"^cl:"), group=-1)
