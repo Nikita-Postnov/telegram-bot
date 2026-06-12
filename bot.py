@@ -123,12 +123,59 @@ from bot_poller import poller, on_error
 # ─────────────────────────────────────────────
 
 
+def _build_menu_commands(app) -> list:
+    """Build up to 100 Telegram menu commands from /help descriptions."""
+    import re as _re
+    import pathlib as _pl
+    from telegram import BotCommand
+    from telegram.ext import CommandHandler as _CH
+    registered = set()
+    for _grp in app.handlers.values():
+        for _h in _grp:
+            if isinstance(_h, _CH):
+                for _c in _h.commands:
+                    registered.add(_c)
+    try:
+        src = _pl.Path(__file__).with_name("bot_commands.py").read_text(encoding="utf-8")
+    except Exception:
+        return []
+    out, seen = [], set()
+    for m in _re.finditer(r'"/([a-zA-Z0-9_]{1,32})\b[^"]*?\s[\u2014\-]\s([^"]+)"', src):
+        cmd = m.group(1).lower()
+        desc = m.group(2).strip()[:256]
+        if cmd in seen or cmd not in registered:
+            continue
+        seen.add(cmd)
+        out.append(BotCommand(cmd, desc))
+        if len(out) >= 100:
+            break
+    if not any(_x.command == "help" for _x in out):
+        out.insert(0, BotCommand("help", "Помощь — список команд"))
+        out = out[:100]
+    return out
+
+
 async def post_init(app: Application) -> None:
     db = Db(DB_PATH)
     await db.init()
     app.bot_data["db"] = db
     app.bot_data["poller_wake"] = PollerWake()
     app.bot_data["poller_task"] = asyncio.create_task(poller(app))
+    try:
+        _menu = _build_menu_commands(app)
+        if _menu:
+            from telegram import (
+                BotCommandScopeDefault,
+                BotCommandScopeAllPrivateChats,
+                BotCommandScopeAllGroupChats,
+            )
+            for _scope in (BotCommandScopeDefault(),
+                           BotCommandScopeAllPrivateChats(),
+                           BotCommandScopeAllGroupChats()):
+                await app.bot.set_my_commands(_menu, scope=_scope)
+            logging.info("set_my_commands: %d commands x3 scopes", len(_menu))
+    except Exception as _e:
+        logging.warning("set_my_commands failed: %r", _e)
 
     # ── Health HTTP-endpoint на 127.0.0.1:9102/healthz ─────────────
     try:
