@@ -98,8 +98,34 @@ def _translate_weather(desc: str) -> str:
             return _ru
     return desc
 
+_MORPH = None
+
+def _to_nominative(city: str) -> str:
+    """Русский город -> именительный падеж (Ногинске -> ногинск). Латиницу не трогаем."""
+    global _MORPH
+    try:
+        import re as _re
+        if not _re.search(r"[а-яёА-ЯЁ]", city):
+            return city
+        if _MORPH is None:
+            import pymorphy3
+            _MORPH = pymorphy3.MorphAnalyzer()
+        out = []
+        for tok in city.split():
+            if _re.search(r"[а-яёА-ЯЁ]", tok):
+                pp = _MORPH.parse(tok)
+                inf = pp[0].inflect({"nomn"}) if pp else None
+                out.append(inf.word if inf else tok)
+            else:
+                out.append(tok)
+        return " ".join(out)
+    except Exception:
+        return city
+
+
 def _get_weather(city: str) -> Optional[str]:
     try:
+        city = _to_nominative(city)
         city_en  = CITY_TRANSLATE.get(city.lower(), city)
         city_enc = urllib.parse.quote(city_en)
         url = f"https://wttr.in/{city_enc}?format=j1"
