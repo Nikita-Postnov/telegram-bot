@@ -6,6 +6,7 @@ from notes_storage import load_notes, save_notes, next_note_id, extract_tags
 from datetime import datetime
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from utils import safe_edit, safe_send
 try:
     from telegram import CopyTextButton
     _HAS_COPY = True
@@ -100,7 +101,7 @@ async def _save_as_note(update, context, text):
     ]])
     preview = _esc(text[:60]) + ("…" if len(text) > 60 else "")
     try:
-        await update.message.reply_text(
+        await safe_send(update.message, 
             f"📝 Заметка:\n<i>{preview}</i>",
             parse_mode="HTML",
             reply_markup=keyboard,
@@ -199,7 +200,7 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             notes = load_notes()
             note = next((n for n in notes if n.get("id") == note_id), None)
             if not note:
-                await update.message.reply_text(f"❌ Заметка #{note_id} не найдена (удалена?)")
+                await safe_send(update.message, f"❌ Заметка #{note_id} не найдена (удалена?)")
                 return
             note["text"] = text
             note["edited_at"] = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
@@ -209,7 +210,7 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton("✏️ Изменить", callback_data=f"catchall_edit:{note_id}"),
                 InlineKeyboardButton("🗑 Удалить", callback_data=f"catchall_del:{note_id}")
             ]])
-            await update.message.reply_text(
+            await safe_send(update.message, 
                 f"✅ Заметка #{note_id} обновлена:\n<i>{preview}</i>",
                 parse_mode="HTML",
                 reply_markup=kb,
