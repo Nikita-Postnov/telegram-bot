@@ -8,7 +8,7 @@ async def _get_groq_key():
     try:
         with open("/root/telegram_bot/Data/groq_key.txt") as f:
             return f.read().strip()
-    except:
+    except Exception:
         return None
 
 STYLES = {
