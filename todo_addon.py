@@ -395,11 +395,65 @@ async def cmd_todo_deadline(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await update.message.reply_text(f"❌ Задача #{task_id} не найдена")
 
 
+async def cmd_todo_done(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Отметить задачу выполненной по номеру: /todo_done <id> (ищет во всех списках)."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    args = context.args or []
+    raw = args[0].lstrip("#") if args else ""
+    if not raw.isdigit():
+        await update.message.reply_text("Формат: /todo_done <номер задачи>")
+        return
+    task_id = int(raw)
+    data = _load()
+    user_lists = data.get(str(user_id), {})
+    for list_name, tasks in user_lists.items():
+        for tk in tasks:
+            if tk.get("id") == task_id:
+                if tk.get("done"):
+                    await update.message.reply_text(f"Задача [{task_id}] уже выполнена.")
+                    return
+                tk["done"] = True
+                tk["done_at"] = datetime.now(tz=TZ).strftime("%Y-%m-%d %H:%M")
+                _save(data)
+                await update.message.reply_text(
+                    f"\u2705 Задача [{task_id}] «{tk['text']}» выполнена (список «{list_name}»).")
+                return
+    await update.message.reply_text(f"Задача [{task_id}] не найдена. /todo — список.")
+
+
+async def cmd_todo_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Удалить задачу по номеру: /todo_del <id> (ищет во всех списках)."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    args = context.args or []
+    raw = args[0].lstrip("#") if args else ""
+    if not raw.isdigit():
+        await update.message.reply_text("Формат: /todo_del <номер задачи>")
+        return
+    task_id = int(raw)
+    data = _load()
+    user_lists = data.get(str(user_id), {})
+    for list_name, tasks in user_lists.items():
+        for i, tk in enumerate(tasks):
+            if tk.get("id") == task_id:
+                removed = tasks.pop(i)
+                _save(data)
+                await update.message.reply_text(
+                    f"\U0001f5d1 Задача [{task_id}] «{removed['text']}» удалена (список «{list_name}»).")
+                return
+    await update.message.reply_text(f"Задача [{task_id}] не найдена. /todo — список.")
+
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("todo",       cmd_todo))
     app.add_handler(CommandHandler("todo_add",   cmd_todo_add))
     app.add_handler(CommandHandler("todo_lists", cmd_todo_lists))
     app.add_handler(CommandHandler("todo_deadline", cmd_todo_deadline))
     app.add_handler(CommandHandler("todos_renumber", cmd_todos_renumber))
+    app.add_handler(CommandHandler("todo_done",  cmd_todo_done))
+    app.add_handler(CommandHandler("todo_del",   cmd_todo_del))
     app.add_handler(CallbackQueryHandler(on_callback, pattern="^todo_"), group=-1)
     log.info("todo_addon | registered: /todo /todo_add /todo_lists")
