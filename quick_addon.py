@@ -566,6 +566,7 @@ def _normalize_spoken(s: str) -> str:
     for a, b in repl:
         s = s.replace(a, b)
     s = re.sub(r"\s+%", "%", s)
+    s = re.sub(r"(?<=\d)\s+(?=\d)", "", s)
     return s
 
 
