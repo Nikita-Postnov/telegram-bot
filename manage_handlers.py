@@ -53,7 +53,6 @@ async def cmd_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     logging.info("del | id=%s chat_id=%s user_id=%s ok=%s", rid, ctx.chat_id, ctx.user_id, ok)
     if ok:
         await send_to_context(update, context, f"Напоминание #{rid} отключено.")
-        await cmd_list(update, context)
     else:
         await send_to_context(update, context, "Не найдено напоминание с таким ID (или оно создано не вами).")
 
