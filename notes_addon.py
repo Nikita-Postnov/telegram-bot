@@ -836,6 +836,8 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("note_tags",  cmd_note_tags))
     app.add_handler(CommandHandler("note_remind", cmd_note_remind))
     app.add_handler(CommandHandler("notes_renumber", cmd_notes_renumber))
+    app.add_handler(CommandHandler("note_archive", cmd_note_archive))
+    app.add_handler(CommandHandler("note_restore", cmd_note_restore))
     app.add_handler(CallbackQueryHandler(on_callback, pattern="^note_"), group=-1)
     app.add_handler(CallbackQueryHandler(on_notes_page_callback, pattern="^notes_page:"), group=-1)
     log.info("notes_addon | registered: /note /notes /note_find /note_edit /note_del /note_pin /note_tags /note_archive /note_restore")
