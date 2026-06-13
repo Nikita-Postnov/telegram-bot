@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from telegram import Update, Message
+from utils import safe_edit, safe_send
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 log = logging.getLogger("ask_addon")
@@ -178,7 +179,7 @@ async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     # Случай 1: /ask без reply и без вопроса
     if not reply and not question:
-        await update.message.reply_text(
+        await safe_send(update.message, 
             "Использование:\n"
             "• /ask вопрос — прямой вопрос\n"
             "• Reply на сообщение + /ask вопрос — спросить про сообщение\n"
@@ -187,13 +188,13 @@ async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
 
-    msg = await update.message.reply_text("⏳ Думаю...")
+    msg = await safe_send(update.message, "⏳ Думаю...")
 
     try:
         # Случай 2: /ask без reply — прямой вопрос
         if not reply:
             answer = await _ask_ai(question)
-            await msg.edit_text(answer)
+            await safe_edit(msg, answer)
             return
 
         # Случай 3: reply на сообщение
@@ -201,9 +202,9 @@ async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
         if content_type == "photo":
             # Анализ фото
-            await msg.edit_text("🖼 Анализирую фото...")
+            await safe_edit(msg, "🖼 Анализирую фото...")
             answer = await _describe_photo(content, question, context)
-            await msg.edit_text(answer)
+            await safe_edit(msg, answer)
             return
 
         if content_type == "voice":
@@ -212,9 +213,9 @@ async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 prompt = f"Текст голосового сообщения:\n{content}\n\nВопрос: {question}"
             else:
                 prompt = f"Транскрипция голосового:\n{content}\n\nКратко объясни о чём речь."
-            await msg.edit_text(f"🎤 Распознано: {content}\n\n⏳ Отвечаю...")
+            await safe_edit(msg, f"🎤 Распознано: {content}\n\n⏳ Отвечаю...")
             answer = await _ask_ai(prompt)
-            await msg.edit_text(f"🎤 *Распознано:* {content}\n\n💬 {answer}", parse_mode="Markdown")
+            await safe_edit(msg, f"🎤 *Распознано:* {content}\n\n💬 {answer}", parse_mode="Markdown")
             return
 
         if content_type == "text" and content:
@@ -223,23 +224,23 @@ async def cmd_ask(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             else:
                 prompt = f"Кратко объясни или резюмируй это сообщение:\n{content}"
             answer = await _ask_ai(prompt)
-            await msg.edit_text(answer)
+            await safe_edit(msg, answer)
             return
 
         if question and not content:
-            await msg.edit_text("⏳ Отвечаю...")
+            await safe_edit(msg, "⏳ Отвечаю...")
             answer = await _ask_ai(question)
-            await msg.edit_text(answer)
+            await safe_edit(msg, answer)
             return
 
-        await msg.edit_text(
+        await safe_edit(msg, 
             "❌ Не могу обработать этот тип сообщения.\n"
             "Использование: /ask <вопрос> или ответом на текст/голосовое сообщение."
         )
 
     except Exception as e:
         log.exception("cmd_ask error: %r", e)
-        await msg.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit(msg, f"❌ Ошибка: {e}")
 
 
 # ── Регистрация ───────────────────────────────────────────────────────────────

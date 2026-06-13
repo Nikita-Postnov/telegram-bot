@@ -10,6 +10,7 @@ import re
 import tempfile
 import aiohttp
 from telegram import Update
+from utils import safe_edit, safe_send
 from telegram.ext import CommandHandler, ContextTypes
 
 log = logging.getLogger(__name__)
@@ -87,28 +88,28 @@ async def cmd_read(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if m:
             url = m.group(0)
     if not url or not url.startswith(("http://", "https://")):
-        await msg.reply_text("Использование: /read https://example.com")
+        await safe_send(msg, "Использование: /read https://example.com")
         return
 
-    status = await msg.reply_text("⏳ Загружаю страницу...")
+    status = await safe_send(msg, "⏳ Загружаю страницу...")
     html = await _fetch_url(url)
     if not html:
-        await status.edit_text("❌ Не удалось загрузить.")
+        await safe_edit(status, "❌ Не удалось загрузить.")
         return
     text = _extract_text(html, url)
     if len(text) < 100:
-        await status.edit_text("❌ Текст не найден.")
+        await safe_edit(status, "❌ Текст не найден.")
         return
 
     chunks = _split_into_chunks(text)[:MAX_CHUNKS]
     total_chunks = min(len(_split_into_chunks(text)), MAX_CHUNKS)
-    await status.edit_text(f"🔊 Озвучиваю {total_chunks} частей (~{len(text)} симв)...")
+    await safe_edit(status, f"🔊 Озвучиваю {total_chunks} частей (~{len(text)} симв)...")
 
     from tts_addon import _tts
     for i, chunk in enumerate(chunks, 1):
         path = await _tts(chunk)
         if not path:
-            await msg.reply_text(f"❌ Ошибка на части {i}")
+            await safe_send(msg, f"❌ Ошибка на части {i}")
             continue
         try:
             with open(path, "rb") as f:
@@ -136,11 +137,11 @@ async def cmd_youtube(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             url = m.group(0)
     m_id = re.search(r"(?:v=|youtu\.be/|shorts/|embed/)([\w-]{11})", url)
     if not m_id:
-        await msg.reply_text("Использование: /youtube https://youtube.com/watch?v=...")
+        await safe_send(msg, "Использование: /youtube https://youtube.com/watch?v=...")
         return
     video_id = m_id.group(1)
 
-    status = await msg.reply_text("⏳ Загружаю транскрипцию...")
+    status = await safe_send(msg, "⏳ Загружаю транскрипцию...")
     try:
         from youtube_transcript_api import YouTubeTranscriptApi
         transcript = None
@@ -151,24 +152,24 @@ async def cmd_youtube(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             except Exception:
                 continue
         if not transcript:
-            await status.edit_text("❌ Нет субтитров для этого видео.")
+            await safe_edit(status, "❌ Нет субтитров для этого видео.")
             return
         full_text = " ".join(item["text"] for item in transcript)
     except ImportError:
-        await status.edit_text("❌ youtube-transcript-api не установлен.")
+        await safe_edit(status, "❌ youtube-transcript-api не установлен.")
         return
     except Exception as e:
-        await status.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit(status, f"❌ Ошибка: {e}")
         return
 
-    await status.edit_text(f"⚡ Делаю резюме ({len(full_text)} симв)...")
+    await safe_edit(status, f"⚡ Делаю резюме ({len(full_text)} симв)...")
     try:
         from gpt_addon import _ask
         prompt = f"Сделай краткое резюме видео (3-5 ключевых мыслей, на русском):\n\n{full_text[:8000]}"
         summary = await _ask(update.effective_user.id, prompt, context, keep_history=False)
-        await status.edit_text(f"🎬 <b>Резюме видео</b>\n{url}\n\n{summary}", parse_mode="HTML", disable_web_page_preview=True)
+        await safe_edit(status, f"🎬 <b>Резюме видео</b>\n{url}\n\n{summary}", parse_mode="HTML", disable_web_page_preview=True)
     except Exception as e:
-        await status.edit_text(f"❌ AI: {e}")
+        await safe_edit(status, f"❌ AI: {e}")
 
 
 # ═══ /debate (multi-model) ═════════════════
@@ -229,7 +230,7 @@ async def cmd_debate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     msg = update.message
     topic = " ".join(context.args).strip() if context.args else ""
     if not topic:
-        await msg.reply_text(
+        await safe_send(msg, 
             "Использование: /debate удалённая работа vs офис\n\n"
             f"PRO: {PRO_MODEL}\n"
             f"CONTRA: {CONTRA_MODEL}\n"
@@ -237,7 +238,7 @@ async def cmd_debate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
 
-    status = await msg.reply_text("⚖️ Запускаю PRO и CONTRA параллельно...")
+    status = await safe_send(msg, "⚖️ Запускаю PRO и CONTRA параллельно...")
 
     pro_prompt = (
         f"Ты — адвокат идеи. Дай 3-4 СИЛЬНЫХ аргумента ЗА: «{topic}».\n"
@@ -256,7 +257,7 @@ async def cmd_debate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             _groq_chat(CONTRA_MODEL, contra_prompt),
         )
 
-        await status.edit_text("⚖️ PRO и CONTRA готовы. Жду вердикт JUDGE...")
+        await safe_edit(status, "⚖️ PRO и CONTRA готовы. Жду вердикт JUDGE...")
 
         judge_prompt = (
             f"Тема дебатов: «{topic}»\n\n"
@@ -275,19 +276,19 @@ async def cmd_debate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         full = f"{head}\n\n{pro_block}\n\n{contra_block}\n\n{verdict_block}"
 
         if len(full) <= 4000:
-            await status.edit_text(full, parse_mode="HTML")
+            await safe_edit(status, full, parse_mode="HTML")
         else:
-            await status.edit_text(head, parse_mode="HTML")
-            await msg.reply_text(pro_block, parse_mode="HTML")
-            await msg.reply_text(contra_block, parse_mode="HTML")
-            await msg.reply_text(verdict_block, parse_mode="HTML")
+            await safe_edit(status, head, parse_mode="HTML")
+            await safe_send(msg, pro_block, parse_mode="HTML")
+            await safe_send(msg, contra_block, parse_mode="HTML")
+            await safe_send(msg, verdict_block, parse_mode="HTML")
 
     except httpx.HTTPStatusError as e:
-        await status.edit_text(
+        await safe_edit(status, 
             f"❌ Groq HTTP {e.response.status_code}: {e.response.text[:300]}"
         )
     except Exception as e:
-        await status.edit_text(f"❌ {type(e).__name__}: {e}")
+        await safe_edit(status, f"❌ {type(e).__name__}: {e}")
 
 
 # ═══ /paper ═══════════════════════════════════════════════
@@ -300,19 +301,19 @@ async def cmd_paper(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if m:
             url = m.group(0)
     if not url or not url.startswith(("http://", "https://")):
-        await msg.reply_text("Использование: /paper https://arxiv.org/abs/...")
+        await safe_send(msg, "Использование: /paper https://arxiv.org/abs/...")
         return
-    status = await msg.reply_text("⏳ Загружаю статью...")
+    status = await safe_send(msg, "⏳ Загружаю статью...")
     html = await _fetch_url(url)
     if not html:
-        await status.edit_text("❌ Не удалось загрузить.")
+        await safe_edit(status, "❌ Не удалось загрузить.")
         return
     text = _extract_text(html, url)
     if len(text) < 200:
-        await status.edit_text("❌ Текст не найден.")
+        await safe_edit(status, "❌ Текст не найден.")
         return
 
-    await status.edit_text(f"⚡ Анализирую статью ({len(text)} симв)...")
+    await safe_edit(status, f"⚡ Анализирую статью ({len(text)} симв)...")
     try:
         from gpt_addon import _ask
         prompt = (
@@ -325,9 +326,9 @@ async def cmd_paper(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"Текст статьи:\n{text[:10000]}"
         )
         summary = await _ask(update.effective_user.id, prompt, context, keep_history=False)
-        await status.edit_text(f"📄 <b>Резюме статьи</b>\n{url}\n\n{summary}", parse_mode="HTML", disable_web_page_preview=True)
+        await safe_edit(status, f"📄 <b>Резюме статьи</b>\n{url}\n\n{summary}", parse_mode="HTML", disable_web_page_preview=True)
     except Exception as e:
-        await status.edit_text(f"❌ AI: {e}")
+        await safe_edit(status, f"❌ AI: {e}")
 
 
 def setup(app):

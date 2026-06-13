@@ -1,5 +1,6 @@
 import asyncio
 from telegram import Update
+from utils import safe_edit, safe_send
 from telegram.ext import ContextTypes, CommandHandler
 from groq import AsyncGroq
 
@@ -13,15 +14,15 @@ async def _get_groq_key():
 async def cmd_idea(update: Update, context: ContextTypes.DEFAULT_TYPE):
     topic = " ".join(context.args).strip() if context.args else ""
     if not topic:
-        await update.message.reply_text("Использование: /idea тема\nПример: /idea подарок другу на день рождения")
+        await safe_send(update.message, "Использование: /idea тема\nПример: /idea подарок другу на день рождения")
         return
 
     key = await _get_groq_key()
     if not key:
-        await update.message.reply_text("❌ Groq ключ не найден")
+        await safe_send(update.message, "❌ Groq ключ не найден")
         return
 
-    msg = await update.message.reply_text("💡 Генерирую идеи...")
+    msg = await safe_send(update.message, "💡 Генерирую идеи...")
     client = AsyncGroq(api_key=key, timeout=15.0)
 
     try:
@@ -45,9 +46,9 @@ async def cmd_idea(update: Update, context: ContextTypes.DEFAULT_TYPE):
             timeout=18.0
         )
         result = resp.choices[0].message.content.strip()
-        await msg.edit_text(f"💡 *{topic}*\n\n{result}", parse_mode="Markdown")
+        await safe_edit(msg, f"💡 *{topic}*\n\n{result}", parse_mode="Markdown")
     except Exception:
-        await msg.edit_text("❌ Ошибка генерации, попробуй ещё раз")
+        await safe_edit(msg, "❌ Ошибка генерации, попробуй ещё раз")
 
 def register(app):
     app.add_handler(CommandHandler("idea", cmd_idea))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import logging
 from telegram import Update
+from utils import safe_edit, safe_send
 from telegram.ext import CommandHandler, ContextTypes
 
 log = logging.getLogger(__name__)
@@ -12,7 +13,7 @@ async def cmd_gift_idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     msg = update.message
     description = " ".join(context.args).strip() if context.args else ""
     if not description:
-        await msg.reply_text(
+        await safe_send(msg, 
             "🎁 Использование:\n"
             "<code>/gift_idea Маша 25 лет</code>\n"
             "<code>/gift_idea папа 60 лет любит рыбалку</code>\n"
@@ -21,7 +22,7 @@ async def cmd_gift_idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
         return
 
-    status = await msg.reply_text("🎁 Подбираю идеи подарков...")
+    status = await safe_send(msg, "🎁 Подбираю идеи подарков...")
     try:
         from gpt_addon import _ask
         prompt = (
@@ -35,13 +36,13 @@ async def cmd_gift_idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "Кратко и по делу, на русском."
         )
         answer = await _ask(update.effective_user.id, prompt, context, keep_history=False)
-        await status.edit_text(
+        await safe_edit(status, 
             f"🎁 <b>Идеи подарков:</b> {description}\n\n{answer}",
             parse_mode="HTML",
         )
     except Exception as e:
         log.exception("gift_idea error: %r", e)
-        await status.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit(status, f"❌ Ошибка: {e}")
 
 
 def setup(app):

@@ -18,6 +18,7 @@ import logging
 import asyncio
 
 from telegram import Update
+from utils import safe_edit, safe_send
 from telegram.ext import ContextTypes, CommandHandler
 from groq import AsyncGroq
 
@@ -74,16 +75,16 @@ async def cmd_bug(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     body = re.sub(r"^/bug\S*\s*", "", text, count=1).strip()
 
     if not body or len(body) < 10:
-        await update.message.reply_text(_ERR_TOOSHORT)
+        await safe_send(update.message, _ERR_TOOSHORT)
         return
 
-    msg = await update.message.reply_text("⏳ Оформляю баг-репорт...")
+    msg = await safe_send(update.message, "⏳ Оформляю баг-репорт...")
 
     try:
         with open(_GROQ_KEY_PATH) as f:
             key = f.read().strip()
     except Exception:
-        await msg.edit_text("❌ Groq ключ не найден.")
+        await safe_edit(msg, "❌ Groq ключ не найден.")
         return
 
     client = AsyncGroq(api_key=key, timeout=15.0)
@@ -102,11 +103,11 @@ async def cmd_bug(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             timeout=20.0,
         )
         result = resp.choices[0].message.content.strip()
-        await msg.edit_text(f"🐛 <b>Bug Report</b>\n\n{result}", parse_mode="HTML")
+        await safe_edit(msg, f"🐛 <b>Bug Report</b>\n\n{result}", parse_mode="HTML")
 
     except Exception as e:
         log.exception("bug error: %r", e)
-        await msg.edit_text("❌ Ошибка генерации, попробуй ещё раз.")
+        await safe_edit(msg, "❌ Ошибка генерации, попробуй ещё раз.")
 
 
 def register(app) -> None:
