@@ -16,6 +16,7 @@ from net_utils import groq_call
 
 import logging
 from config import is_allowed
+from utils import safe_edit
 from pathlib import Path
 from typing import Optional
 
@@ -224,18 +225,18 @@ async def cmd_gpt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     reply_has_content = reply and (reply.text or reply.caption or reply.photo or reply.voice)
     if not reply_has_content and question:
         answer = await _ask(user_id, question, context, keep_history=False)
-        await msg.edit_text(answer)
+        await safe_edit(msg, answer)
         return
 
     # Реплай на фото
     if reply.photo:
         try:
             from ask_addon import _describe_photo
-            await msg.edit_text("🖼 Анализирую фото...")
+            await safe_edit(msg, "🖼 Анализирую фото...")
             answer = await _describe_photo(reply.photo[-1].file_id, question, context)
-            await msg.edit_text(answer)
+            await safe_edit(msg, answer)
         except Exception as e:
-            await msg.edit_text(f"❌ Ошибка анализа фото: {e}")
+            await safe_edit(msg, f"❌ Ошибка анализа фото: {e}")
         return
 
     # Реплай на голосовое
@@ -244,16 +245,16 @@ async def cmd_gpt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             from ask_addon import _transcribe_voice
             voice_text = await _transcribe_voice(reply.voice.file_id, context)
             if not voice_text:
-                await msg.edit_text("❌ Не удалось распознать голосовое.")
+                await safe_edit(msg, "❌ Не удалось распознать голосовое.")
                 return
             if question:
                 prompt = f"Текст голосового:\n{voice_text}\n\nВопрос: {question}"
             else:
                 prompt = f"Транскрипция голосового:\n{voice_text}\n\nКратко объясни о чём речь."
             answer = await _ask(user_id, prompt, context, keep_history=False)
-            await msg.edit_text(f"🎤 Распознано: {voice_text}\n\n💬 {answer}")
+            await safe_edit(msg, f"🎤 Распознано: {voice_text}\n\n💬 {answer}")
         except Exception as e:
-            await msg.edit_text(f"❌ Ошибка: {e}")
+            await safe_edit(msg, f"❌ Ошибка: {e}")
         return
 
     # Реплай на текст
@@ -264,10 +265,10 @@ async def cmd_gpt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         else:
             prompt = f"Кратко объясни или резюмируй:\n{reply_text}"
         answer = await _ask(user_id, prompt, context, keep_history=False)
-        await msg.edit_text(answer)
+        await safe_edit(msg, answer)
         return
 
-    await msg.edit_text("❌ Не могу обработать этот тип сообщения.")
+    await safe_edit(msg, "❌ Не могу обработать этот тип сообщения.")
 
 
 async def cmd_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -290,7 +291,7 @@ async def cmd_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = await update.message.reply_text("⏳ Думаю...")
     answer = await _ask(user_id, text, context, keep_history=True)
     history_len = len(_get_history(context, user_id)) // 2
-    await msg.edit_text(f"{answer}\n\n_[история: {history_len} сообщ.]_", parse_mode="Markdown")
+    await safe_edit(msg, f"{answer}\n\n_[история: {history_len} сообщ.]_", parse_mode="Markdown")
 
 
 async def cmd_chat_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -379,7 +380,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     msg = await update.message.reply_text("⏳ Думаю...")
     answer = await _ask(user_id, text, context, keep_history=True)
     history_len = len(_get_history(context, user_id)) // 2
-    await msg.edit_text(f"{answer}\n\n_[история: {history_len} сообщ.]_", parse_mode="Markdown")
+    await safe_edit(msg, f"{answer}\n\n_[история: {history_len} сообщ.]_", parse_mode="Markdown")
 
 
 # ── Регистрация ───────────────────────────────────────────────────────────────
@@ -457,15 +458,15 @@ async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 temperature=0.3,
             )
         else:
-            await msg.edit_text("❌ Нет API ключа.")
+            await safe_edit(msg, "❌ Нет API ключа.")
             return
 
         translation = response.choices[0].message.content.strip()
-        await msg.edit_text(f"🌐 *{target_lang.capitalize()}:*\n\n{translation}", parse_mode="Markdown")
+        await safe_edit(msg, f"🌐 *{target_lang.capitalize()}:*\n\n{translation}", parse_mode="Markdown")
 
     except Exception as e:
         log.exception("translate error: %r", e)
-        await msg.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit(msg, f"❌ Ошибка: {e}")
 
 
 async def cmd_summarize(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -511,10 +512,10 @@ async def cmd_summarize(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             text = _re.sub(r"\n{3,}", "\n\n", text).strip()
             text = text[:6000]
             if len(text) < 100:
-                await msg.edit_text("❌ Не удалось извлечь текст со страницы.")
+                await safe_edit(msg, "❌ Не удалось извлечь текст со страницы.")
                 return
         except Exception as e:
-            await msg.edit_text(f"❌ Ошибка загрузки: {e}")
+            await safe_edit(msg, f"❌ Ошибка загрузки: {e}")
             return
     else:
         msg = None
@@ -555,18 +556,18 @@ async def cmd_summarize(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 temperature=0.3,
             )
         else:
-            await msg.edit_text("❌ Нет API ключа.")
+            await safe_edit(msg, "❌ Нет API ключа.")
             return
 
         summary = response.choices[0].message.content.strip()
         orig_len = len(text)
-        await msg.edit_text(
+        await safe_edit(msg, 
             f"📝 Резюме ({orig_len} → {len(summary)} симв.):\n\n{summary}"
         )
 
     except Exception as e:
         log.exception("summarize error: %r", e)
-        await msg.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit(msg, f"❌ Ошибка: {e}")
 
 
 async def cmd_gpt_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -579,7 +580,7 @@ async def cmd_gpt_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     status = await msg.reply_text("⏳ Думаю...")
     try:
         answer = await _ask(update.effective_user.id, question, context)
-        await status.edit_text(answer)
+        await safe_edit(status, answer)
         from tts_addon import _tts
         import os
         path = await _tts(answer[:2000])
@@ -588,7 +589,7 @@ async def cmd_gpt_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 await msg.reply_voice(voice=f)
             os.unlink(path)
     except Exception as e:
-        await status.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit(status, f"❌ Ошибка: {e}")
 
 
 async def cmd_vision(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -603,9 +604,9 @@ async def cmd_vision(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     try:
         from ask_addon import _describe_photo
         answer = await _describe_photo(reply.photo[-1].file_id, question, context)
-        await status.edit_text(answer)
+        await safe_edit(status, answer)
     except Exception as e:
-        await status.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit(status, f"❌ Ошибка: {e}")
 
 
 def setup(app: Application) -> None:
