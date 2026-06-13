@@ -367,16 +367,21 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         logging.info("cb del | id=%s chat_id=%s user_id=%s ok=%s", rid, chat_id, user_id, ok)
         await q.answer("Удалено." if ok else "Не найдено.", show_alert=False)
         if ok:
+            # Помечаем карточку удалённой на месте (без полного списка); вернуть — /undo.
+            _txt = _rem_before.text if _rem_before else ""
+            _shown = (_txt[:80] + "…") if len(_txt) > 80 else _txt
             try:
-                await q.delete_message()
+                await q.edit_message_text(
+                    f"\U0001f5d1  Удалено: #{rid}"
+                    + (f" — {_shown}" if _shown else "")
+                    + "\n\nВернуть: /undo",
+                    reply_markup=None,
+                )
             except TelegramError:
-                pass
-            # Присылаем обновлённый список после удаления
-            try:
-                from list_handlers import cmd_list
-                await cmd_list(update, context)
-            except Exception as _e:
-                logging.warning("refresh list after del failed: %r", _e)
+                try:
+                    await q.edit_message_reply_markup(reply_markup=None)
+                except TelegramError:
+                    pass
         return
 
     if action == "snooze":
