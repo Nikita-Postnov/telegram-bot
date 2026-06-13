@@ -318,6 +318,9 @@ def _parse_args(text: str) -> tuple[str, str] | None:
         a, b = _strip_origin_prefix(a), b.strip()
         if a and b:
             return a, b
+    parts = t.split()
+    if len(parts) == 2:
+        return _strip_origin_prefix(parts[0]), parts[1].strip()
     return None
 
 
