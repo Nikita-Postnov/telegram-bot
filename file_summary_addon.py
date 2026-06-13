@@ -239,15 +239,23 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         # Отправляем в AI
         summary = await _summarize_with_ai(text, filename, context)
-
-        await msg.edit_text(
-            f"📄 *{filename}*\n\n{summary}",
-            parse_mode="Markdown"
-        )
-
+        out = f"\U0001f4c4 {filename}\n\n{summary}"
+        if len(out) > 4000:
+            out = out[:4000] + "\u2026"
+        try:
+            await msg.edit_text(out)
+        except Exception:
+            await update.message.reply_text(out)
     except Exception as e:
         log.exception("on_document error: %r", e)
-        await msg.edit_text(f"❌ Ошибка при обработке файла: {e}")
+        _err = f"\u274c Ошибка при обработке файла: {e}"
+        try:
+            await msg.edit_text(_err)
+        except Exception:
+            try:
+                await update.message.reply_text(_err)
+            except Exception:
+                pass
     finally:
         try:
             os.unlink(tmp_path)
