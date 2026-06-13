@@ -121,6 +121,9 @@ _ONCE_SYSTEM = (
     "- \"ближе к вечеру\" = 17:00, \"ближе к обеду\" = 12:00, \"поздно вечером\" = 22:00, \"рано утром\" = 07:00\n"
     "- Day-of-week names (понедельник..воскресенье, monday..sunday) = next occurrence of that day\n"
     "- Russian month names: \"января\"=1, \"февраля\"=2, ... \"декабря\"=12\n"
+    "- \"N числа\"/\"N-ого числа\"/\"N-го числа\" = day N of the current month; if that day already passed this month, use next month\n"
+    "- IMPORTANT: a message may contain TWO times: the time the user wants to BE reminded (near напомни/напомнить/remind, e.g. \"19 числа в 17 напомни ...\") and a time that belongs to the EVENT being described (inside the \"о том что ...\" / \"that ...\" clause, e.g. \"... что 20 числа в 14:00 встреча\"). The fire datetime is ALWAYS the REMIND time; the entire event description, including its own date/time, must stay inside \"text\". Never use the event time as the fire time.\n"
+    "- Example (now is 2026-06-13): input \"19 числа в 17 напомнить о том что 20-ого числа к 14:00 встреча со Светланой по адресу X\" -> {{\"text\": \"20-ого числа к 14:00 встреча со Светланой по адресу X\", \"year\": 2026, \"month\": 6, \"day\": 19, \"hour\": 17, \"minute\": 0}}\n"
     "- All resulting dates/times must be in the future\n"
     "- Return ONLY the JSON object, nothing else"
 )
@@ -550,7 +553,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         # If fuzzy time phrases remain, AI will do better
         _raw_lower = " ".join(args).lower()
-        _fuzzy_hints = ["ближе к", "примерно в", "около", "поздно", "рано утром", "под вечер", "к вечеру", "к обеду", "к утру", "к ночи"]
+        _fuzzy_hints = ["ближе к", "примерно в", "около", "поздно", "рано утром", "под вечер", "к вечеру", "к обеду", "к утру", "к ночи", "числа", "числе", "ого числа", "го числа"]
         if any(h in _raw_lower for h in _fuzzy_hints):
             raise ValueError("fuzzy-time-detected")
     except (ValueError, KeyError):
