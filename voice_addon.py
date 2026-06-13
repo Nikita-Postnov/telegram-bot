@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from telegram import Update
+from utils import safe_edit
 from telegram.constants import ParseMode
 from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
@@ -341,7 +342,7 @@ async def _safe_reply_text(message, text_value: str, **kwargs):
 async def _safe_send_or_edit(message, msg, text_value: str, **kwargs):
     if msg is not None:
         try:
-            await msg.edit_text(text_value, **kwargs)
+            await safe_edit(msg, text_value, **kwargs)
             return msg
         except Exception as e:
             if not _is_transient_tg_error(e):

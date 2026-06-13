@@ -2,6 +2,7 @@
 from __future__ import annotations
 import logging
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import CommandHandler, ContextTypes
 
 log = logging.getLogger(__name__)
@@ -39,13 +40,13 @@ async def cmd_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         # Split long messages
         if len(answer) > 4000:
             parts = [answer[i:i+4000] for i in range(0, len(answer), 4000)]
-            await status.edit_text(parts[0])
+            await safe_edit(status, parts[0])
             for part in parts[1:]:
                 await msg.reply_text(part)
         else:
-            await status.edit_text(answer)
+            await safe_edit(status, answer)
     except Exception as e:
-        await status.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit(status, f"❌ Ошибка: {e}")
 
 
 def setup(app):

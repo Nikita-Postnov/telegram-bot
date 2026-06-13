@@ -24,6 +24,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from utils import safe_edit
 from telegram.error import BadRequest
 from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
@@ -238,7 +239,7 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             _save(notes2)
             tags_str = " ".join(f"#{t}" for t in ai_tags)
             try:
-                await sent.edit_text(
+                await safe_edit(sent, 
                     f"📝 Заметка #{note['id']} сохранена\n«{text[:200]}»\n"
                     f"Теги: {tags_str} ✨",
                     reply_markup=_notes_keyboard(note["id"], False),
@@ -247,7 +248,7 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 pass
         else:
             try:
-                await sent.edit_text(
+                await safe_edit(sent, 
                     f"📝 Заметка #{note['id']} сохранена\n«{text[:200]}»\n"
                     f"Теги: без тегов",
                     reply_markup=_notes_keyboard(note["id"], False),

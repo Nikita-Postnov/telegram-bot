@@ -15,6 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 from config import DB_PATH, TZ, UTC, is_allowed
@@ -146,7 +147,7 @@ async def cmd_export_ics(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     events = _get_reminders(user_id, tz, only_birthdays)
 
     if not events:
-        await msg.edit_text("Нет активных напоминаний для экспорта.")
+        await safe_edit(msg, "Нет активных напоминаний для экспорта.")
         return
 
     ics_content = _make_ics(events)

@@ -8,6 +8,7 @@ import tempfile
 from net_utils import with_breaker, STABILITY_BREAKER
 
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import CommandHandler, ContextTypes
 
 log = logging.getLogger(__name__)
@@ -197,9 +198,9 @@ async def cmd_photo_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 os.unlink(out_path)
                 await status.delete()
             else:
-                await status.edit_text("❌ Не удалось отредактировать.")
+                await safe_edit(status, "❌ Не удалось отредактировать.")
         except Exception as e:
-            await status.edit_text(f"❌ Ошибка: {e}")
+            await safe_edit(status, f"❌ Ошибка: {e}")
         return
 
     # Без реплая на фото — генерация
@@ -216,7 +217,7 @@ async def cmd_photo_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             log.info("stability unavailable, falling back: %r", e)
         # 2. Fallback to pollinations.ai (free, no key required)
         if not result:
-            await status.edit_text("🎨 Генерирую изображение (запасной канал)…")
+            await safe_edit(status, "🎨 Генерирую изображение (запасной канал)…")
             result = await _pollinations_generate(prompt)
             if result:
                 provider = "pollinations"
@@ -231,7 +232,7 @@ async def cmd_photo_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             await status.delete()
             log.info("photo gen ok via %s for user=%s", provider, update.effective_user.id)
         else:
-            await status.edit_text("❌ Не удалось сгенерировать (оба провайдера недоступны).")
+            await safe_edit(status, "❌ Не удалось сгенерировать (оба провайдера недоступны).")
         return
 
     await msg.reply_text(

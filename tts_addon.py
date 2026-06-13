@@ -7,6 +7,7 @@ import re
 import tempfile
 
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import CommandHandler, ContextTypes
 
 log = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ async def cmd_tts(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     status = await msg.reply_text("🔊 Генерирую голос...")
     path = await _tts(text)
     if not path:
-        await status.edit_text("❌ Не удалось озвучить.")
+        await safe_edit(status, "❌ Не удалось озвучить.")
         return
 
     try:
@@ -79,7 +80,7 @@ async def cmd_tts(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await msg.reply_voice(voice=f, caption=f"🔊 {text[:50]}...")
         await status.delete()
     except Exception as e:
-        await status.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit(status, f"❌ Ошибка: {e}")
     finally:
         try:
             os.unlink(path)

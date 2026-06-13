@@ -14,6 +14,7 @@ import html
 import logging
 import asyncio
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from utils import safe_edit
 from telegram.ext import ContextTypes, CommandHandler, CallbackQueryHandler
 from groq import AsyncGroq
 
@@ -121,12 +122,12 @@ async def cmd_1c(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = await update.message.reply_text("⏳ Думаю над 1С...")
     try:
         full = await _ask_1c(body, simple=False)
-        await msg.edit_text(full, parse_mode="HTML", reply_markup=_SIMPLE_KB)
+        await safe_edit(msg, full, parse_mode="HTML", reply_markup=_SIMPLE_KB)
         # Запоминаем исходный вопрос для кнопки «проще»
         context.bot_data[f"1cq:{msg.message_id}"] = body
     except Exception as e:
         log.exception("1c error: %r", e)
-        await msg.edit_text("❌ Ошибка генерации, попробуй ещё раз.")
+        await safe_edit(msg, "❌ Ошибка генерации, попробуй ещё раз.")
 
 
 async def cb_1c_simple(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

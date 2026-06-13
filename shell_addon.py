@@ -13,7 +13,7 @@ async def _safe_edit(msg, text: str, **kwargs) -> bool:
     """Отправка с ретраем — переживает лаги прокси (httpx.ReadError и пр.)."""
     for attempt in range(3):
         try:
-            await msg.edit_text(text, **kwargs)
+            await safe_edit(msg, text, **kwargs)
             return True
         except Exception as _e:
             if attempt == 2:

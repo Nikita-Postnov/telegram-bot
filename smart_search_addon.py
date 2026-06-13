@@ -16,6 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 from config import DB_PATH, TZ, UTC, is_allowed
@@ -361,7 +362,7 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             ai_flag = "--ai" in (context.args or [])
             if not ai_flag:
                 # Достаточно FTS5
-                await msg.edit_text(_format_fts_results(fts_results, query))
+                await safe_edit(msg, _format_fts_results(fts_results, query))
                 return
         else:
             log.info("FTS5 no results for %r, falling back to AI", query)
@@ -376,7 +377,7 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             pass
     data = _collect_structured_data(user_id, tz)
     if not data:
-        await msg.edit_text("Нет данных для поиска.")
+        await safe_edit(msg, "Нет данных для поиска.")
         return
     # AI поиск
     try:
@@ -400,13 +401,13 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             temperature=0.1,
         )
         result = response.choices[0].message.content.strip()
-        await msg.edit_text(_format_ai_results(result, query))
+        await safe_edit(msg, _format_ai_results(result, query))
         return
     except Exception as e:
         log.warning("AI search failed, falling back to local: %r", e)
     # Fallback
     results = _local_search(data, query)
-    await msg.edit_text(_format_results(results, query))
+    await safe_edit(msg, _format_results(results, query))
 
 
 

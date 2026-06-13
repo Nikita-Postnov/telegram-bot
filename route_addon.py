@@ -5,6 +5,7 @@ import asyncio
 import logging
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from utils import safe_edit
 from telegram.ext import ContextTypes, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 
 log = logging.getLogger(__name__)
@@ -837,7 +838,7 @@ async def _build_and_send(message, a: dict, b: dict):
         [InlineKeyboardButton("\U0001f6b6 Пешком", url=_dgis(a, b, "pedestrian"))],
         [InlineKeyboardButton("\U0001f6b2 Велик", url=_dgis(a, b, "bicycle"))],
     ]
-    await message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(rows))
+    await safe_edit(message, "\n".join(lines), reply_markup=InlineKeyboardMarkup(rows))
 
 
 def _build_choice_kb(side: str, opts: list[dict]) -> InlineKeyboardMarkup:
@@ -852,20 +853,20 @@ def _build_choice_kb(side: str, opts: list[dict]) -> InlineKeyboardMarkup:
 async def _advance_or_build(message, context, pending: dict):
     """Если ещё нужен выбор — показать. Если оба выбраны — построить."""
     if pending["a_chosen"] is None:
-        await message.edit_text(
+        await safe_edit(message, 
             f"\u2753 Уточни точку \u00abА\u00bb \u2014 «{pending['a_query']}»:",
             reply_markup=_build_choice_kb("a", pending["a_opts"]),
         )
         return
     if pending["b_chosen"] is None:
-        await message.edit_text(
+        await safe_edit(message, 
             f"\u2705 А: {pending['a_chosen']['display'][:60]}\n\n"
             f"\u2753 Уточни точку \u00abБ\u00bb \u2014 «{pending['b_query']}»:",
             reply_markup=_build_choice_kb("b", pending["b_opts"]),
         )
         return
     # Оба выбраны
-    await message.edit_text(
+    await safe_edit(message, 
         f"\U0001f5fa Считаю маршрут\u2026\n"
         f"\u2705 А: {pending['a_chosen']['display'][:60]}\n"
         f"\u2705 Б: {pending['b_chosen']['display'][:60]}"
@@ -904,10 +905,10 @@ async def cmd_route(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "или используй координаты:\n/route 55.75,37.61 to МГУ")
         return f"\u274c Не нашёл «{nm}»"
     if not a_opts:
-        await msg.edit_text(_err(a_name))
+        await safe_edit(msg, _err(a_name))
         return
     if not b_opts:
-        await msg.edit_text(_err(b_name))
+        await safe_edit(msg, _err(b_name))
         return
 
     pending = {

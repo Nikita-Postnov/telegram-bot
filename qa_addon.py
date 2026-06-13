@@ -2,6 +2,7 @@
 import asyncio
 
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import ContextTypes, CommandHandler
 from groq import AsyncGroq
 
@@ -36,7 +37,7 @@ async def _get_groq_key():
 
 async def _send_long(msg, update, text):
     chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)] or [""]
-    await msg.edit_text(chunks[0])
+    await safe_edit(msg, chunks[0])
     for c in chunks[1:]:
         await update.message.reply_text(c)
 
@@ -72,7 +73,7 @@ async def cmd_qa(update: Update, context: ContextTypes.DEFAULT_TYPE):
         result = resp.choices[0].message.content.strip()
         await _send_long(msg, update, f"🧪 {q}\n\n{result}")
     except Exception:
-        await msg.edit_text("❌ Ошибка, попробуй ещё раз")
+        await safe_edit(msg, "❌ Ошибка, попробуй ещё раз")
 
 
 def register(app):

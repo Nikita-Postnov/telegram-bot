@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 log = logging.getLogger("info_addon")
@@ -222,9 +223,9 @@ async def cmd_weather(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     import asyncio
     result = await asyncio.get_event_loop().run_in_executor(None, _get_weather, city)
     if result:
-        await msg.edit_text(result)
+        await safe_edit(msg, result)
     else:
-        await msg.edit_text(f"❌ Не удалось получить погоду для «{city}».\nПопробуй: /weather Moscow")
+        await safe_edit(msg, f"❌ Не удалось получить погоду для «{city}».\nПопробуй: /weather Moscow")
 
 
 async def cmd_rate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -235,13 +236,13 @@ async def cmd_rate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     import asyncio
     rates = await asyncio.get_event_loop().run_in_executor(None, _get_rates)
     if not rates:
-        await msg.edit_text("❌ Не удалось получить курсы валют.")
+        await safe_edit(msg, "❌ Не удалось получить курсы валют.")
         return
     result = _fmt_rate(code, rates)
     if result:
-        await msg.edit_text(f"💱 Курс на {datetime.now().strftime('%d.%m.%Y')}:\n{result}")
+        await safe_edit(msg, f"💱 Курс на {datetime.now().strftime('%d.%m.%Y')}:\n{result}")
     else:
-        await msg.edit_text(f"❌ Валюта «{code}» не найдена.\nПопробуй: USD EUR GBP CNY TRY")
+        await safe_edit(msg, f"❌ Валюта «{code}» не найдена.\nПопробуй: USD EUR GBP CNY TRY")
 
 
 async def cmd_rates(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -251,14 +252,14 @@ async def cmd_rates(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     import asyncio
     rates = await asyncio.get_event_loop().run_in_executor(None, _get_rates)
     if not rates:
-        await msg.edit_text("❌ Не удалось получить курсы валют.")
+        await safe_edit(msg, "❌ Не удалось получить курсы валют.")
         return
     lines = [f"💱 Курсы на {datetime.now().strftime('%d.%m.%Y')}:", ""]
     for code in ["USD", "EUR", "GBP", "CNY", "TRY", "CHF", "KZT"]:
         r = _fmt_rate(code, rates)
         if r:
             lines.append(r)
-    await msg.edit_text("\n".join(lines))
+    await safe_edit(msg, "\n".join(lines))
 
 
 
@@ -300,7 +301,7 @@ async def cmd_exchange(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     rates = await asyncio.get_event_loop().run_in_executor(None, _get_rates)
 
     if not rates:
-        await msg.edit_text("❌ Не удалось получить курсы валют.")
+        await safe_edit(msg, "❌ Не удалось получить курсы валют.")
         return
 
     # Конвертируем через RUB как базовую валюту
@@ -310,7 +311,7 @@ async def cmd_exchange(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     elif from_cur in rates:
         amount_in_rub = amount * rates[from_cur]
     else:
-        await msg.edit_text(f"❌ Валюта «{from_cur}» не найдена.")
+        await safe_edit(msg, f"❌ Валюта «{from_cur}» не найдена.")
         return
 
     if to_cur == "RUB":
@@ -318,7 +319,7 @@ async def cmd_exchange(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     elif to_cur in rates:
         result = amount_in_rub / rates[to_cur]
     else:
-        await msg.edit_text(f"❌ Валюта «{to_cur}» не найдена.")
+        await safe_edit(msg, f"❌ Валюта «{to_cur}» не найдена.")
         return
 
     from_name = CURRENCY_NAMES.get(from_cur, from_cur)
@@ -332,7 +333,7 @@ async def cmd_exchange(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     amount_str = f"{amount:,.2f}".replace(",", " ")
 
-    await msg.edit_text(
+    await safe_edit(msg, 
         f"💱 {amount_str} {from_cur} = {result_str} {to_cur}\n"
         f"({from_name} → {to_name})"
     )

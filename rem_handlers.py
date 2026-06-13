@@ -12,6 +12,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import ContextTypes
 
 from config import (
@@ -432,7 +433,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             except Exception as _ai_err:
                 logging.warning('AI recurring fallback failed: %r', _ai_err)
                 if thinking_msg:
-                    try: await thinking_msg.edit_text("❌ AI не смог распознать формат.\n\n" + _REM_RECURRING_HELP)
+                    try: await safe_edit(thinking_msg, "❌ AI не смог распознать формат.\n\n" + _REM_RECURRING_HELP)
                     except Exception: await send_to_context(update, context, _REM_RECURRING_HELP)
                 else:
                     await send_to_context(update, context, _REM_RECURRING_HELP)
@@ -570,7 +571,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         except Exception as _ai_err:
             logging.warning('AI remind fallback failed: %r', _ai_err)
             if thinking_msg:
-                try: await thinking_msg.edit_text("❌ AI не смог распознать формат.\n\n" + _REM_ONCE_HELP)
+                try: await safe_edit(thinking_msg, "❌ AI не смог распознать формат.\n\n" + _REM_ONCE_HELP)
                 except Exception: await send_to_context(update, context, _REM_ONCE_HELP)
             else:
                 await send_to_context(update, context, _REM_ONCE_HELP)
@@ -592,7 +593,7 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 pass
         except Exception:
             if thinking_msg:
-                try: await thinking_msg.edit_text(f"❌  Время должно быть в будущем ({user_tz.key}).")
+                try: await safe_edit(thinking_msg, f"❌  Время должно быть в будущем ({user_tz.key}).")
                 except Exception: await send_to_context(update, context, f"❌  Время должно быть в будущем ({user_tz.key}).")
             else:
                 await send_to_context(update, context, f"Время должно быть в будущем ({user_tz.key}).")
