@@ -428,6 +428,8 @@ def build_app(token: str) -> Application:
     tts_url_addon.setup(app)
     import extras_addon
     extras_addon.setup(app)
+    import health_digest_addon
+    health_digest_addon.setup(app)
     import quickmenu_addon
     quickmenu_addon.setup(app)
     import gift_addon
