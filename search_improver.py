@@ -42,7 +42,7 @@ class SearchImprover:
                     from datetime import datetime
                     try:
                         created_ts = datetime.fromisoformat(created).timestamp()
-                    except:
+                    except Exception:
                         created_ts = 0
                 else:
                     created_ts = created

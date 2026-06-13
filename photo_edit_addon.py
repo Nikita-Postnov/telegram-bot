@@ -75,7 +75,7 @@ async def _stability_edit(image_bytes: bytes, prompt: str, mode: str = "search-a
     finally:
         for p in (img_path, out_path):
             try: os.unlink(p)
-            except: pass
+            except Exception: pass
 
 
 @with_breaker(STABILITY_BREAKER)
@@ -113,7 +113,7 @@ async def _stability_generate(prompt: str) -> bytes | None:
         return None
     finally:
         try: os.unlink(out_path)
-        except: pass
+        except Exception: pass
 
 
 async def _pollinations_generate(prompt: str) -> bytes | None:
