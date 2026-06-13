@@ -217,7 +217,6 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # ─── Регистрация хендлеров ────────────────────────────────────────────────────
 
 def setup(app: Application) -> None:
-    app.add_handler(CommandHandler("stats",    cmd_stats))
     # /search перенесён в smart_search_addon.py
     app.add_handler(CommandHandler("quieton",  cmd_quieton))
     app.add_handler(CommandHandler("quietoff", cmd_quietoff))
