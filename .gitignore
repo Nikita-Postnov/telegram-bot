@@ -13,3 +13,6 @@ me_session_new.session
 nohup.out
 run.log*
 Data/orders.json
+patch_*.py
+audit_*.py
+*.bak.*
