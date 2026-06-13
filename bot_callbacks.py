@@ -427,13 +427,24 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         logging.info("cb shift | id=%s chat_id=%s user_id=%s delta=%s ok=%s", rid, chat_id, user_id, delta, ok)
 
-        # После сдвига времени отправляем /list (не /list_all): новое сообщение
-        # со списком текущей темы, карточка напоминания остаётся в чате.
-        try:
-            from list_handlers import cmd_list
-            await cmd_list(update, context)
-        except Exception as _e:
-            logging.warning("refresh list after shift failed: %r", _e)
+        # Обновляем саму карточку (не весь список): новое время на месте, кнопки сохраняются.
+        if ok and after_ts is not None:
+            try:
+                rem = await db.get_by_id(rid)
+                if rem is not None:
+                    _when = utc_ts_to_local_str(after_ts, user_tz)
+                    _card = (
+                        f"\u2705  \u041d\u0430\u043f\u043e\u043c\u0438\u043d\u0430\u043d\u0438\u0435 \u043d\u0430 "
+                        f"{_when} ({user_tz.key}):\n{rem.text}\n\nID: {rid}"
+                    )
+                    await q.edit_message_text(
+                        _card,
+                        reply_markup=reminder_actions_kb(rid, rem.text, include_hide=True),
+                    )
+            except TelegramError:
+                pass
+            except Exception as _e:
+                logging.warning("update card after shift failed: %r", _e)
         return
 
 
