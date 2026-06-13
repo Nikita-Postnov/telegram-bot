@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import CommandHandler, ContextTypes
 
 log = logging.getLogger(__name__)
@@ -211,7 +212,7 @@ async def cmd_smart_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
         len(items["reminders"]) + len(items["notes"]) + len(items["todos"])
     )
     if total == 0:
-        await status.edit_text("Нечего удалять — каталог пуст.")
+        await safe_edit(status, "Нечего удалять — каталог пуст.")
         return
 
     decision = await _groq_decide(query, items)
@@ -220,7 +221,7 @@ async def cmd_smart_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
             decision.get("none") if isinstance(decision, dict) else
             "не удалось определить"
         )
-        await status.edit_text(f"❌ Подходящего не нашёл: {reason}")
+        await safe_edit(status, f"❌ Подходящего не нашёл: {reason}")
         return
 
     obj_type = decision.get("type")
@@ -232,7 +233,7 @@ async def cmd_smart_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (r for r in items["reminders"] if r["id"] == rid), None
         )
         if target is None:
-            await status.edit_text(f"❌ Напоминание #{rid} не найдено.")
+            await safe_edit(status, f"❌ Напоминание #{rid} не найдено.")
             return
         db = context.application.bot_data.get("db")
         ok = await db.disable_by_id_for_user(
@@ -244,12 +245,12 @@ async def cmd_smart_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await wake_poller(context.application)
             except Exception:
                 pass
-            await status.edit_text(
+            await safe_edit(status, 
                 f"✅ Удалено напоминание #{rid}\n"
                 f"«{target['text'][:120]}» (на {target['when']})"
             )
         else:
-            await status.edit_text(f"❌ Не удалось отключить #{rid}")
+            await safe_edit(status, f"❌ Не удалось отключить #{rid}")
         return
 
     # ───── note ─────
@@ -258,11 +259,11 @@ async def cmd_smart_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
         notes = load_notes()
         target = next((n for n in notes if n["id"] == nid), None)
         if target is None:
-            await status.edit_text(f"❌ Заметка #{nid} не найдена.")
+            await safe_edit(status, f"❌ Заметка #{nid} не найдена.")
             return
         notes_new = [n for n in notes if n["id"] != nid]
         save_notes(notes_new)
-        await status.edit_text(
+        await safe_edit(status, 
             f"✅ Удалена заметка #{nid}\n«{target.get('text', '')[:120]}»"
         )
         return
@@ -276,7 +277,7 @@ async def cmd_smart_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_todos = todos.get(user_key, {})
         items_list = user_todos.get(list_name, []) if isinstance(user_todos, dict) else []
         if idx is None or not (0 <= idx < len(items_list)):
-            await status.edit_text(
+            await safe_edit(status, 
                 f"❌ Задача в «{list_name}»#{idx} не найдена."
             )
             return
@@ -286,12 +287,12 @@ async def cmd_smart_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = (
             removed.get("text") if isinstance(removed, dict) else str(removed)
         )
-        await status.edit_text(
+        await safe_edit(status, 
             f"✅ Удалена задача из «{list_name}»\n«{text[:120]}»"
         )
         return
 
-    await status.edit_text(f"❌ Неизвестный тип объекта: {obj_type}")
+    await safe_edit(status, f"❌ Неизвестный тип объекта: {obj_type}")
 
 
 def register(app):

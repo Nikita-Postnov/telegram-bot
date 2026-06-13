@@ -7,6 +7,7 @@ import re
 import tempfile
 import aiohttp
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import CommandHandler, ContextTypes
 
 log = logging.getLogger(__name__)
@@ -70,25 +71,25 @@ async def cmd_tts_url(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     status = await msg.reply_text("⏳ Загружаю страницу...")
     html = await _fetch_url(url)
     if not html:
-        await status.edit_text("❌ Не удалось загрузить страницу.")
+        await safe_edit(status, "❌ Не удалось загрузить страницу.")
         return
 
     text = _extract_main_text(html, url)
     if len(text) < 100:
-        await status.edit_text("❌ Не удалось извлечь текст со страницы.")
+        await safe_edit(status, "❌ Не удалось извлечь текст со страницы.")
         return
 
     # Берём только первые MAX_TTS_CHARS символов
     truncated = len(text) > MAX_TTS_CHARS
     text_for_tts = text[:MAX_TTS_CHARS]
 
-    await status.edit_text(f"🔊 Озвучиваю ({len(text_for_tts)} симв.)...")
+    await safe_edit(status, f"🔊 Озвучиваю ({len(text_for_tts)} симв.)...")
 
     # Используем _tts из существующего tts_addon
     from tts_addon import _tts
     path = await _tts(text_for_tts)
     if not path:
-        await status.edit_text("❌ Не удалось озвучить.")
+        await safe_edit(status, "❌ Не удалось озвучить.")
         return
 
     try:
@@ -99,7 +100,7 @@ async def cmd_tts_url(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await msg.reply_voice(voice=f, caption=caption)
         await status.delete()
     except Exception as e:
-        await status.edit_text(f"❌ Ошибка: {e}")
+        await safe_edit(status, f"❌ Ошибка: {e}")
     finally:
         try:
             os.unlink(path)

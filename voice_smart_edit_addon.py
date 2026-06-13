@@ -22,6 +22,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import CommandHandler, ContextTypes
 
 log = logging.getLogger(__name__)
@@ -125,13 +126,13 @@ async def cmd_smart_edit(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     db = context.application.bot_data.get("db")
     if db is None:
-        await status.edit_text("❌ База данных недоступна")
+        await safe_edit(status, "❌ База данных недоступна")
         return
 
     try:
         rows = await db.list_all_by_user(user.id)
     except Exception as e:
-        await status.edit_text(f"❌ Ошибка чтения БД: {e}")
+        await safe_edit(status, f"❌ Ошибка чтения БД: {e}")
         return
 
     items = []
@@ -151,7 +152,7 @@ async def cmd_smart_edit(update: Update, context: ContextTypes.DEFAULT_TYPE):
         })
 
     if not items:
-        await status.edit_text("Активных напоминаний нет.")
+        await safe_edit(status, "Активных напоминаний нет.")
         return
 
     decision = await _groq_decide_edit(query, items)
@@ -160,13 +161,13 @@ async def cmd_smart_edit(update: Update, context: ContextTypes.DEFAULT_TYPE):
             decision.get("none") if isinstance(decision, dict) else
             "AI не определил что изменить"
         )
-        await status.edit_text(f"❌ {reason}")
+        await safe_edit(status, f"❌ {reason}")
         return
 
     rid = decision.get("id")
     target = next((x for x in items if x["id"] == rid), None)
     if target is None:
-        await status.edit_text(f"❌ Напоминание #{rid} не найдено")
+        await safe_edit(status, f"❌ Напоминание #{rid} не найдено")
         return
 
     new_dt_str = decision.get("new_datetime")
@@ -199,7 +200,7 @@ async def cmd_smart_edit(update: Update, context: ContextTypes.DEFAULT_TYPE):
             log.warning("smart_edit update_dt error: %r", e)
 
     if not changes:
-        await status.edit_text("⚠️ AI не указал что изменить")
+        await safe_edit(status, "⚠️ AI не указал что изменить")
         return
 
     try:
@@ -209,7 +210,7 @@ async def cmd_smart_edit(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
 
     summary = "\n".join(changes)
-    await status.edit_text(
+    await safe_edit(status, 
         f"✅ Изменено напоминание #{rid}\n«{target['text'][:80]}»\n\n{summary}"
     )
 

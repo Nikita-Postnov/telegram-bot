@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from utils import safe_edit
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application, CommandHandler, ContextTypes, MessageHandler, filters,
@@ -762,7 +763,7 @@ async def cmd_place_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     msg = await update.message.reply_text(f"🔍 Ищу «{query}» через OpenStreetMap...")
     results = await nominatim_search_async(query, limit=5)
     if not results:
-        await msg.edit_text(f"❌ Ничего не найдено по запросу «{query}»")
+        await safe_edit(msg, f"❌ Ничего не найдено по запросу «{query}»")
         return
     lines = [f"📍 <b>Найдено {len(results)} мест:</b>\n"]
     for i, r in enumerate(results, 1):
@@ -771,7 +772,7 @@ async def cmd_place_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             f"   📍 {r['lat']:.4f}, {r['lon']:.4f}\n"
             f"   Сохранить: <code>/place_add имя {r['lat']:.4f},{r['lon']:.4f}</code>"
         )
-    await msg.edit_text("\n\n".join(lines), parse_mode=ParseMode.HTML)
+    await safe_edit(msg, "\n\n".join(lines), parse_mode=ParseMode.HTML)
 
 
 async def cmd_place_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

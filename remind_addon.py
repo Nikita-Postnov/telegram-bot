@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import Application, CommandHandler, ContextTypes
 from config import TZ, UTC, is_allowed, _extract_context, _user_tz, now_utc_ts, PollerWake, wake_poller
 
@@ -378,20 +379,20 @@ async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await wake_poller(context.application)
         from bot import reminder_actions_kb
         dt_display = dt_local.strftime("%d.%m.%Y %H:%M")
-        await msg.edit_text(
+        await safe_edit(msg, 
             f"Reminder created:\n{dt_display} ({user_tz.key})\n{text}",
             reply_markup=reminder_actions_kb(rid, text, include_hide=True))
     except json.JSONDecodeError:
         log.warning("remind parse failed: %s", raw_text)
         _err = "Could not parse. Try:\n/remind tomorrow at 9 call mom\n\nOr use /rem for exact format."
         try:
-            await msg.edit_text(_err)
+            await safe_edit(msg, _err)
         except Exception:
             await update.effective_message.reply_text(_err)
     except Exception as e:
         log.exception("remind error: %r", e)
         try:
-            await msg.edit_text(f"Error: {e}")
+            await safe_edit(msg, f"Error: {e}")
         except Exception:
             try:
                 await update.effective_message.reply_text(f"⚠️ {e}")

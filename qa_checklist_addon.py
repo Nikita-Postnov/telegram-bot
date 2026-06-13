@@ -14,6 +14,7 @@ import html
 import logging
 import asyncio
 from telegram import Update
+from utils import safe_edit
 from telegram.ext import ContextTypes, CommandHandler
 from groq import AsyncGroq
 
@@ -68,7 +69,7 @@ async def _run_ai(update, command, prompt, max_tokens, header):
         with open(_GROQ_KEY_PATH) as f:
             key = f.read().strip()
     except Exception:
-        await msg.edit_text("❌ Groq ключ не найден.")
+        await safe_edit(msg, "❌ Groq ключ не найден.")
         return
     client = AsyncGroq(api_key=key, timeout=20.0)
     try:
@@ -88,10 +89,10 @@ async def _run_ai(update, command, prompt, max_tokens, header):
         out = f"{header}\n\n{result}"
         if len(out) > 4000:
             out = out[:3990] + "\n…(обрезано)"
-        await msg.edit_text(out, parse_mode="HTML")
+        await safe_edit(msg, out, parse_mode="HTML")
     except Exception as e:
         log.exception("%s error: %r", command, e)
-        await msg.edit_text("❌ Ошибка генерации, попробуй ещё раз.")
+        await safe_edit(msg, "❌ Ошибка генерации, попробуй ещё раз.")
 
 
 async def cmd_checklist(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

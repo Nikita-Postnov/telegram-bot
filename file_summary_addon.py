@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from telegram import Update, Message
+from utils import safe_edit
 from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 log = logging.getLogger("file_summary")
@@ -157,7 +158,7 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         from ask_addon import _describe_photo
         photo_file_id = msg.photo[-1].file_id
         answer = await _describe_photo(photo_file_id, question, context)
-        await msg.edit_text(answer)
+        await safe_edit(msg, answer)
         return
 
     # Иначе — просто сообщаем что фото получено (без анализа — нет Vision без OpenAI)
@@ -190,7 +191,7 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             tmp_path = tmp.name
         tg_file = await context.bot.get_file(doc.file_id)
         await tg_file.download_to_drive(tmp_path)
-        await msg.edit_text(f"📅 Импортирую дни рождения из {filename}...")
+        await safe_edit(msg, f"📅 Импортирую дни рождения из {filename}...")
         await _import_ics_birthdays(tmp_path, update, context)
         try:
             os.unlink(tmp_path)
@@ -224,18 +225,18 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await tg_file.download_to_drive(tmp_path)
 
         # Извлекаем текст
-        await msg.edit_text(f"📎 Извлекаю текст из {filename}...")
+        await safe_edit(msg, f"📎 Извлекаю текст из {filename}...")
         text = extract_text_from_file(tmp_path, filename)
 
         if not text:
-            await msg.edit_text(
+            await safe_edit(msg, 
                 f"📎 Файл {filename} получен, но текст извлечь не удалось.\n"
                 f"Возможно файл пустой или повреждён."
             )
             return
 
         char_count = len(text)
-        await msg.edit_text(f"🤖 Анализирую {filename} ({char_count} символов)...")
+        await safe_edit(msg, f"🤖 Анализирую {filename} ({char_count} символов)...")
 
         # Отправляем в AI
         summary = await _summarize_with_ai(text, filename, context)
@@ -243,14 +244,14 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if len(out) > 4000:
             out = out[:4000] + "\u2026"
         try:
-            await msg.edit_text(out)
+            await safe_edit(msg, out)
         except Exception:
             await update.message.reply_text(out)
     except Exception as e:
         log.exception("on_document error: %r", e)
         _err = f"\u274c Ошибка при обработке файла: {e}"
         try:
-            await msg.edit_text(_err)
+            await safe_edit(msg, _err)
         except Exception:
             try:
                 await update.message.reply_text(_err)

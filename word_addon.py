@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from utils import safe_edit
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 from config import TZ, is_allowed
@@ -108,20 +109,20 @@ async def cmd_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     msg = await update.message.reply_text("🔍 Проверяю слово...")
-    await msg.edit_text(f"📖 Ищу значение «{word}»...")
+    await safe_edit(msg, f"📖 Ищу значение «{word}»...")
 
     try:
         data = await _explain_word(word)
     except Exception as e:
         log.exception("word explain error: %r", e)
-        await msg.edit_text(f"❌ Не удалось получить объяснение: {e}")
+        await safe_edit(msg, f"❌ Не удалось получить объяснение: {e}")
         return
 
     # Сохраняем в словарь (без дублей)
     words = _load()
     existing = next((w for w in words if w["word"].lower() == word.lower()), None)
     if existing:
-        await msg.edit_text(
+        await safe_edit(msg, 
             _fmt_word(existing) + "\n\n⚠️ Слово уже есть в словаре.",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([[
@@ -149,7 +150,7 @@ async def cmd_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         InlineKeyboardButton("🎯 Тест", callback_data=f"word_quiz_one:{word}"),
     ]])
 
-    await msg.edit_text(text, parse_mode="Markdown", reply_markup=kb)
+    await safe_edit(msg, text, parse_mode="Markdown", reply_markup=kb)
     log.info("word | user=%s word=%s action=%s", user_id, word, action)
 
 
@@ -394,11 +395,11 @@ async def cmd_spell(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 reply += "\n\nВарианты:\n" + "\n".join("• " + v for v in variants)
             if comment:
                 reply += "\n\n_" + comment + "_"
-        await msg.edit_text(reply, parse_mode="Markdown")
+        await safe_edit(msg, reply, parse_mode="Markdown")
     except Exception as e:
         log.exception("spell error: %r", e)
-        await msg.edit_text("❌ Ошибка: " + str(e))
-        await msg.edit_text("❌ Ошибка: " + str(e))
+        await safe_edit(msg, "❌ Ошибка: " + str(e))
+        await safe_edit(msg, "❌ Ошибка: " + str(e))
 
 # ── Регистрация ───────────────────────────────────────────────────────────────
 
