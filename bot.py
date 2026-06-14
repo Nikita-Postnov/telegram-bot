@@ -353,6 +353,8 @@ def build_app(token: str) -> Application:
     app.add_handler(CommandHandler("app", cmd_app))
     from dump_addon import cmd_dump
     app.add_handler(CommandHandler("dump", cmd_dump))
+    from work_addon import cmd_work
+    app.add_handler(CommandHandler("work", cmd_work))
     app.add_handler(CommandHandler("dash", cmd_dash))
     app.add_handler(CommandHandler("ping_bot", cmd_ping))
     app.add_handler(CommandHandler("ping_meet", cmd_ping_meet))
