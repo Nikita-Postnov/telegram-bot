@@ -351,6 +351,8 @@ def build_app(token: str) -> Application:
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CallbackQueryHandler(cb_help_page, pattern=r"^help_page:"), group=-1)
     app.add_handler(CommandHandler("app", cmd_app))
+    from dump_addon import cmd_dump
+    app.add_handler(CommandHandler("dump", cmd_dump))
     app.add_handler(CommandHandler("dash", cmd_dash))
     app.add_handler(CommandHandler("ping_bot", cmd_ping))
     app.add_handler(CommandHandler("ping_meet", cmd_ping_meet))
