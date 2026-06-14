@@ -448,6 +448,17 @@ def _parse_natural_regex(
         if RE_MONTH_UNIT_RU.match(args[1]) or RE_MONTH_UNIT_EN.match(args[1]):
             return _finalize(now_local + timedelta(days=30), args[2:])
 
+        # через секунду/минуту/час/день без числа = 1 единица (NEW)
+        _u1 = args[1].lower()
+        if _u1.startswith("секунд") or _u1.startswith("sec"):
+            return _finalize(now_local + timedelta(seconds=1), args[2:])
+        if _u1.startswith("минут") or _u1.startswith("min"):
+            return _finalize(now_local + timedelta(minutes=1), args[2:])
+        if _u1.startswith("час") or _u1.startswith("hour"):
+            return _finalize(now_local + timedelta(hours=1), args[2:])
+        if _u1.startswith("ден") or _u1.startswith("дн") or _u1.startswith("сут") or _u1.startswith("day"):
+            return _finalize(now_local + timedelta(days=1), args[2:])
+
     # через/in N единиц text
     if len(args) >= 3 and (RE_IN_ENG.match(args[0]) or RE_IN_RU.match(args[0])):
         n = int(args[1])
