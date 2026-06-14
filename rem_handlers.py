@@ -617,11 +617,17 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await wake_poller(context.application)
     import undo_addon
     undo_addon.record(ctx.user_id, "rem_create", {"id": rid, "chat_id": ctx.chat_id}, f"#{rid}: {final_text[:50]}")
-    await send_to_context(
+    _card_msg = await send_to_context(
         update, context,
         f"✅  Напоминание на {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key}):\n{final_text}\n\nID: {rid}" + _dup_warn,
         reply_markup=reminder_actions_kb(rid, final_text, include_hide=True),
     )
+    try:
+        _cmd_mid = update.effective_message.message_id if update.effective_message else None
+        _card_mid = _card_msg.message_id if _card_msg else None
+        await db.set_reminder_msg_ids(rid, _cmd_mid, _card_mid)
+    except Exception as _e:
+        logging.warning("set_reminder_msg_ids failed | rid=%s err=%r", rid, _e)
     await try_delete_user_command(update, context)
 
 
