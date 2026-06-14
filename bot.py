@@ -355,6 +355,9 @@ def build_app(token: str) -> Application:
     app.add_handler(CommandHandler("dump", cmd_dump))
     from work_addon import cmd_work
     app.add_handler(CommandHandler("work", cmd_work))
+    from work_addon import cb_work_glossary, on_work_reply
+    app.add_handler(CallbackQueryHandler(cb_work_glossary, pattern=r"^work_glossary"), group=-1)
+    app.add_handler(MessageHandler(filters.REPLY & filters.TEXT & ~filters.COMMAND, on_work_reply), group=-2)
     app.add_handler(CommandHandler("dash", cmd_dash))
     app.add_handler(CommandHandler("ping_bot", cmd_ping))
     app.add_handler(CommandHandler("ping_meet", cmd_ping_meet))
