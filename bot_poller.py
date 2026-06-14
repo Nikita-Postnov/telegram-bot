@@ -120,6 +120,15 @@ async def poller(app: Application) -> None:
                     except Exception as e:
                         logging.exception("send error | id=%s chat_id=%s err=%r", r.id, r.chat_id, e)
 
+                    # Удаляем команду и карточку-подтверждение (только одноразовые)
+                    if r.kind == KIND_ONCE:
+                        for _mid in (getattr(r, "cmd_msg_id", None), getattr(r, "card_msg_id", None)):
+                            if _mid:
+                                try:
+                                    await bot.delete_message(chat_id=r.chat_id, message_id=_mid)
+                                except Exception as _de:
+                                    logging.debug("cleanup delete failed | id=%s mid=%s err=%r", r.id, _mid, _de)
+
                     # Reschedule
                     try:
                         user_tz_key = app.bot_data.get("user_tz", {}).get(r.user_id, DEFAULT_TZ_KEY)

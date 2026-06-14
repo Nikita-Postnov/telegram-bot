@@ -46,11 +46,11 @@ async def send_to_context(
     *,
     md: bool = False,
     reply_markup: Optional[InlineKeyboardMarkup] = None,
-) -> None:
+) -> Optional[Message]:
     chat = update.effective_chat
     if chat is None:
-        return
-    await context.bot.send_message(
+        return None
+    return await context.bot.send_message(
         chat_id=chat.id,
         text=text,
         message_thread_id=thread_id_from_update(update),

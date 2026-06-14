@@ -44,6 +44,8 @@ class ReminderRow:
     not_before_local_hhmm: Optional[str] = None
     not_after_local_hhmm: Optional[str] = None
     checklist: Optional[str] = None
+    cmd_msg_id: Optional[int] = None
+    card_msg_id: Optional[int] = None
 
 
 class Db:
@@ -111,6 +113,8 @@ class Db:
             not_before_local_hhmm=str(r["not_before_local_hhmm"]) if "not_before_local_hhmm" in keys and r["not_before_local_hhmm"] is not None else None,
             not_after_local_hhmm=str(r["not_after_local_hhmm"]) if "not_after_local_hhmm" in keys and r["not_after_local_hhmm"] is not None else None,
             checklist=str(r["checklist"]) if "checklist" in keys and r["checklist"] is not None else None,
+            cmd_msg_id=int(r["cmd_msg_id"]) if "cmd_msg_id" in keys and r["cmd_msg_id"] is not None else None,
+            card_msg_id=int(r["card_msg_id"]) if "card_msg_id" in keys and r["card_msg_id"] is not None else None,
         )
 
     def _exec_fetchall(self, sql: str, params: tuple) -> list:
@@ -651,6 +655,15 @@ class Db:
         await self._update(
             "UPDATE reminders SET checklist = ? WHERE id = ?;",
             (checklist_json, reminder_id),
+        )
+
+    async def set_reminder_msg_ids(
+        self, reminder_id: int,
+        cmd_msg_id: Optional[int], card_msg_id: Optional[int],
+    ) -> None:
+        await self._update(
+            "UPDATE reminders SET cmd_msg_id = ?, card_msg_id = ? WHERE id = ?;",
+            (cmd_msg_id, card_msg_id, reminder_id),
         )
 
     async def update_text_by_id_for_user(
