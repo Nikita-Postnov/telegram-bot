@@ -189,6 +189,9 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     raw = (update.message.text or "")
     _parts = raw.split(None, 1)  # отделяем /note, сохраняя переносы в теле
     text = _parts[1].strip() if len(_parts) > 1 else ""
+    # Голосовой путь: у voice-сообщения message.text пуст, текст в context.args
+    if not text and getattr(context, "args", None):
+        text = " ".join(context.args).strip()
 
     # Если нет аргументов но есть reply — берём текст из него
     if not text and update.message.reply_to_message:
@@ -655,6 +658,9 @@ async def _send_notes_page(update, context, page=0, tag_filter=None, edit=False)
         return
     pinned = [n for n in notes if n.get("pinned")]
     unpinned = [n for n in notes if not n.get("pinned")]
+    # Новые сверху (по id убыв.); пиннутые остаются над остальными
+    pinned.sort(key=lambda n: n.get("id", 0), reverse=True)
+    unpinned.sort(key=lambda n: n.get("id", 0), reverse=True)
     sorted_notes = pinned + unpinned
     total = len(sorted_notes)
     total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
