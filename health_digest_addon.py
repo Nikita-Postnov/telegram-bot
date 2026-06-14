@@ -180,7 +180,84 @@ async def _health_loop(app: Application) -> None:
         await asyncio.sleep(30)
 
 
+_WD_NAMES = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+_WD_SHORT = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+
+
+def _wd_name(i):
+    try:
+        return _WD_NAMES[int(i)].capitalize()
+    except Exception:
+        return "?"
+
+
+def _parse_wd(s):
+    s = s.strip().lower()
+    if s in _WD_SHORT:
+        return _WD_SHORT.index(s)
+    for i, n in enumerate(_WD_NAMES):
+        if len(s) >= 2 and n.startswith(s):
+            return i
+    if s.isdigit() and 1 <= int(s) <= 7:
+        return int(s) - 1
+    return None
+
+
+async def cmd_health_on(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    cfg = _load_cfg(); cfg["enabled"] = True; _save_cfg(cfg)
+    await update.message.reply_text("\u2705 Health-дайджест включён.")
+
+
+async def cmd_health_off(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    cfg = _load_cfg(); cfg["enabled"] = False; _save_cfg(cfg)
+    await update.message.reply_text("\u23f8\ufe0f Health-дайджест выключен.")
+
+
+async def cmd_health_when(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    args = context.args or []
+    if not args:
+        await update.message.reply_text("Использование: /health_when Пн 09:00\nДни: пн вт ср чт пт сб вс")
+        return
+    cfg = _load_cfg(); changed = []
+    for a in args:
+        if ":" in a:
+            try:
+                hh, mm = map(int, a.split(":"))
+                if 0 <= hh <= 23 and 0 <= mm <= 59:
+                    cfg["time"] = f"{hh}:{mm:02d}"; changed.append("время")
+            except Exception:
+                pass
+        else:
+            wd = _parse_wd(a)
+            if wd is not None:
+                cfg["weekday"] = wd; changed.append("день")
+    if not changed:
+        await update.message.reply_text("Не понял. Пример: /health_when Пн 09:00")
+        return
+    cfg["last_sent"] = ""
+    _save_cfg(cfg)
+    await update.message.reply_text(f"\U0001f4c5 Расписание: {_wd_name(cfg['weekday'])} {cfg['time']}.")
+
+
+async def cmd_health_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    cfg = _load_cfg()
+    state = "\U0001f7e2 вкл" if cfg.get("enabled", True) else "\U0001f534 выкл"
+    thr = cfg.get("thread_id") or "\u2014"
+    last = cfg.get("last_sent") or "ещё не было"
+    lines = [
+        f"\U0001f4ca Health-дайджест: {state}",
+        f"\U0001f4c5 Когда: {_wd_name(cfg.get('weekday', 0))} {cfg.get('time', '9:00')}",
+        f"\U0001f4cd Чат: {cfg.get('chat_id')} / тема {thr}",
+        f"\U0001f553 Последний автопост: {last}",
+    ]
+    await update.message.reply_text("\n".join(lines))
+
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("health", cmd_health))
+    app.add_handler(CommandHandler("health_on", cmd_health_on))
+    app.add_handler(CommandHandler("health_off", cmd_health_off))
+    app.add_handler(CommandHandler("health_when", cmd_health_when))
+    app.add_handler(CommandHandler("health_status", cmd_health_status))
     app.bot_data["health_task"] = asyncio.create_task(_health_loop(app))
     log.info("health_digest_addon | registered: /health + weekly loop")

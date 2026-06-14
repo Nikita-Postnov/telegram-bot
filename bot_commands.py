@@ -427,6 +427,9 @@ def _build_help_pages() -> list:
         "/digest_status — текущие настройки",
         "/digest_city Ногинск — город прогноза погоды",
         "/health — health-дайджест: боты, CPU, RAM, диск за 7д (авто: Пн 09:00)",
+        "/health_on /health_off — вкл/выкл авто",
+        "/health_when Пн 09:00 — расписание автопоста",
+        "/health_status — настройки health",
     ])
     part4 = "\n".join([
         "━━━ 🌤 Погода и курсы ━━━",
