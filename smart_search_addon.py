@@ -336,6 +336,38 @@ def remove_from_search_index(kind: str, ref_id) -> None:
 # ─── /FTS5 ───
 
 
+def _note_open_kb(note_ids):
+    """Кнопки «📖 <текст заметки>» -> callback note_open:ID. Подписи из notes.json."""
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    import json as _json
+    from pathlib import Path as _Path
+    _texts = {}
+    try:
+        _data = _json.loads(_Path("/root/telegram_bot/Data/notes.json").read_text(encoding="utf-8"))
+        for _n in _data:
+            _texts[_n.get("id")] = _n.get("text", "")
+    except Exception:
+        pass
+    rows = []
+    seen = set()
+    for nid in (note_ids or []):
+        try:
+            nid = int(nid)
+        except (TypeError, ValueError):
+            continue
+        if nid in seen:
+            continue
+        seen.add(nid)
+        label = " ".join((_texts.get(nid) or "").split())
+        if len(label) > 30:
+            label = label[:29] + "…"
+        cap = ("📖 " + label) if label else ("📖 Открыть #%d" % nid)
+        rows.append([InlineKeyboardButton(cap, callback_data="note_open:%d" % nid)])
+        if len(rows) >= 8:
+            break
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
 async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
     if not is_allowed(user_id, context.bot_data):
@@ -362,7 +394,8 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             ai_flag = "--ai" in (context.args or [])
             if not ai_flag:
                 # Достаточно FTS5
-                await safe_edit(msg, _format_fts_results(fts_results, query))
+                _kb = _note_open_kb([r.get("ref_id") for r in fts_results if r.get("kind") == "note"])
+                await safe_edit(msg, _format_fts_results(fts_results, query), reply_markup=_kb)
                 return
         else:
             log.info("FTS5 no results for %r, falling back to AI", query)
@@ -385,8 +418,8 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         prompt = (
             f"Пользователь ищет: «{query}»\n\n"
             f"Вот все его данные:\n{all_text}\n\n"
-            f"Найди все записи которые соответствуют запросу по смыслу — "
-            f"не только точное совпадение слов но и синонимы, связанные понятия, контекст.\n"
+            f"Найди записи, которые ДЕЙСТВИТЕЛЬНО про «{query}»: прямое совпадение слова, синонимы или явно та же тема.\n"
+            f"НЕ включай надуманную связь: если совпадение объясняется через «может быть связано», «в контексте», «где может находиться/храниться» — это НЕ совпадение, пропусти. Лучше вернуть меньше, но точно.\n"
             f"Верни список найденных записей в формате:\n"
             f"[тип:id] текст — причина совпадения\n\n"
             f"Если ничего не найдено — напиши 'Ничего не найдено'.\n"
@@ -401,13 +434,15 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             temperature=0.1,
         )
         result = response.choices[0].message.content.strip()
-        await safe_edit(msg, _format_ai_results(result, query))
+        _kb = _note_open_kb(_re.findall(r"\[note:(\d+)\]", result))
+        await safe_edit(msg, _format_ai_results(result, query), reply_markup=_kb)
         return
     except Exception as e:
         log.warning("AI search failed, falling back to local: %r", e)
     # Fallback
     results = _local_search(data, query)
-    await safe_edit(msg, _format_results(results, query))
+    _kb = _note_open_kb([n.get("id") for n in results.get("note", [])])
+    await safe_edit(msg, _format_results(results, query), reply_markup=_kb)
 
 
 

@@ -216,6 +216,10 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     }
     notes.append(note)
     _save(notes)
+    try:
+        reindex_search_one("note", note["id"], user_id, text)
+    except Exception as e:
+        log.warning("note reindex on create failed: %r", e)
     import undo_addon
     undo_addon.record(user_id, "note_create", {"id": note["id"]}, f"Заметка #{note['id']}: {text[:40]}")
 
