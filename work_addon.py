@@ -25,6 +25,14 @@ _SYSTEM = (
     "трактуй их в значении платёжной/POS/эквайринговой сферы, а не общего IT. "
     "Отвечай по-русски, ясно и практично, с конкретикой для специалиста. "
     "Если чего-то точно не знаешь — скажи прямо, не выдумывай.\n\n"
+    "Давай точный ответ с первого раза — пользователь не должен тебя поправлять. "
+    "Если пользователь возражает или «поправляет» — НЕ соглашайся автоматически. "
+    "Оцени правку по существу: если он прав — подтверди коротко, по делу; "
+    "если он ошибается — вежливо, но прямо скажи, что это не так, и объясни почему. "
+    "Не подыгрывай и не пиши угодливых фраз («Спасибо за исправление», "
+    "«Вы абсолютно правы», «Извините за ошибку») — только факты. "
+    "Лучше честно сказать «не уверен, нужно свериться с первоисточником», "
+    "чем выдать неверное или поддакнуть.\n\n"
     "В конце ответа добавь строку «📚 Опора:» — назови релевантный стандарт/спецификацию/"
     "первоисточник темы (например EMV, PCI DSS, ISO 8583, ISO 20022, документация платёжной "
     "системы/НСПК, ГОСТ, документация вендора терминала). НЕ выдумывай ссылки и URL — у тебя "
@@ -182,4 +190,108 @@ async def cb_work_glossary(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     except Exception as e:
         logger.exception("glossary save error: %r", e)
         await query.answer("❌ Не удалось сохранить", show_alert=True)
+    raise ApplicationHandlerStop
+
+
+# ---------------------------------------------------------------------------
+# /glossary — список сохранённых терминов (#глоссарий) с пагинацией
+# ---------------------------------------------------------------------------
+_GLOSS_PER_PAGE = 8
+
+
+def _gloss_items():
+    from notes_addon import _load
+    notes = _load()
+    items = [n for n in notes if "глоссарий" in (n.get("tags") or [])]
+    items.sort(key=lambda n: n.get("id", 0), reverse=True)
+    return items
+
+
+def _term_label(note: dict) -> str:
+    text = (note.get("text") or "").strip()
+    line = ""
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if ln:
+            line = ln
+            break
+    line = line.lstrip("❓").strip()
+    line = re.sub(
+        r"^(что такое|что значит|расскажи про|расскажи о|объясни|опиши)\s+",
+        "", line, flags=re.I,
+    ).strip()
+    line = line.rstrip("?.!").strip()
+    if len(line) > 38:
+        line = line[:37].rstrip() + "…"
+    return line or f"#{note.get('id', '?')}"
+
+
+def _gloss_page_kb(items, page: int):
+    total = max(1, (len(items) + _GLOSS_PER_PAGE - 1) // _GLOSS_PER_PAGE)
+    page = max(0, min(page, total - 1))
+    start = page * _GLOSS_PER_PAGE
+    chunk = items[start:start + _GLOSS_PER_PAGE]
+    rows = [
+        [InlineKeyboardButton(f"📖 {_term_label(n)}", callback_data=f"note_open:{n['id']}")]
+        for n in chunk
+    ]
+    if total > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("◀", callback_data=f"gloss_page:{page-1}"))
+        nav.append(InlineKeyboardButton(f"{page+1}/{total}", callback_data="gloss_page:noop"))
+        if page < total - 1:
+            nav.append(InlineKeyboardButton("▶", callback_data=f"gloss_page:{page+1}"))
+        rows.append(nav)
+    return InlineKeyboardMarkup(rows), total
+
+
+async def cmd_glossary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg = update.message
+    if not msg:
+        return
+    from config import is_allowed
+    if not is_allowed(update.effective_user.id, context.bot_data):
+        return
+    items = _gloss_items()
+    if not items:
+        await msg.reply_text(
+            "📚 Глоссарий пуст.\n"
+            "Задай вопрос через /work и нажми «📌 В глоссарий» под ответом — "
+            "термин попадёт сюда и в поиск."
+        )
+        return
+    kb, total = _gloss_page_kb(items, 0)
+    await msg.reply_text(
+        f"📚 Глоссарий — {len(items)} терминов (стр. 1/{total}):",
+        reply_markup=kb,
+    )
+
+
+async def cb_gloss_page(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if not query:
+        return
+    data = query.data or ""
+    if data.endswith("noop"):
+        await query.answer()
+        raise ApplicationHandlerStop
+    try:
+        page = int(data.split(":", 1)[1])
+    except Exception:
+        page = 0
+    items = _gloss_items()
+    if not items:
+        await query.answer("Глоссарий пуст", show_alert=True)
+        raise ApplicationHandlerStop
+    kb, total = _gloss_page_kb(items, page)
+    page = max(0, min(page, total - 1))
+    try:
+        await query.edit_message_text(
+            f"📚 Глоссарий — {len(items)} терминов (стр. {page+1}/{total}):",
+            reply_markup=kb,
+        )
+    except Exception:
+        pass
+    await query.answer()
     raise ApplicationHandlerStop
