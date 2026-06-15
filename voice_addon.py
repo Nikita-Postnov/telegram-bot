@@ -53,6 +53,7 @@ def _get_voice_prompt() -> str:
 
 VOICE_COMMAND_TRIGGERS = {
     r"^(разбери|раскидай|разложи|дамп|брейндамп)\b": "/dump",
+    r"^(глоссари[йя]|покажи (глоссарий|термины))\b": "/glossary",
     # Напоминания
     r"^(напомни|напомню|напомнить|напоминание|помни|помню|remind|reminder)\b": "/rem",
     r"^(список напоминан\w*|покажи напоминан\w*|мои напоминан\w*|что у меня запланировано|что мне напомнить|list)\b": "/list",
@@ -209,7 +210,7 @@ def _detect_command(text: str) -> Optional[str]:
             "удали", "отмени", "убери",
             "рассчитай", "посчитай", "вычисли",
             "покажи", "покажу", "показать",
-            "разбери", "раскидай", "разложи", "дамп",
+            "разбери", "раскидай", "разложи", "дамп", "глоссарий",
         )
         if not _first_word.startswith(_explicit_starts):
             return None  # → пойдёт в AI-роутер
@@ -775,6 +776,7 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             COMMAND_MAP = {
                 "rem": ("bot", "cmd_rem"),
                 "dump": ("dump_addon", "cmd_dump"),
+                "glossary": ("work_addon", "cmd_glossary"),
                 "remind": ("remind_addon", "cmd_remind"),
                 "note": ("notes_addon", "cmd_note"),
                 "digest": ("digest_addon", "cmd_digest"),
@@ -903,6 +905,7 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 COMMAND_MAP_AI = {
                     "rem": ("bot", "cmd_rem"),
                 "dump": ("dump_addon", "cmd_dump"),
+                "glossary": ("work_addon", "cmd_glossary"),
                     "remind": ("remind_addon", "cmd_remind"),
                     "note": ("notes_addon", "cmd_note"),
                     "digest": ("digest_addon", "cmd_digest"),
