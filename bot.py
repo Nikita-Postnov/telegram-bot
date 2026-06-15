@@ -361,6 +361,9 @@ def build_app(token: str) -> Application:
     from work_addon import cmd_glossary, cb_gloss_page
     app.add_handler(CommandHandler("glossary", cmd_glossary))
     app.add_handler(CallbackQueryHandler(cb_gloss_page, pattern=r"^gloss_page:"), group=-1)
+    from dl_addon import cmd_dl, cb_dl_audio
+    app.add_handler(CommandHandler("dl", cmd_dl))
+    app.add_handler(CallbackQueryHandler(cb_dl_audio, pattern=r"^dla:"), group=-1)
     app.add_handler(CommandHandler("dash", cmd_dash))
     app.add_handler(CommandHandler("ping_bot", cmd_ping))
     app.add_handler(CommandHandler("ping_meet", cmd_ping_meet))
