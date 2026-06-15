@@ -13,11 +13,17 @@ from telegram.ext import ContextTypes
 logger = logging.getLogger("dl_addon")
 
 _YTDLP = "/root/telegram_bot/venv/bin/yt-dlp"
-_TG_LIMIT = 50 * 1024 * 1024          # лимит Bot API на отправку
-_MAX_FILESIZE = "49M"                  # отсечка для yt-dlp
-_DL_TIMEOUT = 240                      # сек на скачивание
+_TG_LIMIT = 50 * 1024 * 1024
+_MAX_FILESIZE = "49M"
+_DL_TIMEOUT = 240
 _URL_RE = re.compile(r"https?://\S+")
 _AUDIO_WORDS = {"audio", "mp3", "звук", "аудио"}
+
+# Клиенты YouTube для ПОВТОРНОЙ попытки, если сервер ловит anti-bot.
+# yt-dlp перебирает их по порядку. Гонка YouTube↔yt-dlp быстрая — если перестанет
+# помогать, обнови yt-dlp и/или поменяй список (tv / web_safari / mweb / ios / android).
+_YT_PLAYER_CLIENT = "tv,web_safari,mweb"
+_BOTCHECK_MARKERS = ("sign in to confirm", "not a bot", "confirm you", "login required", "cookies")
 
 try:
     from proxy_config import PROXY_URL
@@ -30,41 +36,66 @@ def _extract_url(text: str) -> str:
     return m.group(0).rstrip(").,>]") if m else ""
 
 
-def _ydl_args(url: str, audio: bool, outtmpl: str) -> list:
+def _is_youtube(url: str) -> bool:
+    return bool(re.search(r"(youtube\.com|youtu\.be)", url or "", re.I))
+
+
+def _ydl_args(url: str, audio: bool, outtmpl: str, yt_client: str = "") -> list:
     base = [_YTDLP, "--no-playlist", "--no-progress", "--quiet", "--no-warnings",
             "--socket-timeout", "30", "--max-filesize", _MAX_FILESIZE, "-o", outtmpl]
     if PROXY_URL:
         base += ["--proxy", PROXY_URL]
+    if yt_client:
+        base += ["--extractor-args", f"youtube:player_client={yt_client}"]
     if audio:
         base += ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "5"]
     else:
-        base += ["-f", "bv*[height<=720]+ba/b[height<=720]/b",
-                 "--merge-output-format", "mp4"]
+        base += ["-f", "bv*[height<=720]+ba/b[height<=720]/b", "--merge-output-format", "mp4"]
     base.append(url)
     return base
+
+
+async def _run(args: list):
+    """Возвращает (returncode|None, stderr_bytes). None = таймаут."""
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=_DL_TIMEOUT)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return None, b"timeout"
+    return proc.returncode, (stderr or b"")
 
 
 async def _download(url: str, audio: bool):
     tmp = tempfile.mkdtemp(prefix="dl_")
     outtmpl = os.path.join(tmp, "%(title).80s.%(ext)s")
-    args = _ydl_args(url, audio, outtmpl)
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        try:
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=_DL_TIMEOUT)
-        except asyncio.TimeoutError:
-            proc.kill()
+        rc, stderr = await _run(_ydl_args(url, audio, outtmpl))
+        # ретрай только для YouTube и только при признаках anti-bot
+        if rc not in (0, None) and _is_youtube(url):
+            low = stderr.decode("utf-8", "replace").lower()
+            if any(m in low for m in _BOTCHECK_MARKERS):
+                logger.info("dl: youtube anti-bot, retry player_client=%s", _YT_PLAYER_CLIENT)
+                for p in Path(tmp).glob("*"):
+                    try:
+                        p.unlink()
+                    except Exception:
+                        pass
+                rc, stderr = await _run(_ydl_args(url, audio, outtmpl, yt_client=_YT_PLAYER_CLIENT))
+        if rc is None:
             shutil.rmtree(tmp, ignore_errors=True)
             return None, "⏳ Таймаут скачивания."
-        if proc.returncode != 0:
-            err = (stderr or b"").decode("utf-8", "replace")
+        if rc != 0:
+            err = stderr.decode("utf-8", "replace")
             shutil.rmtree(tmp, ignore_errors=True)
             low = err.lower()
             if "max-filesize" in low or "larger than" in low:
                 return None, "📦 Файл больше 49 МБ — Telegram не пропустит. Попробуй 🎧 звук."
             if "unsupported url" in low or "no video" in low:
                 return None, "🤷 Не распознал ссылку (источник не поддерживается)."
+            if any(m in low for m in _BOTCHECK_MARKERS):
+                return None, "🔒 YouTube требует вход/каптчу для этого IP. Обнови yt-dlp или добавь куки."
             short = err.strip().splitlines()[-1] if err.strip() else "ошибка yt-dlp"
             return None, f"❌ {short[:250]}"
         files = [p for p in Path(tmp).iterdir() if p.is_file()]
