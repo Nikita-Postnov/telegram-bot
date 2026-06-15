@@ -1,4 +1,4 @@
-# dl_addon.py — /dl <url>: скачать медиа по ссылке (yt-dlp через SOCKS) и отдать в чат
+# dl_addon.py — /dl <url>: скачать медиа (видео/аудио/фото) по ссылке и отдать в чат
 import asyncio
 import logging
 import os
@@ -14,14 +14,14 @@ logger = logging.getLogger("dl_addon")
 
 _YTDLP = "/root/telegram_bot/venv/bin/yt-dlp"
 _TG_LIMIT = 50 * 1024 * 1024
+_PHOTO_LIMIT = 10 * 1024 * 1024
 _MAX_FILESIZE = "49M"
 _DL_TIMEOUT = 240
 _URL_RE = re.compile(r"https?://\S+")
 _AUDIO_WORDS = {"audio", "mp3", "звук", "аудио"}
+_IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tiff")
+_VIDEO_HEIGHTS = (720, 480, 360)   # тиерный подбор под лимит 50 МБ
 
-# Клиенты YouTube для ПОВТОРНОЙ попытки, если сервер ловит anti-bot.
-# yt-dlp перебирает их по порядку. Гонка YouTube↔yt-dlp быстрая — если перестанет
-# помогать, обнови yt-dlp и/или поменяй список (tv / web_safari / mweb / ios / android).
 _YT_PLAYER_CLIENT = "tv,web_safari,mweb"
 _BOTCHECK_MARKERS = ("sign in to confirm", "not a bot", "confirm you", "login required", "cookies")
 
@@ -40,7 +40,16 @@ def _is_youtube(url: str) -> bool:
     return bool(re.search(r"(youtube\.com|youtu\.be)", url or "", re.I))
 
 
-def _ydl_args(url: str, audio: bool, outtmpl: str, yt_client: str = "") -> list:
+def _looks_like_image(url: str) -> bool:
+    return url.split("?", 1)[0].lower().endswith(_IMG_EXT)
+
+
+def _ext_from_ctype(ctype: str) -> str:
+    return {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
+            "image/gif": "gif", "image/bmp": "bmp"}.get(ctype.split(";")[0].strip(), "")
+
+
+def _ydl_args(url: str, audio: bool, outtmpl: str, yt_client: str = "", height: int = 720) -> list:
     base = [_YTDLP, "--no-playlist", "--no-progress", "--quiet", "--no-warnings",
             "--socket-timeout", "30", "--max-filesize", _MAX_FILESIZE, "-o", outtmpl]
     if PROXY_URL:
@@ -50,13 +59,13 @@ def _ydl_args(url: str, audio: bool, outtmpl: str, yt_client: str = "") -> list:
     if audio:
         base += ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "5"]
     else:
-        base += ["-f", "bv*[height<=720]+ba/b[height<=720]/b", "--merge-output-format", "mp4"]
+        base += ["-f", f"bv*[height<={height}]+ba/b[height<={height}]/b",
+                 "--merge-output-format", "mp4"]
     base.append(url)
     return base
 
 
 async def _run(args: list):
-    """Возвращает (returncode|None, stderr_bytes). None = таймаут."""
     proc = await asyncio.create_subprocess_exec(
         *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
@@ -67,51 +76,115 @@ async def _run(args: list):
     return proc.returncode, (stderr or b"")
 
 
-async def _download(url: str, audio: bool):
+async def _attempt(url: str, audio: bool, tmp: str, outtmpl: str, height: int):
+    """Одна попытка yt-dlp. Возвращает (path|None, err|None, too_big)."""
+    rc, stderr = await _run(_ydl_args(url, audio, outtmpl, height=height))
+    if rc not in (0, None) and _is_youtube(url):
+        low = stderr.decode("utf-8", "replace").lower()
+        if any(m in low for m in _BOTCHECK_MARKERS):
+            logger.info("dl: youtube anti-bot, retry player_client=%s", _YT_PLAYER_CLIENT)
+            for p in Path(tmp).glob("*"):
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+            rc, stderr = await _run(
+                _ydl_args(url, audio, outtmpl, yt_client=_YT_PLAYER_CLIENT, height=height))
+    if rc is None:
+        return None, "⏳ Таймаут скачивания.", False
+    if rc != 0:
+        err = stderr.decode("utf-8", "replace")
+        low = err.lower()
+        if "max-filesize" in low or "larger than" in low:
+            return None, None, True
+        if "unsupported url" in low or "no video" in low:
+            return None, "🤷 Не распознал ссылку (источник не поддерживается).", False
+        if any(m in low for m in _BOTCHECK_MARKERS):
+            return None, "🔒 YouTube требует вход/каптчу для этого IP. Обнови yt-dlp или добавь куки.", False
+        short = err.strip().splitlines()[-1] if err.strip() else "ошибка yt-dlp"
+        return None, f"❌ {short[:250]}", False
+    files = [p for p in Path(tmp).iterdir() if p.is_file()]
+    if not files:
+        return None, "❌ Файл не скачался.", False
+    path = max(files, key=lambda p: p.stat().st_size)
+    if path.stat().st_size > _TG_LIMIT:
+        return None, None, True
+    return str(path), None, False
+
+
+async def _download(url: str, audio: bool, status=None):
     tmp = tempfile.mkdtemp(prefix="dl_")
     outtmpl = os.path.join(tmp, "%(title).80s.%(ext)s")
     try:
-        rc, stderr = await _run(_ydl_args(url, audio, outtmpl))
-        # ретрай только для YouTube и только при признаках anti-bot
-        if rc not in (0, None) and _is_youtube(url):
-            low = stderr.decode("utf-8", "replace").lower()
-            if any(m in low for m in _BOTCHECK_MARKERS):
-                logger.info("dl: youtube anti-bot, retry player_client=%s", _YT_PLAYER_CLIENT)
+        if audio:
+            path, err, _too = await _attempt(url, True, tmp, outtmpl, 0)
+            if path:
+                return path, None
+            shutil.rmtree(tmp, ignore_errors=True)
+            return None, err or "📦 Аудио больше 50 МБ."
+        last_err = None
+        for idx, h in enumerate(_VIDEO_HEIGHTS):
+            if idx > 0:
+                if status:
+                    try:
+                        await status.edit_text(f"⬇️ Великовато, пробую {h}p…")
+                    except Exception:
+                        pass
                 for p in Path(tmp).glob("*"):
                     try:
                         p.unlink()
                     except Exception:
                         pass
-                rc, stderr = await _run(_ydl_args(url, audio, outtmpl, yt_client=_YT_PLAYER_CLIENT))
-        if rc is None:
-            shutil.rmtree(tmp, ignore_errors=True)
-            return None, "⏳ Таймаут скачивания."
-        if rc != 0:
-            err = stderr.decode("utf-8", "replace")
-            shutil.rmtree(tmp, ignore_errors=True)
-            low = err.lower()
-            if "max-filesize" in low or "larger than" in low:
-                return None, "📦 Файл больше 49 МБ — Telegram не пропустит. Попробуй 🎧 звук."
-            if "unsupported url" in low or "no video" in low:
-                return None, "🤷 Не распознал ссылку (источник не поддерживается)."
-            if any(m in low for m in _BOTCHECK_MARKERS):
-                return None, "🔒 YouTube требует вход/каптчу для этого IP. Обнови yt-dlp или добавь куки."
-            short = err.strip().splitlines()[-1] if err.strip() else "ошибка yt-dlp"
-            return None, f"❌ {short[:250]}"
-        files = [p for p in Path(tmp).iterdir() if p.is_file()]
-        if not files:
-            shutil.rmtree(tmp, ignore_errors=True)
-            return None, "❌ Файл не скачался."
-        path = max(files, key=lambda p: p.stat().st_size)
-        if path.stat().st_size > _TG_LIMIT:
-            mb = path.stat().st_size / 1024 / 1024
-            shutil.rmtree(tmp, ignore_errors=True)
-            return None, f"📦 {mb:.0f} МБ > 50 МБ — Telegram не пропустит. Попробуй 🎧 звук."
-        return str(path), None
+            path, err, too_big = await _attempt(url, False, tmp, outtmpl, h)
+            if path:
+                return path, None
+            last_err = err
+            if not too_big:
+                break
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None, last_err or "📦 Даже в 360p не влезает в 50 МБ — попробуй 🎧 звук."
     except Exception as e:
         shutil.rmtree(tmp, ignore_errors=True)
         logger.exception("dl error: %r", e)
         return None, f"❌ Ошибка: {e}"
+
+
+async def _fetch_image(url: str):
+    import httpx
+    tmp = tempfile.mkdtemp(prefix="dl_img_")
+    last = "сеть"
+    ua = {"User-Agent": "Mozilla/5.0"}
+    for use_proxy in (False, True):
+        kwargs = {"timeout": 30.0, "follow_redirects": True, "headers": ua}
+        if use_proxy:
+            if not PROXY_URL:
+                continue
+            kwargs["proxy"] = PROXY_URL
+        try:
+            async with httpx.AsyncClient(**kwargs) as client:
+                async with client.stream("GET", url) as r:
+                    r.raise_for_status()
+                    ctype = r.headers.get("content-type", "").lower()
+                    if not ctype.startswith("image/"):
+                        shutil.rmtree(tmp, ignore_errors=True)
+                        return None, "not_image"
+                    ext = _ext_from_ctype(ctype) or "jpg"
+                    path = os.path.join(tmp, f"image.{ext}")
+                    size = 0
+                    with open(path, "wb") as f:
+                        async for chunk in r.aiter_bytes():
+                            size += len(chunk)
+                            if size > _TG_LIMIT:
+                                shutil.rmtree(tmp, ignore_errors=True)
+                                return None, "📦 Картинка > 50 МБ — Telegram не пропустит."
+                            f.write(chunk)
+            return path, None
+        except Exception as e:
+            last = e
+            continue
+    shutil.rmtree(tmp, ignore_errors=True)
+    logger.warning("image fetch failed: %r", last)
+    return None, "❌ Не смог скачать картинку по ссылке."
 
 
 def _audio_kb(token: str):
@@ -134,6 +207,25 @@ async def _send_media(message, path: str, audio: bool, kb=None):
             await message.reply_document(document=f, reply_markup=kb)
 
 
+async def _send_image(message, path: str):
+    p = Path(path)
+    size = p.stat().st_size
+    try:
+        if p.suffix.lower() == ".gif":
+            with open(p, "rb") as f:
+                await message.reply_animation(animation=f)
+        elif size <= _PHOTO_LIMIT:
+            with open(p, "rb") as f:
+                await message.reply_photo(photo=f)
+        else:
+            with open(p, "rb") as f:
+                await message.reply_document(document=f)
+    except Exception as e:
+        logger.warning("send image failed (%r), fallback document", e)
+        with open(p, "rb") as f:
+            await message.reply_document(document=f)
+
+
 async def cmd_dl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.message
     if not msg:
@@ -150,31 +242,49 @@ async def cmd_dl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         url = _extract_url(msg.reply_to_message.text or msg.reply_to_message.caption or "")
     if not url:
         await msg.reply_text(
-            "📥 /dl <ссылка> — скачаю видео и пришлю в чат.\n"
+            "📥 /dl <ссылка> — скачаю видео/фото и пришлю в чат.\n"
             "🎧 /dl audio <ссылка> — только звук (mp3).\n"
-            "Работает и реплаем на сообщение со ссылкой.\n"
-            "Лимит Telegram — 50 МБ.")
+            "🖼 Картинки тоже умею (прямая ссылка на изображение).\n"
+            "Работает и реплаем на сообщение со ссылкой. Лимит — 50 МБ.")
         return
     status = await msg.reply_text("⬇️ Качаю звук…" if audio else "⬇️ Качаю…")
-    path, err = await _download(url, audio)
+    is_img = False
+    if audio:
+        path, err = await _download(url, True, status)
+    elif _looks_like_image(url):
+        path, err = await _fetch_image(url)
+        is_img = path is not None
+        if err == "not_image":
+            path, err = await _download(url, False, status)
+            is_img = False
+    else:
+        path, err = await _download(url, False, status)
+        if err and "не распознал" in err.lower():
+            ipath, _ierr = await _fetch_image(url)
+            if ipath:
+                path, err, is_img = ipath, None, True
     if err:
+        shown = "🤷 Не распознал ссылку." if err == "not_image" else err
         try:
-            await status.edit_text(err)
+            await status.edit_text(shown)
         except Exception:
             pass
         return
-    kb = None
-    if not audio:
-        seq = int(context.bot_data.get("_dl_seq", 0)) + 1
-        context.bot_data["_dl_seq"] = seq
-        token = str(seq)
-        store = context.user_data.setdefault("dl_urls", {})
-        store[token] = url
-        if len(store) > 30:
-            for k in list(store)[:-30]:
-                store.pop(k, None)
-        kb = _audio_kb(token)
-    await _send_media(msg, path, audio, kb)
+    if is_img:
+        await _send_image(msg, path)
+    else:
+        kb = None
+        if not audio:
+            seq = int(context.bot_data.get("_dl_seq", 0)) + 1
+            context.bot_data["_dl_seq"] = seq
+            token = str(seq)
+            store = context.user_data.setdefault("dl_urls", {})
+            store[token] = url
+            if len(store) > 30:
+                for k in list(store)[:-30]:
+                    store.pop(k, None)
+            kb = _audio_kb(token)
+        await _send_media(msg, path, audio, kb)
     try:
         await status.delete()
     except Exception:
@@ -198,7 +308,7 @@ async def cb_dl_audio(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         raise ApplicationHandlerStop
     await query.answer("Качаю звук…")
     status = await query.message.reply_text("⬇️ Качаю звук…")
-    path, err = await _download(url, True)
+    path, err = await _download(url, True, status)
     if err:
         try:
             await status.edit_text(err)
