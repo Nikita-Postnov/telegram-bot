@@ -364,6 +364,11 @@ def build_app(token: str) -> Application:
     from dl_addon import cmd_dl, cb_dl_audio
     app.add_handler(CommandHandler("dl", cmd_dl))
     app.add_handler(CallbackQueryHandler(cb_dl_audio, pattern=r"^dla:"), group=-1)
+    from dl_addon import cb_dl_pick
+    app.add_handler(CallbackQueryHandler(cb_dl_pick, pattern=r"^dlp:"), group=-1)
+    from dl_addon import cmd_dlq, cb_dlq
+    app.add_handler(CommandHandler("dlq", cmd_dlq))
+    app.add_handler(CallbackQueryHandler(cb_dlq, pattern=r"^dlq:"), group=-1)
     app.add_handler(CommandHandler("dash", cmd_dash))
     app.add_handler(CommandHandler("ping_bot", cmd_ping))
     app.add_handler(CommandHandler("ping_meet", cmd_ping_meet))
