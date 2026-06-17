@@ -205,7 +205,10 @@ def _format_digest(rows: list[dict], tz: ZoneInfo, now_local: datetime, birthday
         text   = r["text"]
         if len(text) > 60:
             text = text[:57] + "…"
-        lines.append(f"{i}. {source} {time_s} — {text}")
+        if (r["text"] or "").strip() in ("", time_s):
+            lines.append(f"{i}. {source} {time_s}")
+        else:
+            lines.append(f"{i}. {source} {time_s} — {text}")
 
     return "\n".join(lines)
 
