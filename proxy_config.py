@@ -10,7 +10,7 @@ def get_proxy_url() -> str | None:
         if line.startswith("socks5 ") or line.startswith("socks5h "):
             parts = line.split()
             if len(parts) >= 3:
-                scheme = "socks5"
+                scheme = "socks5h"
                 host, port = parts[1], parts[2]
                 if len(parts) >= 5:
                     return f"{scheme}://{parts[3]}:{parts[4]}@{host}:{port}"
