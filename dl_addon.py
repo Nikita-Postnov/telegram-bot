@@ -16,18 +16,19 @@ from telegram.ext import ContextTypes
 logger = logging.getLogger("dl_addon")
 
 _YTDLP = "/root/telegram_bot/venv/bin/yt-dlp"
+_COOKIES = "/root/telegram_bot/Data/cookies.txt"
 _TG_LIMIT = 50 * 1024 * 1024
 _VIDEO_LIMIT = 20 * 1024 * 1024  # порог отдачи видео через прокси (тюнить)
 _PHOTO_LIMIT = 10 * 1024 * 1024
 _MAX_FILESIZE = "49M"
-_DL_TIMEOUT = 240
+_DL_TIMEOUT = 360
 _PROBE_TIMEOUT = 25
 _PICK_MAX = 10
 _HISTORY = 5
 _URL_RE = re.compile(r"https?://\S+")
 _AUDIO_WORDS = {"audio", "mp3", "звук", "аудио"}
 _IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tiff")
-_VIDEO_HEIGHTS = (720, 480, 360)
+_VIDEO_HEIGHTS = (480, 360)
 _YT_PLAYER_CLIENT = "tv,web_safari,mweb"
 _BOTCHECK_MARKERS = ("sign in to confirm", "not a bot", "confirm you", "login required", "cookies")
 
@@ -80,6 +81,10 @@ def _ydl_args(url, audio, outtmpl, yt_client="", height=720, playlist_items=""):
         base += ["--no-playlist"]
     if PROXY_URL:
         base += ["--proxy", PROXY_URL]
+    if os.path.exists(_COOKIES):
+        base += ["--cookies", _COOKIES]
+    if not yt_client and _is_youtube(url):
+        yt_client = _YT_PLAYER_CLIENT
     if yt_client:
         base += ["--extractor-args", f"youtube:player_client={yt_client}"]
     if audio:
@@ -123,6 +128,8 @@ async def _probe(url: str) -> int:
             "-J", "--no-warnings", "--socket-timeout", "20", "--retries", "2", "--extractor-retries", "1"]
     if PROXY_URL:
         args += ["--proxy", PROXY_URL]
+    if os.path.exists(_COOKIES):
+        args += ["--cookies", _COOKIES]
     args.append(url)
     rc, out, _err = await _run_out(args, timeout=_PROBE_TIMEOUT)
     if rc is None or not out:
