@@ -186,7 +186,11 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     # Обработка .ics файлов (импорт дней рождения)
     if ext == ".ics":
-        msg = await update.message.reply_text(f"📅 Читаю календарь {filename}...")
+        msg = await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            message_thread_id=update.message.message_thread_id,
+            text=f"📅 Читаю календарь {filename}...",
+        )
         with tempfile.NamedTemporaryFile(suffix=".ics", delete=False) as tmp:
             tmp_path = tmp.name
         tg_file = await context.bot.get_file(doc.file_id)
@@ -202,19 +206,31 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # Проверяем поддерживаемый формат
     supported = {".pdf", ".docx", ".txt", ".csv", ".json", ".md", ".log"}
     if ext not in supported:
-        await update.message.reply_text(
-            f"📎 Файл получен: {filename}\n"
-            f"Формат {ext} не поддерживается для анализа.\n"
-            f"Поддерживаю: PDF, DOCX, TXT, CSV, JSON, ICS"
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            message_thread_id=update.message.message_thread_id,
+            text=(
+                f"📎 Файл получен: {filename}\n"
+                f"Формат {ext} не поддерживается для анализа.\n"
+                f"Поддерживаю: PDF, DOCX, TXT, CSV, JSON, ICS"
+            ),
         )
         return
 
     # Проверяем размер (макс 20 МБ)
     if doc.file_size and doc.file_size > 20 * 1024 * 1024:
-        await update.message.reply_text("❌ Файл слишком большой (макс 20 МБ).")
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            message_thread_id=update.message.message_thread_id,
+            text="❌ Файл слишком большой (макс 20 МБ).",
+        )
         return
 
-    msg = await update.message.reply_text(f"📎 Читаю файл {filename}...")
+    msg = await context.bot.send_message(
+        chat_id=update.effective_chat.id,
+        message_thread_id=update.message.message_thread_id,
+        text=f"📎 Читаю файл {filename}...",
+    )
 
     try:
         # Скачиваем файл
