@@ -22,6 +22,9 @@ _VIDEO_LIMIT = 20 * 1024 * 1024  # порог отдачи видео через
 _PHOTO_LIMIT = 10 * 1024 * 1024
 _MAX_FILESIZE = "49M"
 _DL_TIMEOUT = 360
+_STALL_TIMEOUT = 45  # нет строк прогресса столько секунд -> зависло, убить
+_PROG_EDIT_INTERVAL = 3.5  # как часто редактировать статус-сообщение
+_PROG_TMPL = "download:PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(info.vcodec)s"
 _PROBE_TIMEOUT = 25
 _PICK_MAX = 10
 _HISTORY = 5
@@ -41,6 +44,7 @@ _WORKER = None
 _CUR_TASK = None
 _CUR_JOB = None
 _WAKE = asyncio.Event()
+_PROGRESS = None  # активный колбэк прогресса (воркер однопоточный)
 
 try:
     from proxy_config import PROXY_URL
@@ -72,7 +76,7 @@ def _ext_from_ctype(ctype: str) -> str:
 
 
 def _ydl_args(url, audio, outtmpl, yt_client="", height=720, playlist_items=""):
-    base = [_YTDLP, "--no-progress", "--quiet", "--no-warnings",
+    base = [_YTDLP, "--newline", "--progress-template", _PROG_TMPL, "--no-warnings",
             "--socket-timeout", "20", "--retries", "2", "--extractor-retries", "1",
             "--max-filesize", _MAX_FILESIZE, "-o", outtmpl]
     if playlist_items:
@@ -95,15 +99,134 @@ def _ydl_args(url, audio, outtmpl, yt_client="", height=720, playlist_items=""):
     return base
 
 
+def _fmt_size(n):
+    if n is None or n < 0:
+        return "?"
+    n = float(n)
+    for unit in ("\u0411", "\u041a\u0411", "\u041c\u0411", "\u0413\u0411"):
+        if n < 1024:
+            return f"{n:.0f}\u00a0{unit}" if unit == "\u0411" else f"{n:.1f}\u00a0{unit}"
+        n /= 1024
+    return f"{n:.1f}\u00a0\u0422\u0411"
+
+def _fmt_eta(sec):
+    if sec is None or sec < 0:
+        return ""
+    sec = int(sec)
+    return f"{sec // 60:02d}:{sec % 60:02d}"
+
+def _fmt_progress(downloaded, total, speed, eta, kind=""):
+    label = "\u2b07\ufe0f"
+    if kind == "video":
+        label = "\u2b07\ufe0f \u0432\u0438\u0434\u0435\u043e"
+    elif kind == "audio":
+        label = "\u2b07\ufe0f \u0430\u0443\u0434\u0438\u043e"
+    if total and total > 0:
+        head = f"{label} {downloaded / total * 100:.0f}%"
+    else:
+        head = f"{label} {_fmt_size(downloaded)}"
+    parts = [head]
+    if speed:
+        parts.append(f"{_fmt_size(speed)}/\u0441")
+    eta_s = _fmt_eta(eta)
+    if eta_s:
+        parts.append(f"~{eta_s}")
+    return " \u00b7 ".join(parts)
+
+def _parse_prog(line):
+    try:
+        p = line.split("|")
+        if p[0] != "PROG" or len(p) < 6:
+            return None
+        def num(x):
+            x = x.strip()
+            return None if x in ("", "NA", "None") else float(x)
+        downloaded = num(p[1]) or 0.0
+        total = num(p[2]) or num(p[3])
+        vcodec = (p[6].strip() if len(p) > 6 else "")
+        if vcodec == "none":
+            kind = "audio"
+        elif vcodec and vcodec not in ("NA", "None"):
+            kind = "video"
+        else:
+            kind = ""
+        return downloaded, total, num(p[4]), num(p[5]), kind
+    except Exception:
+        return None
+
+async def _emit(text):
+    cb = _PROGRESS
+    if cb is None:
+        return
+    try:
+        await cb(text)
+    except Exception:
+        pass
+
+class _Status:
+    def __init__(self, bot, chat_id, mid):
+        self._bot = bot
+        self._chat = chat_id
+        self._mid = mid
+        self._last_t = 0.0
+        self._last = ""
+
+    async def edit(self, text, force=False):
+        now = time.monotonic()
+        if not force and (text == self._last or now - self._last_t < _PROG_EDIT_INTERVAL):
+            return
+        self._last_t = now
+        self._last = text
+        try:
+            await self._bot.edit_message_text(text, chat_id=self._chat, message_id=self._mid)
+        except Exception:
+            pass
+
+    async def delete(self):
+        try:
+            await self._bot.delete_message(self._chat, self._mid)
+        except Exception:
+            pass
+
 async def _run(args):
     proc = await asyncio.create_subprocess_exec(
-        "nice", "-n", "15", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        "nice", "-n", "15", *args,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    deadline = time.monotonic() + _DL_TIMEOUT
+    errbuf = []
+    last_txt = ""
     try:
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=_DL_TIMEOUT)
-        return proc.returncode, (stderr or b"")
-    except asyncio.TimeoutError:
-        proc.kill()
-        return None, b"timeout"
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                return None, b"timeout"
+            try:
+                line = await asyncio.wait_for(
+                    proc.stdout.readline(), timeout=min(_STALL_TIMEOUT, remaining))
+            except asyncio.TimeoutError:
+                proc.kill()
+                return None, b"stall"
+            if not line:
+                break
+            txt = line.decode("utf-8", "replace").rstrip("\r\n")
+            if txt.startswith("PROG|"):
+                pr = _parse_prog(txt)
+                if pr is not None:
+                    out = _fmt_progress(*pr)
+                    if out != last_txt:
+                        last_txt = out
+                        await _emit(out)
+            else:
+                if txt.strip():
+                    errbuf.append(txt)
+                    if len(errbuf) > 40:
+                        errbuf.pop(0)
+                low = txt.lower()
+                if "[merger]" in low or "merging formats" in low:
+                    await _emit("\U0001f501 \u0441\u043a\u043b\u0435\u0439\u043a\u0430\u2026")
+        await proc.wait()
+        return proc.returncode, ("\n".join(errbuf)).encode("utf-8")
     except asyncio.CancelledError:
         proc.kill()
         raise
@@ -327,8 +450,16 @@ async def _worker():
 
 async def _process(job):
     tmp = tempfile.mkdtemp(prefix="dlq_")
+    global _PROGRESS
+    status = None
     try:
         url = job["url"]
+        try:
+            _m = await _BOT.send_message(job["chat_id"], f"⬇️ #{job['id']} {job['label']} — качаю…", message_thread_id=job["thread_id"])
+            status = _Status(_BOT, job["chat_id"], _m.message_id)
+            _PROGRESS = lambda t, _st=status: _st.edit(t)
+        except Exception:
+            status = None
         if job["is_image"]:
             path, err = await _fetch_image(url, tmp)
             if err == "not_image":
@@ -343,6 +474,13 @@ async def _process(job):
                 if ipath:
                     path, err, job["is_image"] = ipath, None, True
         if err:
+            _PROGRESS = None
+            if status:
+                try:
+                    await status.delete()
+                except Exception:
+                    pass
+                status = None
             job["status"] = "error"
             job["error"] = err
             try:
@@ -350,8 +488,14 @@ async def _process(job):
             except Exception:
                 pass
             return
+        _PROGRESS = None
+        if status:
+            await status.edit("📤 отправляю…", force=True)
         send_url = None if (job["audio"] or job["is_image"]) else url
         await _send_result(job["chat_id"], path, job["audio"], job["is_image"], url=send_url, pi=job["pi"], thread_id=job["thread_id"])
+        if status:
+            await status.delete()
+        status = None
         job["status"] = "done"
     except asyncio.CancelledError:
         job["status"] = "cancelled"
@@ -365,6 +509,12 @@ async def _process(job):
         job["error"] = str(e)
         logger.exception("process error: %r", e)
     finally:
+        _PROGRESS = None
+        if status:
+            try:
+                await status.delete()
+            except Exception:
+                pass
         shutil.rmtree(tmp, ignore_errors=True)
 
 
