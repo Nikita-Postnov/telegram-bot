@@ -17,6 +17,7 @@ logger = logging.getLogger("dl_addon")
 
 _YTDLP = "/root/telegram_bot/venv/bin/yt-dlp"
 _COOKIES = "/root/telegram_bot/Data/cookies.txt"
+_IG_PROXY = "/root/telegram_bot/Data/ig_proxy.txt"
 _TG_LIMIT = 50 * 1024 * 1024
 _VIDEO_LIMIT = 20 * 1024 * 1024  # порог отдачи видео через прокси (тюнить)
 _PHOTO_LIMIT = 10 * 1024 * 1024
@@ -59,6 +60,10 @@ def _extract_url(text: str) -> str:
 
 def _is_youtube(url: str) -> bool:
     return bool(re.search(r"(youtube\.com|youtu\.be)", url or "", re.I))
+
+
+def _is_instagram(url: str) -> bool:
+    return bool(re.search(r"instagram\.com", url or "", re.I))
 
 
 def _probe_worthy(url: str) -> bool:
@@ -607,6 +612,12 @@ async def cmd_dl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "🎧 /dl audio <ссылка> — только звук (mp3).\n"
             "🔢 Карусель/плейлист — предложу выбрать.\n"
             "🧾 /dlq — очередь. Видео до ~20 МБ (отдача через прокси), звук/фото крупнее.")
+        return
+    if _is_instagram(url) and not os.path.exists(_IG_PROXY):
+        await msg.reply_text(
+            "📵 Instagram сейчас недоступен: его страницы блокируются с серверного IP. "
+            "Поддерживаются YouTube и другие источники."
+        )
         return
     chat_id = msg.chat_id
     uid = update.effective_user.id
