@@ -123,6 +123,22 @@ from bot_poller import poller, on_error
 # ─────────────────────────────────────────────
 
 
+_SHORT_MENU = [
+    ("what", "Что я умею"),
+    ("q", "Создать напоминание (кнопки)"),
+    ("list", "Активные напоминания"),
+    ("today_plan", "План на сегодня"),
+    ("dl", "Скачать видео/фото/звук"),
+    ("note", "Заметки"),
+    ("todo", "Задачи"),
+    ("check", "Чек-листы"),
+    ("route", "Маршрут"),
+    ("search", "Поиск везде"),
+    ("health", "Состояние бота"),
+    ("admin", "Панель ссылок"),
+]
+
+
 def _build_menu_commands(app) -> list:
     """Build up to 100 Telegram menu commands from /help descriptions."""
     import re as _re
@@ -152,7 +168,11 @@ def _build_menu_commands(app) -> list:
     if not any(_x.command == "help" for _x in out):
         out.insert(0, BotCommand("help", "Помощь — список команд"))
         out = out[:100]
-    return out
+    _short = []
+    for _name, _fb in _SHORT_MENU:
+        _c = next((x for x in out if x.command == _name), None)
+        _short.append(_c if _c is not None else BotCommand(_name, _fb))
+    return _short or out
 
 
 async def post_init(app: Application) -> None:
