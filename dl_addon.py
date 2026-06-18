@@ -24,7 +24,9 @@ _PHOTO_LIMIT = 10 * 1024 * 1024
 _MAX_FILESIZE = "49M"
 _DL_TIMEOUT = 360
 _STALL_TIMEOUT = 45  # нет строк прогресса столько секунд -> зависло, убить
-_PROG_EDIT_INTERVAL = 3.5  # как часто редактировать статус-сообщение
+_STALL_RETRIES = 2  # автоповторов при зависании (stall)
+_STALL_RETRY_PAUSE = 3  # пауза между повторами, сек
+_PROG_EDIT_INTERVAL = 2.0  # как часто редактировать статус-сообщение
 _PROG_TMPL = "download:PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(info.vcodec)s"
 _PROBE_TIMEOUT = 25
 _PICK_MAX = 10
@@ -273,7 +275,19 @@ async def _probe(url: str) -> int:
 
 
 async def _attempt(url, audio, tmp, outtmpl, height, playlist_items=""):
-    rc, stderr = await _run(_ydl_args(url, audio, outtmpl, height=height, playlist_items=playlist_items))
+    _args0 = _ydl_args(url, audio, outtmpl, height=height, playlist_items=playlist_items)
+    rc, stderr = await _run(_args0)
+    _stall_tries = 0
+    while rc is None and stderr == b"stall" and _stall_tries < _STALL_RETRIES:
+        _stall_tries += 1
+        for _p in Path(tmp).glob("*"):
+            try:
+                _p.unlink()
+            except Exception:
+                pass
+        await _emit(f"⚠️ Завис, повтор {_stall_tries}/{_STALL_RETRIES}…")
+        await asyncio.sleep(_STALL_RETRY_PAUSE)
+        rc, stderr = await _run(_args0)
     if rc not in (0, None) and _is_youtube(url):
         low = stderr.decode("utf-8", "replace").lower()
         if any(m in low for m in _BOTCHECK_MARKERS):
@@ -285,6 +299,8 @@ async def _attempt(url, audio, tmp, outtmpl, height, playlist_items=""):
             rc, stderr = await _run(_ydl_args(url, audio, outtmpl, yt_client=_YT_PLAYER_CLIENT,
                                               height=height, playlist_items=playlist_items))
     if rc is None:
+        if stderr == b"stall":
+            return None, "⏳ Соединение зависало, скачать не удалось.", False
         return None, "⏳ Таймаут скачивания.", False
     if rc != 0:
         err = stderr.decode("utf-8", "replace")
