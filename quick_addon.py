@@ -692,5 +692,5 @@ def setup(app: Application) -> None:
     from telegram.ext import MessageHandler, filters
     app.add_handler(CallbackQueryHandler(on_quick_callback, pattern="^quick:"), group=-1)
     # group=-2 чтобы быть раньше всех других текстовых хендлеров
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_quick_text), group=-2)
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_quick_text), group=-4)
     log.info("quick_addon | registered: /today_plan /week /q /calc")
