@@ -128,7 +128,7 @@ async def on_forward(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 def setup(app: Application) -> None:
     """Register forward capture handler."""
     app.add_handler(
-        MessageHandler(filters.TEXT, on_forward),
+        MessageHandler(filters.FORWARDED & filters.TEXT, on_forward),
         group=-3
     )
     log.info("forward_addon loaded")
