@@ -134,9 +134,9 @@ async def _save_as_todo(update, context, text):
 async def _save_as_reminder(update, context, text):
     """Перенаправить в /remind (AI парсер даты)."""
     try:
-        from remind_addon import cmd_remind
+        from rem_handlers import cmd_rem
         context.args = text.split()
-        await cmd_remind(update, context)
+        await cmd_rem(update, context)
     except Exception as e:
         logger.error("remind save error: %r", e)
         await _save_as_note(update, context, text)
