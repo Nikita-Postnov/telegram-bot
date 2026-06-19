@@ -231,25 +231,27 @@ async def cmd_quick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     kb = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("⏱ 15 минут",  callback_data="quick:15m"),
-            InlineKeyboardButton("⏱ 30 минут",  callback_data="quick:30m"),
-            InlineKeyboardButton("⏱ 1 час",     callback_data="quick:1h"),
+            InlineKeyboardButton("⏱ 15 мин",  callback_data="quick:15m"),
+            InlineKeyboardButton("⏱ 30 мин",  callback_data="quick:30m"),
+            InlineKeyboardButton("⏱ 1 час",   callback_data="quick:1h"),
         ],
         [
-            InlineKeyboardButton("⏱ 2 часа",    callback_data="quick:2h"),
-            InlineKeyboardButton("⏱ 3 часа",    callback_data="quick:3h"),
-            InlineKeyboardButton("⏱ 6 часов",   callback_data="quick:6h"),
+            InlineKeyboardButton("⏱ 2 часа",  callback_data="quick:2h"),
+            InlineKeyboardButton("⏱ 3 часа",  callback_data="quick:3h"),
+            InlineKeyboardButton("⏱ 6 час",   callback_data="quick:6h"),
         ],
         [
-            InlineKeyboardButton("🌅 Завтра утром (9:00)",  callback_data="quick:tomorrow_9"),
-            InlineKeyboardButton("🌆 Завтра днём (14:00)", callback_data="quick:tomorrow_14"),
+            InlineKeyboardButton("🌅 Завтра 9:00",  callback_data="quick:tomorrow_9"),
+            InlineKeyboardButton("🌆 Завтра 14:00", callback_data="quick:tomorrow_14"),
         ],
         [
             InlineKeyboardButton("📅 Через неделю",  callback_data="quick:week"),
+        ],
+        [
             InlineKeyboardButton("📆 Указать дату и время",  callback_data="quick:custom"),
         ],
         [
-            InlineKeyboardButton("🎤 Своё время (голос/текст)",  callback_data="quick:voice"),
+            InlineKeyboardButton("🎤 Голосом или текстом",  callback_data="quick:voice"),
         ],
     ])
     await update.message.reply_text(
