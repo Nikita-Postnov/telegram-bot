@@ -4,6 +4,7 @@ import subprocess
 import logging
 from telegram import Update
 from telegram.ext import ContextTypes, CommandHandler
+from utils import safe_edit
 
 log = logging.getLogger(__name__)
 ADMIN_USER_ID = 507121583
