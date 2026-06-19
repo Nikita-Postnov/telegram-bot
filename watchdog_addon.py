@@ -5,6 +5,7 @@ cross_monitor проверяет извне через прокси, watchdog �
 или зависший asyncio-loop, когда внешний пинг ещё может проходить, а polling уже мёртв).
 """
 import asyncio
+import httpx
 import logging
 import os
 import time
@@ -57,6 +58,21 @@ async def _watchdog_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         _consecutive_fails = 0
     except Exception as e:
+        # Протухший keep-alive к прокси после простоя даёт ReadError/ConnectError.
+        # Один прогревочный ретрай перед тем как считать это провалом.
+        _is_net = isinstance(e, (httpx.ReadError, httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout))
+        if _is_net:
+            try:
+                await asyncio.sleep(2)
+                await asyncio.wait_for(
+                    context.application.bot.get_me(),
+                    timeout=GETME_TIMEOUT_SEC,
+                )
+                _consecutive_fails = 0
+                log.info("watchdog: getMe recovered on warmup retry (idle=%ds)", int(idle))
+                return
+            except Exception as e2:
+                e = e2  # ретрай тоже упал — честный провал
         _consecutive_fails += 1
         log.warning(
             "watchdog: getMe failed (%d/%d), idle=%ds: %s",
