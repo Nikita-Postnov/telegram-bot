@@ -246,10 +246,10 @@ async def cmd_quick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         ],
         [
             InlineKeyboardButton("📅 Через неделю",  callback_data="quick:week"),
-            InlineKeyboardButton("📆 Своя дата",  callback_data="quick:custom"),
+            InlineKeyboardButton("📆 Указать дату и время",  callback_data="quick:custom"),
         ],
         [
-            InlineKeyboardButton("🎤 Голосом / текстом",  callback_data="quick:voice"),
+            InlineKeyboardButton("🎤 Своё время (голос/текст)",  callback_data="quick:voice"),
         ],
     ])
     await update.message.reply_text(
