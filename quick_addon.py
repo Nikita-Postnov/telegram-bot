@@ -289,16 +289,18 @@ async def on_quick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     # Вычисляем время срабатывания
     label_map = {
-        "15m": ("через 15 минут", now_ts + 15 * 60),
-        "30m": ("через 30 минут", now_ts + 30 * 60),
-        "1h":  ("через 1 час",    now_ts + 3600),
-        "2h":  ("через 2 часа",   now_ts + 7200),
-        "3h":  ("через 3 часа",   now_ts + 10800),
-        "6h":  ("через 6 часов",  now_ts + 21600),
+        "15m": ("через 15 минут", 15 * 60),
+        "30m": ("через 30 минут", 30 * 60),
+        "1h":  ("через 1 час",    3600),
+        "2h":  ("через 2 часа",   7200),
+        "3h":  ("через 3 часа",   10800),
+        "6h":  ("через 6 часов",  21600),
     }
 
+    rel_offset = None
     if action in label_map:
-        label, fire_ts = label_map[action]
+        label, rel_offset = label_map[action]
+        fire_ts = now_ts + rel_offset
     elif action == "tomorrow_9":
         t = now_local.replace(hour=9, minute=0, second=0, microsecond=0) + timedelta(days=1)
         fire_ts = int(t.astimezone(UTC).timestamp())
@@ -346,11 +348,12 @@ async def on_quick_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     # Сохраняем pending в user_data и просим текст
     context.user_data["quick_pending"] = {
-        "fire_ts":   fire_ts,
-        "label":     label,
-        "chat_id":   q.message.chat.id,
-        "thread_id": q.message.message_thread_id,
-        "at":        now_ts,
+        "fire_ts":    fire_ts,
+        "offset_sec": rel_offset,
+        "label":      label,
+        "chat_id":    q.message.chat.id,
+        "thread_id":  q.message.message_thread_id,
+        "at":         now_ts,
     }
     await q.edit_message_text(
         f"⚡ Напоминание {label}.\n\n"
@@ -397,7 +400,7 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             dt_local, rem_text = await _ai_parse_reminder(text, tz, "")
             if dt_local <= datetime.now(tz=tz):
                 await update.message.reply_text("❌ Время в прошлом. Попробуй ещё раз.")
-                raise ApplicationHandlerStop
+                return
             fire_ts = int(dt_local.astimezone(UTC).timestamp())
             rid = await db.add_once(
                 chat_id=voice_pending["chat_id"],
@@ -517,12 +520,14 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     try:
         from config import now_utc_ts
+        _off = pending.get("offset_sec")
+        _fire = (now_utc_ts() + _off) if _off else pending["fire_ts"]
         rid = await db.add_once(
             chat_id=pending["chat_id"],
             user_id=user_id,
             thread_id=pending.get("thread_id"),
             text=text,
-            next_run_utc_ts=pending["fire_ts"],
+            next_run_utc_ts=_fire,
             created_at_utc_ts=now_utc_ts(),
         )
         from config import wake_poller
@@ -536,7 +541,7 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             except Exception:
                 pass
         tz  = ZoneInfo(tz_key)
-        dt  = datetime.fromtimestamp(pending["fire_ts"], tz=UTC).astimezone(tz)
+        dt  = datetime.fromtimestamp(_fire, tz=UTC).astimezone(tz)
         dt_str = dt.strftime("%d.%m.%Y %H:%M")
 
         await update.message.reply_text(
