@@ -420,6 +420,12 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await update.message.reply_text(
                 f"✅ Напоминание #{rid} создано!\n📅 {label} — {rem_text}"
             )
+        except ValueError as _ve:
+            if str(_ve) == "past":
+                await update.message.reply_text("❌ Время в прошлом. Попробуй ещё раз.")
+            else:
+                log.exception("quick voice parse error: %r", _ve)
+                await update.message.reply_text(f"❌ Ошибка: {_ve}")
         except Exception as e:
             log.exception("quick voice parse error: %r", e)
             await update.message.reply_text(f"❌ Ошибка: {e}")

@@ -109,7 +109,7 @@ _ONCE_SYSTEM = (
     "You are a date/time parser for reminders. User writes in Russian or English.\n"
     "Current datetime: {now}\nTimezone: {tz}\n\n"
     "Parse the user message and return ONLY valid JSON (no markdown, no backticks, no explanation):\n"
-    '{{"text": "reminder text", "year": YYYY, "month": MM, "day": DD, "hour": HH, "minute": MM}}\n\n'
+    '{{"text": "reminder text", "year": YYYY, "month": MM, "day": DD, "hour": HH, "minute": MM, "past": false}}\n\n'
     "Rules:\n"
     "- \"text\" is what to remind about, cleaned up, in the same language as input\n"
     "- If no explicit time given, use 09:00\n"
@@ -125,7 +125,7 @@ _ONCE_SYSTEM = (
     "- \"N числа\"/\"N-ого числа\"/\"N-го числа\" = day N of the current month; if that day already passed this month, use next month\n"
     "- IMPORTANT: a message may contain TWO times: the time the user wants to BE reminded (near напомни/напомнить/remind, e.g. \"19 числа в 17 напомни ...\") and a time that belongs to the EVENT being described (inside the \"о том что ...\" / \"that ...\" clause, e.g. \"... что 20 числа в 14:00 встреча\"). The fire datetime is ALWAYS the REMIND time; the entire event description, including its own date/time, must stay inside \"text\". Never use the event time as the fire time.\n"
     "- Example (now is 2026-06-13): input \"19 числа в 17 напомнить о том что 20-ого числа к 14:00 встреча со Светланой по адресу X\" -> {{\"text\": \"20-ого числа к 14:00 встреча со Светланой по адресу X\", \"year\": 2026, \"month\": 6, \"day\": 19, \"hour\": 17, \"minute\": 0}}\n"
-    "- All resulting dates/times must be in the future\n"
+    "- If the user explicitly refers to a PAST date or day (\"\u0432\u0447\u0435\u0440\u0430\", \"\u043f\u043e\u0437\u0430\u0432\u0447\u0435\u0440\u0430\", \"yesterday\", a past weekday/date already gone), set \"past\": true and still fill year/month/day/hour/minute with that past datetime. Do NOT shift it into the future.\n"    "- Otherwise resulting datetime must be in the future; set \"past\": false\n"
     "- Return ONLY the JSON object, nothing else"
 )
 
@@ -195,6 +195,8 @@ async def _ai_parse_reminder(raw_text, user_tz, default_text):
     dt_local = datetime(
         year=data["year"], month=data["month"], day=data["day"],
         hour=data["hour"], minute=data["minute"], tzinfo=user_tz)
+    if data.get("past"):
+        raise ValueError("past")
     return dt_local, reminder_text
 
 
