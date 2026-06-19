@@ -398,9 +398,13 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 except Exception: pass
             tz = ZoneInfo(tz_key)
             dt_local, rem_text = await _ai_parse_reminder(text, tz, "")
-            if dt_local <= datetime.now(tz=tz):
-                await update.message.reply_text("❌ Время в прошлом. Попробуй ещё раз.")
-                return
+            _now = datetime.now(tz=tz)
+            if dt_local <= _now:
+                if (_now - dt_local).total_seconds() <= 120:
+                    dt_local = _now + timedelta(seconds=5)
+                else:
+                    await update.message.reply_text("❌ Время в прошлом. Попробуй ещё раз.")
+                    return
             fire_ts = int(dt_local.astimezone(UTC).timestamp())
             rid = await db.add_once(
                 chat_id=voice_pending["chat_id"],
