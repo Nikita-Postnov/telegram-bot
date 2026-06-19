@@ -32,8 +32,12 @@ class TestParseArgs:
     def test_strips_whitespace(self):
         assert ra._parse_args("  Кремль  to  МГУ  ") == ("Кремль", "МГУ")
 
-    def test_no_separator_returns_none(self):
-        assert ra._parse_args("Кремль МГУ") is None
+    def test_two_words_fallback(self):
+        # два слова без разделителя -> (from, to) (fallback, добавлен в route_addon)
+        assert ra._parse_args("Кремль МГУ") == ("Кремль", "МГУ")
+    def test_three_words_returns_none(self):
+        # три+ слова без разделителя -> None (граница fallback)
+        assert ra._parse_args("Кремль МГУ Парк") is None
 
     def test_empty_returns_none(self):
         assert ra._parse_args("") is None

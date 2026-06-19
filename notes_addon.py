@@ -755,9 +755,12 @@ async def cb_note_open(update, context):
             pass
 
 async def cmd_notes_renumber(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    _eu = getattr(update, "effective_user", None)
+    user_id = _eu.id if _eu else None
     notes = _load()
-    # Filter by user_id
-    notes = [n for n in notes if n.get("user_id") == user_id]
+    # Filter by user_id (if notes are tagged; untagged notes are shared)
+    if user_id is not None and any("user_id" in n for n in notes):
+        notes = [n for n in notes if n.get("user_id") in (user_id, None)]
     if not notes:
         await update.message.reply_text("📝 Заметок нет — нечего перенумеровывать.")
         return
