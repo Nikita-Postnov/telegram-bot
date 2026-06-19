@@ -24,6 +24,20 @@ _consecutive_fails: int = 0
 
 
 async def _heartbeat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        _m = getattr(update, "message", None) or getattr(update, "edited_message", None)
+        if _m is not None:
+            import logging as _lg
+            _t = (_m.text or _m.caption or "")[:40]
+            _kind = "text" if _m.text else ("caption" if _m.caption else "other")
+            _lg.getLogger("inupd").info(
+                "IN chat=%s thread=%s kind=%s text=%r",
+                getattr(_m.chat, "id", None),
+                getattr(_m, "message_thread_id", None),
+                _kind, _t,
+            )
+    except Exception:
+        pass
     """Любой update — обновляем timestamp. group=-100, не блокирует основные handlers."""
     global _last_update_ts
     _last_update_ts = time.time()
