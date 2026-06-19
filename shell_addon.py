@@ -46,15 +46,15 @@ async def _run_script(update: Update, context: ContextTypes.DEFAULT_TYPE,
         out_lines = [l for l in out.splitlines() if "DLL init" not in l and "proxychains" not in l.lower()]
         out = "\n".join(out_lines)
         status = "\u2705" if result.returncode == 0 else "\u26a0\ufe0f"
-        text = f"{status} {name} (exit {result.returncode})"
-        if out:
-            payload = out[:3500]
-            text += f"\n\n<pre>{_html_escape(payload)}</pre>"
+        body = out or ""
         if err and result.returncode != 0:
-            text += f"\n\nerr:\n<pre>{_html_escape(err[:500])}</pre>"
-        if len(text) > 4000:
-            text = text[:3900] + "\n\u2026(обрезано)"
-        await _safe_edit(msg, text, parse_mode="HTML")
+            body += f"\n\nerr:\n{err}"
+        # plain text (no HTML) - safer for noisy output; show TAIL
+        limit = 3500
+        if len(body) > limit:
+            body = "...(начало обрезано)\n" + body[-limit:]
+        text = (status + " " + f"{name} (exit {result.returncode})") + ("\n\n" + body if body else "")
+        await _safe_edit(msg, text)
     except subprocess.TimeoutExpired:
         await _safe_edit(msg, f"\u23f1 {name}: timeout {timeout}s")
     except Exception as e:
