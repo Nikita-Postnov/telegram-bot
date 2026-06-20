@@ -274,6 +274,18 @@ async def _resync_loop(interval_sec: int = 600):
 
 # ── хендлеры ─────────────────────────────────────────────────────────────
 async def _reply_hits(update: Update, query: str) -> None:
+    # Барьер доступа: поиск идёт по личным заметкам/напоминаниям владельца,
+    # поэтому посторонним выдачу не показываем. Закрывает разом /find,
+    # текстовое "найди ..." и голосовой путь (все сходятся сюда).
+    try:
+        from config import is_allowed
+        uid = update.effective_user.id if update.effective_user else None
+        if not is_allowed(uid, {}):
+            log.info("semantic search blocked for user=%r", uid)
+            return
+    except Exception as _se:
+        log.warning("semantic access check failed, denying: %r", _se)
+        return
     hits = search(query)
     if not hits:
         await update.message.reply_text(f"Ничего не нашёл по «{query}».")

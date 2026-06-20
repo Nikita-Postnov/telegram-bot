@@ -194,6 +194,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     user = update.effective_user
     if q is None or chat is None or user is None:
         return
+    # Барьер доступа: карточки напоминаний принадлежат владельцу.
+    try:
+        from config import is_allowed
+        if not is_allowed(user.id, context.bot_data):
+            await q.answer("Нет доступа", show_alert=False)
+            return
+    except Exception:
+        await q.answer("Нет доступа", show_alert=False)
+        return
 
     data = q.data or ""
 
@@ -476,6 +485,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     ctx = _extract_context(update)
     if ctx is None:
+        return
+    # Барьер доступа: приём ввода (новый текст/время напоминания) — только владелец.
+    try:
+        from config import is_allowed
+        if not is_allowed(update.effective_user.id if update.effective_user else None, context.bot_data):
+            return
+    except Exception:
         return
 
     db: Db = context.application.bot_data["db"]

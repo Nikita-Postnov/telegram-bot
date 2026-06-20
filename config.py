@@ -240,15 +240,37 @@ async def wake_poller(app: Application) -> None:
 
 
 # ── Проверка доступа (общая для всех addon) ───────────────────────────────────
-_ALLOWED_USER_PATH = BASE_DIR / "Data" / "gpt_allowed_user_id.txt"
+_ALLOWED_USER_PATH = BASE_DIR / "gpt_allowed_user_id.txt"  # BASE_DIR уже = .../Data
+
+# Жёсткий фолбэк: владелец бота. Используется, если файл-список недоступен,
+# чтобы НИКОГДА не открывать бота всем при сбое чтения (fail-closed).
+_OWNER_ID = 507121583
+
 
 def is_allowed(user_id: int, bot_data: dict) -> bool:
-    """Проверяет что user_id совпадает с разрешённым пользователем."""
+    """Проверяет, что user_id входит в список разрешённых.
+
+    ВАЖНО: при любой ошибке чтения списка доступ ЗАКРЫВАЕТСЯ (fail-closed),
+    а не открывается. Владелец (_OWNER_ID) разрешён всегда, чтобы сбой файла
+    не заблокировал и его самого.
+    """
+    try:
+        uid = int(user_id)
+    except Exception:
+        return False
+
+    # владелец — всегда разрешён, независимо от файла
+    if uid == _OWNER_ID:
+        return True
+
     allowed = bot_data.get("gpt_allowed_user_id")
     if allowed is None:
         try:
             allowed = int(_ALLOWED_USER_PATH.read_text(encoding="utf-8").strip())
             bot_data["gpt_allowed_user_id"] = allowed
         except Exception:
-            return True
-    return int(user_id) == int(allowed)
+            return False  # fail-closed: нет списка -> пускаем только владельца (выше)
+    try:
+        return uid == int(allowed)
+    except Exception:
+        return False
