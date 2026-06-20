@@ -24,6 +24,21 @@ _last_update_ts: float = time.time()
 _consecutive_fails: int = 0
 
 
+
+def _is_network_error(e: BaseException) -> bool:
+    """True для сетевых ошибок (httpx или PTB-обёрток NetworkError/TimedOut).
+    PTB оборачивает httpx-ошибки в свои типы, поэтому проверяем типы и текст."""
+    _net_types = (httpx.ReadError, httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout)
+    try:
+        from telegram.error import NetworkError as _TgNetErr, TimedOut as _TgTimedOut
+        _net_types = _net_types + (_TgNetErr, _TgTimedOut)
+    except Exception:
+        pass
+    if isinstance(e, _net_types):
+        return True
+    _msg = str(e).lower()
+    return any(k in _msg for k in ("readerror", "connecterror", "timed out", "timeout", "connection"))
+
 async def _heartbeat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         _m = getattr(update, "message", None) or getattr(update, "edited_message", None)
@@ -58,20 +73,9 @@ async def _watchdog_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         _consecutive_fails = 0
     except Exception as e:
-        # Протухший keep-alive к прокси после простоя даёт ReadError/ConnectError.
-        # Один прогревочный ретрай перед тем как считать это провалом.
-        # PTB оборачивает сетевые ошибки в telegram.error.NetworkError/TimedOut,
-        # поэтому проверяем и тип httpx, и PTB-обёртки, и текст сообщения.
-        _net_types = (httpx.ReadError, httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout)
-        try:
-            from telegram.error import NetworkError as _TgNetErr, TimedOut as _TgTimedOut
-            _net_types = _net_types + (_TgNetErr, _TgTimedOut)
-        except Exception:
-            pass
-        _msg = str(e).lower()
-        _is_net = isinstance(e, _net_types) or any(
-            k in _msg for k in ("readerror", "connecterror", "timed out", "timeout", "connection")
-        )
+        # Детект сетевой ошибки вынесен в _is_network_error (тестируемо).
+        # При сетевом обрыве (протухший keep-alive) — один прогревочный ретрай.
+        _is_net = _is_network_error(e)
         if _is_net:
             try:
                 await asyncio.sleep(2)

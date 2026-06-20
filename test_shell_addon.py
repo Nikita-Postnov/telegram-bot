@@ -1,0 +1,28 @@
+"""\u0422\u0435\u0441\u0442\u044b shell_addon: \u0438\u043c\u043f\u043e\u0440\u0442\u044b \u0438 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0441\u0442\u044c safe_edit.
+\u0417\u0430\u043a\u0440\u044b\u0432\u0430\u044e\u0442 \u0431\u0430\u0433 2026-06-20: _safe_edit \u0432\u044b\u0437\u044b\u0432\u0430\u043b safe_edit \u0431\u0435\u0437 \u0438\u043c\u043f\u043e\u0440\u0442\u0430 \u2192 NameError,
+\u0438 /gitpush \u0438\u0437 \u0431\u043e\u0442\u0430 \u043d\u0438\u043a\u043e\u0433\u0434\u0430 \u043d\u0435 \u043e\u0442\u0432\u0435\u0447\u0430\u043b.
+
+\u0417\u0430\u043f\u0443\u0441\u043a:
+    cd /root/telegram_bot && ./venv/bin/python -m pytest test_shell_addon.py -v
+"""
+import sys
+sys.path.insert(0, "/root/telegram_bot")
+
+import shell_addon
+
+
+class TestShellAddonImports:
+    def test_module_imports(self):
+        # \u0441\u0430\u043c \u0444\u0430\u043a\u0442 \u0443\u0441\u043f\u0435\u0448\u043d\u043e\u0433\u043e import \u0432\u044b\u0448\u0435 \u2014 \u0443\u0436\u0435 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430
+        assert shell_addon is not None
+
+    def test_safe_edit_available(self):
+        # safe_edit \u0434\u043e\u043b\u0436\u0435\u043d \u0431\u044b\u0442\u044c \u0432 namespace \u043c\u043e\u0434\u0443\u043b\u044f (\u0431\u044b\u043b \u0437\u0430\u0431\u044b\u0442 \u0438\u043c\u043f\u043e\u0440\u0442)
+        assert hasattr(shell_addon, "safe_edit"), "safe_edit \u043d\u0435 \u0438\u043c\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u043d \u0432 shell_addon"
+        assert callable(shell_addon.safe_edit)
+
+    def test_run_script_no_html_parse_mode(self):
+        # \u043f\u043e\u0441\u043b\u0435 \u0444\u0438\u043a\u0441\u0430 \u0432\u044b\u0432\u043e\u0434 plain-text, \u0431\u0435\u0437 parse_mode="HTML" (\u043b\u043e\u043c\u0430\u043b\u0441\u044f \u043d\u0430 \u0434\u043b\u0438\u043d\u043d\u043e\u043c \u0432\u044b\u0432\u043e\u0434\u0435)
+        import inspect
+        src = inspect.getsource(shell_addon._run_script)
+        assert 'parse_mode="HTML"' not in src, "_run_script \u043d\u0435 \u0434\u043e\u043b\u0436\u0435\u043d \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c HTML parse_mode"
