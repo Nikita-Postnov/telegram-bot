@@ -47,8 +47,9 @@ async def _heartbeat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             _t = (_m.text or _m.caption or "")[:40]
             _kind = "text" if _m.text else ("caption" if _m.caption else "other")
             _lg.getLogger("inupd").info(
-                "IN chat=%s thread=%s kind=%s text=%r",
+                "IN chat=%s user=%s thread=%s kind=%s text=%r",
                 getattr(_m.chat, "id", None),
+                getattr(getattr(_m, "from_user", None), "id", None),
                 getattr(_m, "message_thread_id", None),
                 _kind, _t,
             )

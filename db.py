@@ -397,8 +397,14 @@ class Db:
     )
 
     @staticmethod
-    def _vk_peer_id_default() -> int | None:
-        """Читает дефолтный VK peer_id из конфига."""
+    @staticmethod
+    def _vk_peer_id_default(user_id: int | None = None) -> int | None:
+        """Дефолтный VK peer_id из конфига — ТОЛЬКО для владельца бота.
+        Для гостей возвращает None, чтобы их напоминания не дублировались
+        в VK владельца."""
+        _OWNER_ID = 507121583
+        if user_id is not None and int(user_id) != _OWNER_ID:
+            return None
         try:
             from pathlib import Path
             p = Path("/root/telegram_bot/Data/vk_notify_peer_id.txt")
@@ -413,7 +419,7 @@ class Db:
         source: str = "tg", vk_peer_id: Optional[int] = None,
         attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
-        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default(user_id)
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_ONCE, None, None,
@@ -430,7 +436,7 @@ class Db:
         not_after_local_hhmm: Optional[str] = None,
         source: str = "tg", vk_peer_id: Optional[int] = None,
     ) -> int:
-        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default(user_id)
         return await self._insert(self._INSERT_GEO_SQL, (
             chat_id, user_id, thread_id, text, KIND_GEO,
             created_at_utc_ts, source, vk_pid,
@@ -443,7 +449,7 @@ class Db:
         source: str = "tg", vk_peer_id: Optional[int] = None,
         attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
-        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default(user_id)
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_EVERY, interval_seconds, None,
@@ -457,7 +463,7 @@ class Db:
         source: str = "tg", vk_peer_id: Optional[int] = None,
         attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
-        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default(user_id)
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_WEEKDAYS, None, weekday_time_hhmm,
@@ -471,7 +477,7 @@ class Db:
         source: str = "tg", vk_peer_id: Optional[int] = None,
         attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
-        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default(user_id)
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_WEEKLY, None, weekly_spec,
@@ -485,7 +491,7 @@ class Db:
         source: str = "tg", vk_peer_id: Optional[int] = None,
         attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
-        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default(user_id)
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_MONTHLY, None, monthly_spec,
@@ -499,7 +505,7 @@ class Db:
         source: str = "tg", vk_peer_id: Optional[int] = None,
         attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
-        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default(user_id)
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_YEARLY, None, yearly_spec,
@@ -513,7 +519,7 @@ class Db:
         source: str = "tg", vk_peer_id: Optional[int] = None,
         attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
-        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default(user_id)
         return await self._insert(self._INSERT_SQL, (
             chat_id, user_id, thread_id, text,
             KIND_MULTI_WEEKLY, None, multi_weekly_spec,
@@ -529,7 +535,7 @@ class Db:
         source: str = "tg", vk_peer_id: Optional[int] = None,
         attachment_file_id: Optional[str] = None, attachment_type: Optional[str] = None,
     ) -> int:
-        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default()
+        vk_pid = vk_peer_id if vk_peer_id is not None else self._vk_peer_id_default(user_id)
         sql = (
             "INSERT INTO reminders "
             "(chat_id, user_id, thread_id, text, kind, interval_seconds, weekday_time_hhmm, "
