@@ -162,6 +162,7 @@ def reminder_actions_kb(
                 InlineKeyboardButton("🗑 Удалить", callback_data=f"del:{reminder_id}"),
                 InlineKeyboardButton("▶️ Возобновить", callback_data=f"resume:{reminder_id}"),
                 InlineKeyboardButton("✏️ Текст", callback_data=f"edit:{reminder_id}"),
+                InlineKeyboardButton("🕐 Время", callback_data=f"edittime:{reminder_id}"),
             ],
         ]
     else:
@@ -170,6 +171,7 @@ def reminder_actions_kb(
                 InlineKeyboardButton("🗑 Удалить", callback_data=f"del:{reminder_id}"),
                 InlineKeyboardButton("⏸ Пауза", callback_data=f"pause:{reminder_id}"),
                 InlineKeyboardButton("✏️ Текст", callback_data=f"edit:{reminder_id}"),
+                InlineKeyboardButton("🕐 Время", callback_data=f"edittime:{reminder_id}"),
             ],
             [
                 InlineKeyboardButton("−1ч", callback_data=f"shift:{reminder_id}:-3600"),

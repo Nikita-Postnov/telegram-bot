@@ -644,6 +644,14 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 return
         except Exception as _e:
             log.exception("macro check failed: %s", _e)
+        # === Семантический поиск голосом ("найди про ...") ===
+        try:
+            import semantic_addon
+            if await semantic_addon.maybe_handle_search(update, text):
+                log.info("voice: semantic search handled, exit")
+                return
+        except Exception as _e:
+            log.exception("voice semantic search failed: %s", _e)
         if silent:
             try:
                 if msg:

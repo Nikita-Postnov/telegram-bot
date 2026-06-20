@@ -95,6 +95,12 @@ async def _save_as_note(update, context, text):
     }
     notes.append(note)
     save_notes(notes)
+    try:
+        import semantic_addon
+        semantic_addon.index_note(new_id, text)
+    except Exception as _se:
+        import logging
+        logging.getLogger(__name__).warning("semantic index_note failed: %r", _se)
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("✏️ Изменить", callback_data=f"catchall_edit:{new_id}"),
         InlineKeyboardButton("🗑 Удалить", callback_data=f"catchall_del:{new_id}")
