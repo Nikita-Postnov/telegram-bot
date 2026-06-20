@@ -510,6 +510,11 @@ async def cmd_note_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     _save(notes)
+    try:
+        import semantic_addon
+        semantic_addon.remove_item(f"note:{note_id}")
+    except Exception as _se:
+        log.warning("semantic remove_item failed: %r", _se)
     import undo_addon
     if deleted:
         undo_addon.record(user_id, "note_delete", {"id": note_id, "note": deleted[0]}, f"Заметка #{note_id}")

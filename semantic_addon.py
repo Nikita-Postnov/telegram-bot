@@ -201,6 +201,77 @@ def search(query: str, top_k: int = TOP_K) -> list[tuple[str, str, str, float]]:
     return [r for r in out if r[3] >= MIN_SCORE][:top_k]
 
 
+# ── ресинк индекса с источниками ──────────────────────────────────────────
+def _collect_corpus() -> list[tuple[str, str, str]]:
+    """Актуальный набор для индекса: заметки + активные напоминания.
+    Возвращает [(item_id, source, text), ...]."""
+    items: list[tuple[str, str, str]] = []
+    # заметки
+    try:
+        from notes_storage import load_notes
+        for n in load_notes():
+            nid = n.get("id")
+            txt = (n.get("text") or "").strip()
+            if nid is not None and txt:
+                items.append((f"note:{nid}", "note", txt))
+    except Exception as e:
+        log.warning("semantic resync: load_notes failed: %r", e)
+    # активные напоминания
+    try:
+        import sqlite3
+        con = sqlite3.connect(DB_PATH, timeout=10)
+        for rid, txt in con.execute(
+            "SELECT id, text FROM reminders WHERE enabled=1 AND text IS NOT NULL"
+        ):
+            if txt and txt.strip():
+                items.append((f"rem:{rid}", "reminder", txt.strip()))
+        con.close()
+    except Exception as e:
+        log.warning("semantic resync: reminders read failed: %r", e)
+    return items
+
+
+def resync() -> tuple[int, int]:
+    """Полная сверка индекса с источниками.
+    Переиндексирует изменённое (UPSERT по тексту) и удаляет пропавшее.
+    Возвращает (проиндексировано, удалено)."""
+    corpus = _collect_corpus()
+    want = {item_id: (source, text) for item_id, source, text in corpus}
+
+    # что сейчас в индексе: id -> text
+    with _conn() as c:
+        have = {row[0]: row[1] for row in
+                c.execute("SELECT item_id, text FROM sem_index")}
+
+    # удалить исчезнувшее
+    removed = 0
+    for item_id in have:
+        if item_id not in want:
+            remove_item(item_id)
+            removed += 1
+
+    # добавить новое / переиндексировать изменённый текст
+    indexed = 0
+    for item_id, (source, text) in want.items():
+        if have.get(item_id) != text:   # новое или текст поменялся
+            index_item(item_id, text, source)
+            indexed += 1
+
+    if indexed or removed:
+        log.info("semantic resync: +%d / -%d", indexed, removed)
+    return indexed, removed
+
+
+async def _resync_loop(interval_sec: int = 600):
+    import asyncio
+    while True:
+        await asyncio.sleep(interval_sec)
+        try:
+            await asyncio.to_thread(resync)
+        except Exception as e:
+            log.warning("semantic resync loop error: %r", e)
+
+
 # ── хендлеры ─────────────────────────────────────────────────────────────
 async def _reply_hits(update: Update, query: str) -> None:
     hits = search(query)
@@ -266,3 +337,11 @@ def register(app):
         except Exception as e:
             log.warning("semantic: прогрев не удался: %r", e)
     threading.Thread(target=_warmup, daemon=True).start()
+    # Фоновый ресинк индекса с заметками/напоминаниями (каждые 10 мин):
+    # подхватывает правки и подчищает удалённое, что прошло мимо точечных хуков.
+    try:
+        import asyncio
+        asyncio.get_event_loop().create_task(_resync_loop(600))
+        log.info("semantic: resync loop scheduled (every 600s)")
+    except Exception as e:
+        log.warning("semantic: resync loop not scheduled: %r", e)

@@ -264,6 +264,12 @@ async def catchall_del_callback(update: Update, context: ContextTypes.DEFAULT_TY
         notes.remove(note)
         save_notes(notes)
         try:
+            import semantic_addon
+            semantic_addon.remove_item(f"note:{note_id}")
+        except Exception as _se:
+            import logging
+            logging.getLogger(__name__).warning("semantic remove_item failed: %r", _se)
+        try:
             await query.delete_message()
         except Exception:
             pass
