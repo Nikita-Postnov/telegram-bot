@@ -494,6 +494,8 @@ def build_app(token: str) -> Application:
     checklist_addon.setup(app)
     import catchall_addon
     catchall_addon.setup(app, group=1)
+    import semantic_addon
+    semantic_addon.register(app)
     import watchdog_addon
     watchdog_addon.register(app)
     app.add_error_handler(on_error)

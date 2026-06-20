@@ -252,6 +252,23 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             pass
         return
 
+    m_edittime = re.match(r"^edittime:(\d+)$", data)
+    if m_edittime:
+        rid = int(m_edittime.group(1))
+        context.user_data["pending_edittime_id"] = rid
+        context.user_data["pending_edittime_at"] = now_utc_ts()
+        context.user_data["pending_edittime_chat_id"] = chat_id
+        context.user_data["pending_edittime_thread_id"] = scope_tid
+        # сбрасываем конкурирующие pending-состояния
+        context.user_data.pop("pending_edit_id", None)
+        context.user_data.pop("pending_snooze_id", None)
+        await q.answer(
+            "Отправьте новую дату/время следующим сообщением.\n"
+            "Примеры: 2026-04-01 09:00, завтра 14:00, через 2 часа",
+            show_alert=True,
+        )
+        return
+
     m_edit = re.match(r"^edit:(\d+)$", data)
     if m_edit:
         rid = int(m_edit.group(1))
@@ -512,6 +529,67 @@ async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYP
         else:
             await send_to_context(update, context, "Не удалось отложить напоминание — оно не найдено или создано не вами.")
         raise ApplicationHandlerStop
+
+    # ── Приём новой даты/времени (кнопка "🕐 Время") ──────────────────────
+    rid_time = context.user_data.get("pending_edittime_id")
+    if rid_time is not None:
+        pe_chat = context.user_data.get("pending_edittime_chat_id")
+        pe_thread = context.user_data.get("pending_edittime_thread_id")
+        if pe_chat == ctx.chat_id and pe_thread == ctx.thread_id:
+            pe_at = context.user_data.get("pending_edittime_at", 0)
+            # очистка состояния
+            for _k in ("pending_edittime_id", "pending_edittime_at",
+                       "pending_edittime_chat_id", "pending_edittime_thread_id"):
+                context.user_data.pop(_k, None)
+
+            if (now_utc_ts() - pe_at) > 300:
+                await send_to_context(update, context,
+                    "Время ожидания истекло. Нажмите кнопку 🕐 ещё раз.")
+                raise ApplicationHandlerStop
+
+            if not text_value:
+                await send_to_context(update, context,
+                    "Пустой ввод. Примеры: 2026-04-01 09:00, завтра 14:00, через 2 часа")
+                raise ApplicationHandlerStop
+
+            reminder = await db.get_by_id(int(rid_time))
+            if reminder is None or reminder.user_id != ctx.user_id:
+                await send_to_context(update, context,
+                    "Напоминание не найдено или создано не вами.")
+                raise ApplicationHandlerStop
+
+            user_tz = _user_tz(context.application.bot_data, ctx.user_id)
+            try:
+                dt_local, _ = parse_natural_when_and_text(
+                    text_value.split(), default_text=reminder.text,
+                    require_text=False, user_tz=user_tz,
+                )
+                new_ts = int(dt_local.astimezone(UTC).timestamp())
+            except (ValueError, KeyError):
+                await send_to_context(update, context,
+                    "Не удалось распознать дату/время.\n"
+                    "Примеры: 2026-04-01 09:00, завтра 14:00, через 2 часа")
+                raise ApplicationHandlerStop
+
+            if new_ts <= now_utc_ts():
+                await send_to_context(update, context, "Указанное время уже прошло.")
+                raise ApplicationHandlerStop
+
+            await db.update_next_or_disable(int(rid_time),
+                next_run_utc_ts=new_ts, enabled=ENABLED_ACTIVE)
+            await wake_poller(context.application)
+            logging.info("edit time | id=%s user_id=%s new_ts=%s",
+                rid_time, ctx.user_id, new_ts)
+
+            updated = await db.get_by_id(int(rid_time))
+            enabled = updated.enabled if updated is not None else ENABLED_ACTIVE
+            await send_to_context(update, context,
+                f"✅ Напоминание #{rid_time} перенесено.\n"
+                f"Новое время: {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})",
+                reply_markup=reminder_actions_kb(int(rid_time),
+                    reminder.text, enabled=enabled, include_hide=True),
+            )
+            raise ApplicationHandlerStop
 
     rid = context.user_data.get("pending_edit_id")
     if rid is None:
