@@ -151,6 +151,13 @@ async def _save_as_reminder(update, context, text):
 async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.message.text:
         return
+    # Барьер доступа: посторонние не пишут в заметки/задачи владельца.
+    try:
+        from config import is_allowed
+        if not is_allowed(update.effective_user.id if update.effective_user else None, context.bot_data):
+            return
+    except Exception:
+        return
     text = update.message.text.strip()
     if not text:
         return
@@ -252,6 +259,14 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def catchall_del_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    try:
+        from config import is_allowed
+        if not is_allowed(update.effective_user.id if update.effective_user else None, context.bot_data):
+            await query.answer("Нет доступа", show_alert=False)
+            return
+    except Exception:
+        await query.answer("Нет доступа", show_alert=False)
+        return
     await query.answer()
     try:
         note_id = int(query.data.split(":")[1])
@@ -281,6 +296,14 @@ async def catchall_edit_callback(update: Update, context: ContextTypes.DEFAULT_T
     """✏️ Нажатие кнопки Изменить — ставит pending state, слёт цитату с кнопкой copy."""
     import time
     query = update.callback_query
+    try:
+        from config import is_allowed
+        if not is_allowed(update.effective_user.id if update.effective_user else None, context.bot_data):
+            await query.answer("Нет доступа", show_alert=False)
+            return
+    except Exception:
+        await query.answer("Нет доступа", show_alert=False)
+        return
     await query.answer()
     try:
         note_id = int(query.data.split(":")[1])

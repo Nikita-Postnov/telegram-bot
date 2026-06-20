@@ -23,6 +23,33 @@ log = logging.getLogger("birthday_addon")
 
 _ALLOWED_PATH   = Path("/root/telegram_bot/Data/gpt_allowed_user_id.txt")
 _BIRTHDAY_PATH  = Path("/root/telegram_bot/Data/birthdays.json")
+_BDAY_GUESTS_PATH = Path("/root/telegram_bot/Data/bday_guests.txt")
+
+
+def _bday_guests() -> set[int]:
+    """Множество user_id, кому разрешён доступ к функции дней рождения
+    (помимо владельца). Один user_id на строку. Сбой чтения = пустой набор."""
+    try:
+        ids = set()
+        for line in _BDAY_GUESTS_PATH.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                ids.add(int(line))
+        return ids
+    except Exception:
+        return set()
+
+
+def _bday_allowed(user_id) -> bool:
+    """Доступ к дням рождения: владелец (через is_allowed) ИЛИ гость из списка."""
+    try:
+        uid = int(user_id)
+    except Exception:
+        return False
+    if uid in _bday_guests():
+        return True
+    # владелец определяется штатной is_allowed (она же fail-closed)
+    return is_allowed(uid, {})
 _NOTIFY_HOUR    = 7   # время уведомления
 _NOTIFY_MINUTE  = 0
 
@@ -240,7 +267,7 @@ def _normalize_birthday_name(name: str) -> str:
 async def cmd_birthday_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/birthday_add Имя ДД.ММ или ДД.ММ.ГГГГ"""
     user_id = update.effective_user.id
-    if not is_allowed(user_id, context.bot_data):
+    if not _bday_allowed(user_id):
         return
 
     args = context.args or []
@@ -395,7 +422,7 @@ MONTH_NAMES_RU = {
 async def cmd_birthdays(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/birthdays [месяц] — список дней рождения (опционально фильтр по месяцу)."""
     user_id = update.effective_user.id
-    if not is_allowed(user_id, context.bot_data):
+    if not _bday_allowed(user_id):
         return
 
     filter_month = None
@@ -408,6 +435,8 @@ async def cmd_birthdays(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             filter_month = MONTH_NAMES_RU[arg]
 
     birthdays = _load()
+    # Каждый видит только свои дни рождения.
+    birthdays = [b for b in birthdays if b.get("user_id") == user_id]
     if not birthdays:
         await (update.message or update.effective_message).reply_text(
             "Дней рождения нет.\n"
@@ -487,7 +516,7 @@ async def cmd_birthdays(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/birthday_del Имя — удалить день рождения."""
     user_id = update.effective_user.id
-    if not is_allowed(user_id, context.bot_data):
+    if not _bday_allowed(user_id):
         return
 
     name = " ".join(context.args or []).strip()
@@ -495,8 +524,7 @@ async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await (update.message or update.effective_message).reply_text("Использование: /birthday_del Иван")
         return
 
-    birthdays = _load()
-    before    = len(birthdays)
+    all_bd = _load()
 
     def _name_matches(stored: str, query: str) -> bool:
         """Сравниваем имена, игнорируя префикс ДР и регистр."""
@@ -504,14 +532,17 @@ async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         q = query.lower().removeprefix("др ").strip()
         return s == q or stored.lower() == q
 
-    deleted   = [b for b in birthdays if _name_matches(b["name"], name)]
-    birthdays = [b for b in birthdays if not _name_matches(b["name"], name)]
+    # Работаем ТОЛЬКО со своими записями; чужие (других user_id) не трогаем.
+    mine   = [b for b in all_bd if b.get("user_id") == user_id]
+    others = [b for b in all_bd if b.get("user_id") != user_id]
+    deleted   = [b for b in mine if _name_matches(b["name"], name)]
+    mine_kept = [b for b in mine if not _name_matches(b["name"], name)]
 
-    if len(birthdays) == before:
+    if not deleted:
         await (update.message or update.effective_message).reply_text(f"День рождения «{name}» не найден.")
         return
 
-    _save(birthdays)
+    _save(others + mine_kept)
 
     # Отключаем напоминания в БД
     if deleted:
@@ -542,7 +573,7 @@ async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     /birthday_edit Иван имя=Ваня дата=20.05
     """
     user_id = update.effective_user.id
-    if not is_allowed(user_id, context.bot_data):
+    if not _bday_allowed(user_id):
         return
 
     args = context.args or []
@@ -574,7 +605,8 @@ async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         s = stored.lower().removeprefix("др ").strip()
         q = query.lower().removeprefix("др ").strip()
         return s == q or stored.lower() == q
-    entry = next((b for b in birthdays if _name_matches_edit(b['name'], old_name)), None)
+    entry = next((b for b in birthdays
+                  if b.get("user_id") == user_id and _name_matches_edit(b['name'], old_name)), None)
     if not entry:
         await (update.message or update.effective_message).reply_text(f"День рождения «{old_name}» не найден.\nСписок: /birthdays")
         return
@@ -661,7 +693,7 @@ async def cmd_birthday_remind(update: Update, context: ContextTypes.DEFAULT_TYPE
     /birthday_remind Иван 0 09:00 — в день рождения в 09:00
     """
     user_id = update.effective_user.id
-    if not is_allowed(user_id, context.bot_data):
+    if not _bday_allowed(user_id):
         return
 
     args = context.args or []
@@ -701,7 +733,8 @@ async def cmd_birthday_remind(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     # Находим день рождения
     birthdays = _load()
-    entry = next((b for b in birthdays if b["name"].lower() == name.lower()), None)
+    entry = next((b for b in birthdays
+                  if b.get("user_id") == user_id and b["name"].lower() == name.lower()), None)
     if not entry:
         await (update.message or update.effective_message).reply_text(
             f"День рождения «{name}» не найден.\n"
@@ -824,7 +857,9 @@ async def cmd_birthday_confirm_cb(update, context):
     days_left   = pending["days_left"]
     fire_ts     = pending["fire_ts"]
     birthdays = _load()
-    birthdays = [b for b in birthdays if b["name"].lower() != name.lower()]
+    # Дедуп по имени — ТОЛЬКО среди своих записей, чужие не трогаем.
+    birthdays = [b for b in birthdays
+                 if not (b.get("user_id") == user_id and b["name"].lower() == name.lower())]
     birthdays.append({
         "name": name, "day": day, "month": month, "birth_year": birth_year,
         "reminder_text": text, "chat_id": chat_id, "thread_id": thread_id, "user_id": user_id,
@@ -859,7 +894,7 @@ async def cmd_birthday_confirm_cb(update, context):
 async def cmd_birthday_test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/birthday_test — превью ближайших ДР (4..0 дней) + ручной запуск рассылки."""
     user_id = update.effective_user.id
-    if not is_allowed(user_id, context.bot_data):
+    if not _bday_allowed(user_id):
         return
     import json
     from datetime import datetime, timedelta
@@ -871,6 +906,8 @@ async def cmd_birthday_test(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         bdays = json.loads(_BIRTHDAY_PATH.read_text(encoding="utf-8"))
     except Exception:
         bdays = []
+    # Превью — только свои ДР.
+    bdays = [b for b in bdays if b.get("user_id") == user_id]
     now = datetime.now(tz=ZoneInfo("Europe/Moscow"))
     labels = {0: "🎂 Сегодня", 1: "⏰ Завтра", 2: "📅 Послезавтра",
               3: "📅 Через 3 дня", 4: "📅 Через 4 дня"}
@@ -968,39 +1005,46 @@ async def check_birthdays_daily(app) -> None:
         3: "\U0001f4c5 <b>Через 3 дня день рождения:</b>",
         4: "\U0001f4c5 <b>Через 4 дня день рождения:</b>",
     }
-    sections = []
-    all_bds = []
+    # Группируем ДР по чату-владельцу: в каждый чат уходят ТОЛЬКО его записи,
+    # чтобы ДР одного пользователя не утекали в чат другого.
+    any_hits = False
+    # chat_id -> {"tid": thread_id, "bds": [(b, target_year), ...]}
+    per_chat: dict = {}
     for delta in range(5):
         d = d0 + timedelta(days=delta)
-        hits = [b for b in bdays if _match(b, d)]
-        if hits:
-            sections.append((DELTA_LABELS[delta], hits, d.year))
-            all_bds.extend(hits)
+        for b in bdays:
+            if not _match(b, d):
+                continue
+            cid = b.get("chat_id")
+            if not cid:
+                continue
+            any_hits = True
+            slot = per_chat.setdefault(cid, {"tid": b.get("thread_id"),
+                                             "by_delta": {}})
+            slot["by_delta"].setdefault(delta, (d.year, []))[1].append(b)
 
-    if not sections:
+    if not any_hits:
         st["last"] = today_str
         _birthday_auto_state_path.write_text(json.dumps(st))
         return
 
-    lines_out = []
-    for title, bds, yr in sections:
-        lines_out.append(title)
-        lines_out.append("")
-        for b in bds:
-            lines_out.append(_fmt(b, yr))
-        lines_out.append("")
-    text = "\n".join(lines_out).strip()
-
-    # Отправляем в каждый уникальный чат (из всех затронутых ДР)
-    chat_map = {}  # cid -> tid
-    for b in all_bds:
-        cid = b.get("chat_id")
-        if cid and cid not in chat_map:
-            chat_map[cid] = b.get("thread_id")
-    for cid, tid in chat_map.items():
+    for cid, slot in per_chat.items():
+        lines_out = []
+        for delta in range(5):
+            if delta not in slot["by_delta"]:
+                continue
+            yr, bds = slot["by_delta"][delta]
+            lines_out.append(DELTA_LABELS[delta])
+            lines_out.append("")
+            for b in bds:
+                lines_out.append(_fmt(b, yr))
+            lines_out.append("")
+        text = "\n".join(lines_out).strip()
+        if not text:
+            continue
         try:
             await app.bot.send_message(
-                chat_id=cid, message_thread_id=tid,
+                chat_id=cid, message_thread_id=slot["tid"],
                 text=text, parse_mode="HTML",
             )
         except Exception as e:
