@@ -60,7 +60,18 @@ async def _watchdog_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
     except Exception as e:
         # Протухший keep-alive к прокси после простоя даёт ReadError/ConnectError.
         # Один прогревочный ретрай перед тем как считать это провалом.
-        _is_net = isinstance(e, (httpx.ReadError, httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout))
+        # PTB оборачивает сетевые ошибки в telegram.error.NetworkError/TimedOut,
+        # поэтому проверяем и тип httpx, и PTB-обёртки, и текст сообщения.
+        _net_types = (httpx.ReadError, httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout)
+        try:
+            from telegram.error import NetworkError as _TgNetErr, TimedOut as _TgTimedOut
+            _net_types = _net_types + (_TgNetErr, _TgTimedOut)
+        except Exception:
+            pass
+        _msg = str(e).lower()
+        _is_net = isinstance(e, _net_types) or any(
+            k in _msg for k in ("readerror", "connecterror", "timed out", "timeout", "connection")
+        )
         if _is_net:
             try:
                 await asyncio.sleep(2)
