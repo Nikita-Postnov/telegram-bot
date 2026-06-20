@@ -63,6 +63,15 @@ def _load() -> list[dict]:
 
 def _save(notes: list[dict]) -> None:
     _NOTES_PATH.write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Фоновая синхронизация семантического индекса после любого изменения
+    # заметок (создание/правка/удаление любым путём — /note, catchall и т.д.).
+    # В отдельном потоке, чтобы не блокировать ответ пользователю.
+    try:
+        import threading
+        import semantic_addon
+        threading.Thread(target=semantic_addon.resync, daemon=True).start()
+    except Exception as _se:
+        log.warning("semantic resync trigger failed: %r", _se)
 
 
 def _next_id(notes: list[dict]) -> int:

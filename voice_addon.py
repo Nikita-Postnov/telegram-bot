@@ -39,10 +39,15 @@ def _get_voice_prompt() -> str:
     try:
         with open(_VOICE_PROMPT_PATH, "r", encoding="utf-8") as f:
             text = f.read().strip().replace("\n", " ")
-        if len(text) > _WHISPER_PROMPT_LIMIT:
-            log.warning("voice prompt %d chars, trimming to %d", len(text), _WHISPER_PROMPT_LIMIT)
-            text = text[:_WHISPER_PROMPT_LIMIT]
-        log.info("voice prompt loaded: %d chars", len(text))
+        # Groq меряет лимит промпта в БАЙТАХ utf-8, а не в символах
+        # (сообщение API "N characters" вводит в заблуждение). Кириллица
+        # = 2 байта/символ, поэтому обрезаем именно по байтам.
+        raw = text.encode("utf-8")
+        if len(raw) > _WHISPER_PROMPT_LIMIT:
+            log.warning("voice prompt %d bytes, trimming to %d", len(raw), _WHISPER_PROMPT_LIMIT)
+            # обрезаем по байтам, затем чистим возможный «битый» хвостовой символ
+            text = raw[:_WHISPER_PROMPT_LIMIT].decode("utf-8", errors="ignore")
+        log.info("voice prompt loaded: %d chars / %d bytes", len(text), len(text.encode("utf-8")))
         _VOICE_PROMPT_CACHE = text
     except Exception as e:
         log.warning("voice prompt load failed: %r, using empty", e)
