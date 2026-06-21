@@ -80,6 +80,11 @@ async def poller(app: Application) -> None:
                         continue
 
                     # Send with snooze buttons (NEW)
+                    # thread_id осмыслен только для групп (chat_id < 0).
+                    # В личке (chat_id > 0) тред НЕ передаём — иначе Telegram
+                    # отбивает "Message thread not found" (особенно если ДР
+                    # создавался во временном треде business-аккаунта).
+                    _thread = r.thread_id if (r.chat_id and r.chat_id < 0) else None
                     try:
                         _fid = getattr(r, "attachment_file_id", None)
                         _ftype = getattr(r, "attachment_type", None)
@@ -87,24 +92,24 @@ async def poller(app: Application) -> None:
                             await bot.send_photo(
                                 chat_id=r.chat_id, photo=_fid,
                                 caption=r.text or None,
-                                message_thread_id=r.thread_id, reply_markup=kb,
+                                message_thread_id=_thread, reply_markup=kb,
                             )
                         elif _fid and _ftype == "document":
                             await bot.send_document(
                                 chat_id=r.chat_id, document=_fid,
                                 caption=r.text or None,
-                                message_thread_id=r.thread_id, reply_markup=kb,
+                                message_thread_id=_thread, reply_markup=kb,
                             )
                         elif _fid and _ftype == "video":
                             await bot.send_video(
                                 chat_id=r.chat_id, video=_fid,
                                 caption=r.text or None,
-                                message_thread_id=r.thread_id, reply_markup=kb,
+                                message_thread_id=_thread, reply_markup=kb,
                             )
                         else:
                             await bot.send_message(
                                 chat_id=r.chat_id, text=send_text,
-                                message_thread_id=r.thread_id,
+                                message_thread_id=_thread,
                                 disable_web_page_preview=True, reply_markup=kb,
                             )
                         logging.info(
