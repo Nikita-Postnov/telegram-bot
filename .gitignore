@@ -17,3 +17,7 @@ patch_*.py
 audit_*.py
 *.bak.*
 Data/cookies.txt
+
+Data/telegram_config.json
+Data/telegram_user.json
+Data/telegram_chats.json
