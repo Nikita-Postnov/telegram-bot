@@ -18,6 +18,7 @@ logger = logging.getLogger("dl_addon")
 _YTDLP = "/root/telegram_bot/venv/bin/yt-dlp"
 _COOKIES = "/root/telegram_bot/Data/cookies.txt"
 _IG_PROXY = "/root/telegram_bot/Data/ig_proxy.txt"
+_IG_COOKIES = "/root/telegram_bot/Data/ig_cookies.txt"
 _TG_LIMIT = 50 * 1024 * 1024
 _VIDEO_LIMIT = 20 * 1024 * 1024  # порог отдачи видео через прокси (тюнить)
 _PHOTO_LIMIT = 10 * 1024 * 1024
@@ -68,6 +69,13 @@ def _is_instagram(url: str) -> bool:
     return bool(re.search(r"instagram\.com", url or "", re.I))
 
 
+def _cookies_for(url: str) -> str:
+    """Для Instagram — отдельные IG-куки (если есть), иначе общий cookies.txt."""
+    if _is_instagram(url) and os.path.exists(_IG_COOKIES):
+        return _IG_COOKIES
+    return _COOKIES
+
+
 def _probe_worthy(url: str) -> bool:
     u = (url or "").lower()
     return not ("youtube.com/watch" in u or "youtu.be/" in u)
@@ -92,8 +100,9 @@ def _ydl_args(url, audio, outtmpl, yt_client="", height=720, playlist_items=""):
         base += ["--no-playlist"]
     if PROXY_URL:
         base += ["--proxy", PROXY_URL]
-    if os.path.exists(_COOKIES):
-        base += ["--cookies", _COOKIES]
+    _ck = _cookies_for(url)
+    if os.path.exists(_ck):
+        base += ["--cookies", _ck]
     if not yt_client and _is_youtube(url):
         yt_client = _YT_PLAYER_CLIENT
     if yt_client:
@@ -258,8 +267,9 @@ async def _probe(url: str) -> int:
             "-J", "--no-warnings", "--socket-timeout", "20", "--retries", "2", "--extractor-retries", "1"]
     if PROXY_URL:
         args += ["--proxy", PROXY_URL]
-    if os.path.exists(_COOKIES):
-        args += ["--cookies", _COOKIES]
+    _ck = _cookies_for(url)
+    if os.path.exists(_ck):
+        args += ["--cookies", _ck]
     args.append(url)
     rc, out, _err = await _run_out(args, timeout=_PROBE_TIMEOUT)
     if rc is None or not out:
@@ -630,6 +640,9 @@ async def cmd_dl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "🧾 /dlq — очередь. Видео до ~20 МБ (отдача через прокси), звук/фото крупнее.")
         return
     if _is_instagram(url) and not os.path.exists(_IG_PROXY):
+        # Instagram блокирует серверный IP прокси на уровне сети (Read timeout,
+        # "API is not granting access") — куки тут не помогают. Нужен отдельный
+        # резидентный/мобильный прокси в ig_proxy.txt. Пока его нет — отказ.
         await msg.reply_text(
             "📵 Instagram сейчас недоступен: его страницы блокируются с серверного IP. "
             "Поддерживаются YouTube и другие источники."
