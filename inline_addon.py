@@ -45,11 +45,14 @@ def _load_desktop_notes():
     return result
 
 
-def _search_notes(query, max_results=5):
+def _search_notes(query, max_results=5, user_id=None):
     all_notes = []
     try:
         bot_notes = json.loads(_NOTES_PATH.read_text(encoding="utf-8"))
         if isinstance(bot_notes, list):
+            # Изоляция: показываем только заметки запросившего (если задан user_id).
+            if user_id is not None:
+                bot_notes = [n for n in bot_notes if n.get("user_id") == user_id]
             all_notes.extend(bot_notes)
     except Exception:
         pass
@@ -156,7 +159,7 @@ async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if r:
             results = [r]
     else:
-        notes = _search_notes(query)
+        notes = _search_notes(query, user_id=user_id)
         results = _build_note_results(notes)
     if not results:
         results.append(InlineQueryResultArticle(
