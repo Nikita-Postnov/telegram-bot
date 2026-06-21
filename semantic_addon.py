@@ -327,7 +327,11 @@ async def on_text_find(update: Update, context: ContextTypes.DEFAULT_TYPE):
     Перехватывает 'найди ...' для обычного текста. group=-3, чтобы сработать
     раньше catchall (group=-2) и не дать ему сохранить запрос как заметку.
     """
-    if await maybe_handle_search(update, update.message.text or ""):
+    # update.message == None при редактировании (приходит edited_message).
+    msg = update.message or update.edited_message
+    if msg is None or not msg.text:
+        return
+    if await maybe_handle_search(update, msg.text):
         raise ApplicationHandlerStop  # текст обработан, дальше не передаём
 
 
