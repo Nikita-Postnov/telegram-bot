@@ -73,7 +73,7 @@ def extract_text_from_file(path: str, filename: str) -> Optional[str]:
             return _extract_docx(path)
         elif ext == ".json":
             return _extract_json(path)
-        elif ext in (".txt", ".csv", ".md", ".log"):
+        elif ext in (".txt", ".csv", ".md", ".log", ".py"):
             return _extract_text(path)
         else:
             return None
@@ -89,13 +89,31 @@ async def _summarize_with_ai(text: str, filename: str, context: ContextTypes.DEF
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + "\n\n...[текст обрезан]"
 
-    prompt = (
-        f"Файл: {filename}\n\n"
-        f"Содержимое:\n{text}\n\n"
-        f"Сделай краткое резюме этого файла на русском языке. "
-        f"Укажи: о чём файл, ключевые данные или выводы, "
-        f"если это таблица/список — что в ней. Будь лаконичен."
-    )
+    # Для исходного кода — разбор логики, а не общее резюме.
+    if Path(filename).suffix.lower() == ".py":
+        prompt = (
+            f"Файл: {filename}\n\n"
+            f"Код:\n{text}\n\n"
+            f"Разбери этот Python-скрипт на русском языке:\n"
+            f"1. Что скрипт делает в целом (назначение).\n"
+            f"2. При каких условиях срабатывает та или иная ветка логики "
+            f"(if/циклы/обработка ошибок).\n"
+            f"3. Какие входные данные ожидает (аргументы, файлы, переменные "
+            f"окружения, ввод) и что выдаёт на выходе.\n"
+            f"4. Заметные зависимости и побочные эффекты (сеть, файлы, БД).\n"
+            f"Не выполняй код, только анализируй текст. Будь конкретен."
+        )
+    else:
+        prompt = (
+            f"Файл: {filename}\n\n"
+            f"Содержимое:\n{text}\n\n"
+            f"Сделай краткое резюме этого файла на русском языке. "
+            f"Укажи: о чём файл, ключевые данные или выводы, "
+            f"если это таблица/список — что в ней. Будь лаконичен."
+        )
+
+    # Для разбора кода нужно больше места под ответ, чем для резюме.
+    _max_tokens = 1500 if Path(filename).suffix.lower() == ".py" else 800
 
     # Определяем провайдер (берём из gpt_addon логику)
     groq_key   = _read_key(Path("/root/telegram_bot/Data/groq_key.txt"))
@@ -108,7 +126,7 @@ async def _summarize_with_ai(text: str, filename: str, context: ContextTypes.DEF
             response = await groq_call(client.chat.completions.create, 
                 model="llama-3.3-70b-versatile",
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=800,
+                max_tokens=_max_tokens,
                 temperature=0.3,
             )
         elif openai_key:
@@ -117,7 +135,7 @@ async def _summarize_with_ai(text: str, filename: str, context: ContextTypes.DEF
             response = await client.chat.completions.create(
                 model="gpt-4o-mini",
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=800,
+                max_tokens=_max_tokens,
                 temperature=0.3,
             )
         else:
@@ -204,7 +222,7 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     # Проверяем поддерживаемый формат
-    supported = {".pdf", ".docx", ".txt", ".csv", ".json", ".md", ".log"}
+    supported = {".pdf", ".docx", ".txt", ".csv", ".json", ".md", ".log", ".py"}
     if ext not in supported:
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
@@ -212,7 +230,7 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             text=(
                 f"📎 Файл получен: {filename}\n"
                 f"Формат {ext} не поддерживается для анализа.\n"
-                f"Поддерживаю: PDF, DOCX, TXT, CSV, JSON, ICS"
+                f"Поддерживаю: PDF, DOCX, TXT, CSV, JSON, MD, LOG, PY, ICS"
             ),
         )
         return
