@@ -124,6 +124,25 @@ async def poller(app: Application) -> None:
                             )
                     except Exception as e:
                         logging.exception("send error | id=%s chat_id=%s err=%r", r.id, r.chat_id, e)
+                        # Алерт владельцу о недоставленном напоминании.
+                        # Не шлём, если падает чат самого владельца (алерт тоже
+                        # не дойдёт) и не чаще одного раза на reminder за прогон.
+                        _OWNER_ID = 507121583
+                        if r.chat_id != _OWNER_ID:
+                            if not hasattr(poller, "_alerted"):
+                                poller._alerted = set()
+                            if r.id not in poller._alerted:
+                                poller._alerted.add(r.id)
+                                try:
+                                    await bot.send_message(
+                                        chat_id=_OWNER_ID,
+                                        text=(f"⚠️ Не доставлено напоминание #{r.id}\n"
+                                              f"chat={r.chat_id} user={r.user_id}\n"
+                                              f"причина: {type(e).__name__}: {str(e)[:150]}"),
+                                        disable_web_page_preview=True,
+                                    )
+                                except Exception:
+                                    logging.exception("failed to alert owner about undelivered #%s", r.id)
 
                     # Удаляем команду и карточку-подтверждение (только одноразовые)
                     if r.kind == KIND_ONCE:
