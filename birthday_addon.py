@@ -50,6 +50,78 @@ def _bday_allowed(user_id) -> bool:
         return True
     # владелец определяется штатной is_allowed (она же fail-closed)
     return is_allowed(uid, {})
+
+
+def _bday_guests_write(ids: set) -> None:
+    """Перезаписывает файл-список гостей (по одному id на строку)."""
+    lines = ["# гости с доступом к дням рождения (один user_id на строку)"]
+    lines += [str(i) for i in sorted(ids)]
+    _BDAY_GUESTS_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+async def cmd_add_guest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/add_guest <id> — добавить гостя (только владелец)."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    args = context.args or []
+    if not args or not args[0].lstrip("-").isdigit():
+        await (update.message or update.effective_message).reply_text(
+            "Использование: /add_guest 123456789"
+        )
+        return
+    gid = int(args[0])
+    guests = _bday_guests()
+    if gid in guests:
+        await (update.message or update.effective_message).reply_text(
+            f"Гость {gid} уже в списке."
+        )
+        return
+    guests.add(gid)
+    _bday_guests_write(guests)
+    await (update.message or update.effective_message).reply_text(
+        f"✅ Гость {gid} добавлен. Всего гостей: {len(guests)}."
+    )
+
+
+async def cmd_del_guest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/del_guest <id> — убрать гостя (только владелец)."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    args = context.args or []
+    if not args or not args[0].lstrip("-").isdigit():
+        await (update.message or update.effective_message).reply_text(
+            "Использование: /del_guest 123456789"
+        )
+        return
+    gid = int(args[0])
+    guests = _bday_guests()
+    if gid not in guests:
+        await (update.message or update.effective_message).reply_text(
+            f"Гостя {gid} нет в списке."
+        )
+        return
+    guests.discard(gid)
+    _bday_guests_write(guests)
+    await (update.message or update.effective_message).reply_text(
+        f"🗑 Гость {gid} удалён. Осталось гостей: {len(guests)}."
+    )
+
+
+async def cmd_guests(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/guests — показать список гостей (только владелец)."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    guests = sorted(_bday_guests())
+    if not guests:
+        await (update.message or update.effective_message).reply_text(
+            "Список гостей пуст.\nДобавить: /add_guest 123456789"
+        )
+        return
+    lines = [f"👥 Гостей: {len(guests)}"] + [f" • {g}" for g in guests]
+    await (update.message or update.effective_message).reply_text("\n".join(lines))
 _NOTIFY_HOUR    = 7   # время уведомления
 _NOTIFY_MINUTE  = 0
 
@@ -957,6 +1029,9 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("birthday_del",    cmd_birthday_del))
     app.add_handler(CommandHandler("birthday_edit",   cmd_birthday_edit))
     app.add_handler(CommandHandler("birthday_remind", cmd_birthday_remind))
+    app.add_handler(CommandHandler("add_guest", cmd_add_guest))
+    app.add_handler(CommandHandler("del_guest", cmd_del_guest))
+    app.add_handler(CommandHandler("guests",    cmd_guests))
     app.add_handler(CommandHandler("birthday_test", cmd_birthday_test))
     app.add_handler(CallbackQueryHandler(cmd_birthday_confirm_cb, pattern=r"^bd_confirm:"), group=-1)
     log.info("birthday_addon | registered: /birthday_add /birthdays /birthday_del /birthday_edit /birthday_remind")
