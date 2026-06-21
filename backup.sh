@@ -30,7 +30,7 @@ fi
 
 ERRORS=0
 sqlite3 "$DATA/reminders.db" ".backup '$BACKUP_DIR/reminders.db'" 2>/dev/null || ERRORS=$((ERRORS+1))
-for f in birthdays.json notes.json todos.json words.json upd_values.json digest_config.json; do
+for f in birthdays.json notes.json todos.json words.json upd_values.json digest_config.json bday_guests.txt gpt_allowed_user_id.txt; do
     cp "$DATA/$f" "$BACKUP_DIR/" 2>/dev/null || ERRORS=$((ERRORS+1))
 done
 

@@ -717,6 +717,8 @@ async def cmd_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         Path("/root/telegram_bot/Data/birthdays.json"),
         Path("/root/telegram_bot/Data/upd_values.json"),
         Path("/root/telegram_bot/Data/digest_config.json"),
+        Path("/root/telegram_bot/Data/bday_guests.txt"),
+        Path("/root/telegram_bot/Data/gpt_allowed_user_id.txt"),
     ]
 
     sent = 0

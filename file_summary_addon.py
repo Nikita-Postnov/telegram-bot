@@ -20,6 +20,10 @@ from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 log = logging.getLogger("file_summary")
 
+# Расширения, которые анализируются как исходный код (спец-промпт + больше токенов).
+_CODE_EXTS = {".py", ".js", ".ts", ".sh", ".sql", ".go", ".rs",
+              ".java", ".c", ".cpp", ".css", ".html"}
+
 _ALLOWED_PATH = Path("/root/telegram_bot/Data/gpt_allowed_user_id.txt")
 MAX_CHARS = 12000  # максимум символов текста отправляем в AI
 
@@ -73,7 +77,7 @@ def extract_text_from_file(path: str, filename: str) -> Optional[str]:
             return _extract_docx(path)
         elif ext == ".json":
             return _extract_json(path)
-        elif ext in (".txt", ".csv", ".md", ".log", ".py"):
+        elif ext in (".txt", ".csv", ".md", ".log") or ext in _CODE_EXTS:
             return _extract_text(path)
         else:
             return None
@@ -90,11 +94,11 @@ async def _summarize_with_ai(text: str, filename: str, context: ContextTypes.DEF
         text = text[:MAX_CHARS] + "\n\n...[текст обрезан]"
 
     # Для исходного кода — разбор логики, а не общее резюме.
-    if Path(filename).suffix.lower() == ".py":
+    if Path(filename).suffix.lower() in _CODE_EXTS:
         prompt = (
             f"Файл: {filename}\n\n"
             f"Код:\n{text}\n\n"
-            f"Разбери этот Python-скрипт на русском языке:\n"
+            f"Разбери этот код ({Path(filename).suffix.lstrip('.')}) на русском языке:\n"
             f"1. Что скрипт делает в целом (назначение).\n"
             f"2. При каких условиях срабатывает та или иная ветка логики "
             f"(if/циклы/обработка ошибок).\n"
@@ -113,7 +117,7 @@ async def _summarize_with_ai(text: str, filename: str, context: ContextTypes.DEF
         )
 
     # Для разбора кода нужно больше места под ответ, чем для резюме.
-    _max_tokens = 1500 if Path(filename).suffix.lower() == ".py" else 800
+    _max_tokens = 1500 if Path(filename).suffix.lower() in _CODE_EXTS else 800
 
     # Определяем провайдер (берём из gpt_addon логику)
     groq_key   = _read_key(Path("/root/telegram_bot/Data/groq_key.txt"))
@@ -222,7 +226,7 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     # Проверяем поддерживаемый формат
-    supported = {".pdf", ".docx", ".txt", ".csv", ".json", ".md", ".log", ".py"}
+    supported = {".pdf", ".docx", ".txt", ".csv", ".json", ".md", ".log"} | _CODE_EXTS
     if ext not in supported:
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
