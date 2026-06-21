@@ -586,8 +586,43 @@ async def _send_help_page(update, context, page: int, edit: bool = False) -> Non
             link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 
+_GUEST_HELP = "\n".join([
+    "📖 СПРАВКА (гостевой доступ)",
+    "",
+    "Вам доступна функция дней рождения. Вы видите только свои записи —",
+    "данные владельца бота вам недоступны.",
+    "",
+    "━━━ 🎂 Дни рождения ━━━",
+    "",
+    "/birthday_add Маша 15.03 — добавить",
+    "/birthday_add Петя 22.07.1995 — с годом",
+    "/birthdays — список ваших ДР",
+    "/birthdays март — за месяц",
+    "/birthday_del Маша — удалить",
+    "/birthday_edit Маша имя=Мария — редактировать",
+    "/birthday_remind Маша 3 10:00 — напомнить за 3 дня",
+    "",
+    "Авто-уведомления приходят в 07:30 за 4, 3, 2, 1 день и в сам день.",
+    "",
+    "/id — показать ваш Telegram ID",
+])
+
+
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _send_help_page(update, context, 0)
+    # Владельцу — полная справка (страницы), гостю — короткая по ДР.
+    user = update.effective_user
+    uid = user.id if user else None
+    try:
+        from config import is_allowed
+        if is_allowed(uid, context.bot_data):
+            await _send_help_page(update, context, 0)
+            return
+    except Exception:
+        pass
+    # не владелец -> гостевая справка
+    msg = update.message or update.effective_message
+    await msg.reply_text(_GUEST_HELP,
+        link_preview_options=LinkPreviewOptions(is_disabled=True))
 
 
 async def cb_help_page(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
