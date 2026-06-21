@@ -527,10 +527,19 @@ async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     all_bd = _load()
 
     def _name_matches(stored: str, query: str) -> bool:
-        """Сравниваем имена, игнорируя префикс ДР и регистр."""
+        """Сравниваем имена, игнорируя префикс ДР и регистр.
+        Дополнительно сравниваем нормализованные (склонённые) формы, чтобы
+        удаление по именительному падежу матчило сохранённое склонённое имя:
+        ввод "Маша Иванова" находит запись "ДР Маши Ивановой"."""
         s = stored.lower().removeprefix("др ").strip()
         q = query.lower().removeprefix("др ").strip()
-        return s == q or stored.lower() == q
+        if s == q or stored.lower() == q:
+            return True
+        try:
+            return (_normalize_birthday_name(stored).lower()
+                    == _normalize_birthday_name(query).lower())
+        except Exception:
+            return False
 
     # Работаем ТОЛЬКО со своими записями; чужие (других user_id) не трогаем.
     mine   = [b for b in all_bd if b.get("user_id") == user_id]
