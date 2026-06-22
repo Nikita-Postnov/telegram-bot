@@ -498,6 +498,8 @@ def build_app(token: str) -> Application:
     semantic_addon.register(app)
     import id_addon
     id_addon.register(app)
+    import genpass_addon
+    genpass_addon.register(app)
     import watchdog_addon
     watchdog_addon.register(app)
     app.add_error_handler(on_error)
