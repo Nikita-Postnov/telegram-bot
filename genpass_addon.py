@@ -125,5 +125,6 @@ async def cb_genpass_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 def register(app: Application) -> None:
     app.add_handler(CommandHandler("genpass", cmd_genpass))
+    app.add_handler(CommandHandler("passgen", cmd_genpass))  # алиас
     app.add_handler(CallbackQueryHandler(cb_genpass_del, pattern=r"^genpass_del$"), group=-1)
-    log.info("genpass_addon | registered: /genpass")
+    log.info("genpass_addon | registered: /genpass, /passgen")

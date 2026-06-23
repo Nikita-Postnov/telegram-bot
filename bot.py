@@ -196,6 +196,28 @@ async def post_init(app: Application) -> None:
                            BotCommandScopeAllChatAdministrators()):
                 await app.bot.set_my_commands(_menu, scope=_scope)
             logging.info("set_my_commands: %d commands (all scopes)", len(_menu))
+            # Гостям — урезанное меню: только доступные им команды (ДР + id + help).
+            # Ставится per-chat, имеет приоритет над общими scope, так что гость
+            # не увидит в выпадашке команды, которые ему всё равно недоступны.
+            try:
+                from telegram import BotCommandScopeChat, BotCommand
+                _guest_menu = [
+                    BotCommand("birthdays", "Дни рождения"),
+                    BotCommand("id", "Мой Telegram ID"),
+                    BotCommand("help", "Помощь"),
+                ]
+                from birthday_addon import _bday_guests
+                _guests = _bday_guests()
+                for _gid in _guests:
+                    try:
+                        await app.bot.set_my_commands(
+                            _guest_menu, scope=BotCommandScopeChat(chat_id=_gid))
+                    except Exception as _ge:
+                        logging.warning("guest menu for %s failed: %r", _gid, _ge)
+                if _guests:
+                    logging.info("guest menu set for %d guests", len(_guests))
+            except Exception as _ge:
+                logging.warning("guest menu setup failed: %r", _ge)
     except Exception as _e:
         logging.warning("set_my_commands failed: %r", _e)
 
