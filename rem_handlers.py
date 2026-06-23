@@ -18,7 +18,7 @@ from telegram.ext import ContextTypes
 from config import (
     TZ, UTC,
     now_utc_ts, _user_tz, _extract_context,
-    wake_poller,
+    wake_poller, is_allowed,
 )
 from utils import (
     RU_MONTHS_GEN, _format_interval,
@@ -227,6 +227,9 @@ async def _dup_suffix(db, user_id, text, exclude_id=None):
 
 
 async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    _u = update.effective_user
+    if _u is None or not is_allowed(_u.id, context.bot_data):
+        return
     ctx = _extract_context(update)
     _dup_warn = ""
     if ctx is None:

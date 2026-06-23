@@ -15,7 +15,7 @@ from telegram.ext import ContextTypes
 from config import (
     TZ, UTC,
     ENABLED_ACTIVE, ENABLED_PAUSED,
-    _user_tz, _extract_context,
+    _user_tz, _extract_context, is_allowed,
 )
 from utils import escape_md
 from db import Db, ReminderRow
@@ -48,6 +48,8 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     user = update.effective_user
+    if user is None or not is_allowed(user.id, context.bot_data):
+        return
     user_tz = _user_tz(context.application.bot_data, int(user.id)) if user is not None else TZ
     scope_tid = thread_id_from_update(update)
     db: Db = context.application.bot_data["db"]
@@ -91,7 +93,7 @@ async def cmd_list_all(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if chat is None:
         return
     user = update.effective_user
-    if user is None:
+    if user is None or not is_allowed(user.id, context.bot_data):
         return
     user_tz = _user_tz(context.application.bot_data, int(user.id))
     db: Db = context.application.bot_data["db"]
