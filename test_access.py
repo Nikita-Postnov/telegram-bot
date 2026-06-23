@@ -91,3 +91,53 @@ class TestAllowedGuestFromFile:
         assert is_allowed(123456789, {}) is True
         # а посторонний — нет
         assert is_allowed(999999999, {}) is False
+
+# ── Барьеры доступа в командах напоминаний ────────────────────────────────
+# Регресс на дыру 2026-06-24: cmd_rem / cmd_list / cmd_list_all не проверяли
+# is_allowed — гость мог создавать и видеть напоминания. Проверяем, что барьер
+# физически присутствует в исходниках (ловит случайное удаление при рефакторинге).
+import re as _re
+
+
+class TestReminderCommandsHaveBarrier:
+    def _read(self, fname):
+        with open(f"/root/telegram_bot/{fname}", encoding="utf-8") as f:
+            return f.read()
+
+    def test_cmd_rem_has_is_allowed(self):
+        src = self._read("rem_handlers.py")
+        # is_allowed импортирован и вызван внутри cmd_rem
+        assert "is_allowed" in src, "is_allowed не импортирован в rem_handlers"
+        # вырезаем тело cmd_rem (до следующего 'async def' или конца)
+        m = _re.search(r"async def cmd_rem\(.*?\n(.*?)(?=\nasync def |\Z)", src, _re.S)
+        assert m, "cmd_rem не найдена"
+        body = m.group(1)
+        assert "is_allowed" in body, "в cmd_rem нет барьера is_allowed"
+
+    def test_cmd_list_has_is_allowed(self):
+        src = self._read("list_handlers.py")
+        assert "is_allowed" in src, "is_allowed не импортирован в list_handlers"
+        m = _re.search(r"async def cmd_list\(.*?\n(.*?)(?=\nasync def |\Z)", src, _re.S)
+        assert m, "cmd_list не найдена"
+        assert "is_allowed" in m.group(1), "в cmd_list нет барьера is_allowed"
+
+    def test_cmd_list_all_has_is_allowed(self):
+        src = self._read("list_handlers.py")
+        m = _re.search(r"async def cmd_list_all\(.*?\n(.*?)(?=\nasync def |\Z)", src, _re.S)
+        assert m, "cmd_list_all не найдена"
+        assert "is_allowed" in m.group(1), "в cmd_list_all нет барьера is_allowed"
+
+
+class TestBirthdayIsolationInSource:
+    """ДР: гость видит/правит только свои — фильтр по user_id запросившего.
+    Проверяем, что фильтрация физически присутствует (регресс-страховка)."""
+
+    def test_birthdays_filtered_by_user(self):
+        with open("/root/telegram_bot/birthday_addon.py", encoding="utf-8") as f:
+            src = f.read()
+        # в cmd_birthdays должен быть фильтр по user_id
+        m = _re.search(r"async def cmd_birthdays\(.*?\n(.*?)(?=\nasync def |\Z)", src, _re.S)
+        assert m, "cmd_birthdays не найдена"
+        body = m.group(1)
+        assert 'b.get("user_id") == user_id' in body or "user_id'] == user_id" in body, \
+            "в cmd_birthdays нет фильтра ДР по user_id запросившего"
