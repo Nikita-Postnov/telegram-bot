@@ -141,3 +141,30 @@ class TestBirthdayIsolationInSource:
         body = m.group(1)
         assert 'b.get("user_id") == user_id' in body or "user_id'] == user_id" in body, \
             "в cmd_birthdays нет фильтра ДР по user_id запросившего"
+
+
+class TestBirthdayReminderDeliveryIsolation:
+    """Регресс: ДР-уведомления гостя не должны идти chat_id владельца."""
+    _OWNER = 507121583
+
+    def test_no_guest_reminder_on_owner_chat(self):
+        import sqlite3, os
+        db = "/root/telegram_bot/Data/reminders.db"
+        if not os.path.exists(db):
+            import pytest
+            pytest.skip("reminders.db недоступен")
+        conn = sqlite3.connect(db)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT id, chat_id, user_id FROM reminders "
+                "WHERE text LIKE '%\U0001f382%' OR text LIKE '%рожден%'"
+            ).fetchall()
+        finally:
+            conn.close()
+        leaks = []
+        for r in rows:
+            uid, cid = r["user_id"], r["chat_id"]
+            if uid is not None and uid != self._OWNER and cid == self._OWNER:
+                leaks.append((r["id"], uid, cid))
+        assert not leaks, f"ДР гостя на chat владельца: {leaks}"
