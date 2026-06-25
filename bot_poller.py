@@ -116,12 +116,6 @@ async def poller(app: Application) -> None:
                             "send | id=%s chat_id=%s user_id=%s thread_id=%s kind=%s",
                             r.id, r.chat_id, r.user_id, r.thread_id, r.kind,
                         )
-                        # Кросс-уведомление в VK
-                        if getattr(r, "vk_peer_id", None):
-                            import asyncio as _asyncio
-                            await _asyncio.to_thread(
-                                send_vk_message_sync, r.text, r.vk_peer_id
-                            )
                     except Exception as e:
                         logging.exception("send error | id=%s chat_id=%s err=%r", r.id, r.chat_id, e)
                         # Алерт владельцу о недоставленном напоминании.
@@ -144,6 +138,21 @@ async def poller(app: Application) -> None:
                                 except Exception:
                                     logging.exception("failed to alert owner about undelivered #%s", r.id)
 
+                    # Кросс-уведомление в VK — НЕЗАВИСИМО от TG.
+                    # Падение TG (прокси) не мешает VK и наоборот. vk_peer_id
+                    # заполнен только у напоминаний владельца (у гостей None),
+                    # поэтому гостевые в VK владельца не дублируются.
+                    if getattr(r, "vk_peer_id", None):
+                        try:
+                            import asyncio as _asyncio
+                            _vk_ok = await _asyncio.to_thread(
+                                send_vk_message_sync, r.text, r.vk_peer_id
+                            )
+                            logging.info("vk dup | id=%s peer=%s ok=%s",
+                                         r.id, r.vk_peer_id, _vk_ok)
+                        except Exception as _ve:
+                            logging.exception("vk send error | id=%s peer=%s err=%r",
+                                              r.id, r.vk_peer_id, _ve)
                     # Удаляем команду и карточку-подтверждение (только одноразовые)
                     if r.kind == KIND_ONCE:
                         for _mid in (getattr(r, "cmd_msg_id", None), getattr(r, "card_msg_id", None)):
