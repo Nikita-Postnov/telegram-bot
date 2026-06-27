@@ -69,6 +69,21 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not msg or not msg.photo:
         return
     caption = (msg.caption or "").strip()
+    # Если подпись начинается с команды напоминания — обработать её как команду
+    # (создать напоминание с этим фото как вложением), а не показывать меню фото.
+    _cap_low = caption.lower()
+    if _cap_low.startswith("/rem ") or _cap_low.startswith("/rem@"):
+        try:
+            from rem_handlers import cmd_rem
+            # вычленяем аргументы после "/rem" и подставляем в context.args
+            _parts = caption.split(maxsplit=1)
+            context.args = _parts[1].split() if len(_parts) > 1 else []
+            await cmd_rem(update, context)
+            return
+        except Exception:
+            import logging
+            logging.exception("photo caption /rem handling failed")
+            # при сбое — падаем в обычное меню фото ниже
     text = "\U0001f4f8 Что сделать с фото?"
     if caption:
         snippet = caption[:120] + ("…" if len(caption) > 120 else "")
