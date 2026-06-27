@@ -255,15 +255,24 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     replied_text = _message_text_or_caption(reply_src)
     _attachment_file_id = None
     _attachment_type = None
-    if reply_src:
-        if reply_src.photo:
-            _attachment_file_id = reply_src.photo[-1].file_id
+    # Источник вложения: reply ИЛИ само сообщение (фото/файл с командой в подписи).
+    # Источник вложения: если в САМОМ сообщении есть медиа (фото/файл с командой
+    # в подписи) — берём его; иначе reply (ответ на сообщение с медиа).
+    _self_has_media = bool(
+        getattr(ctx.message, "photo", None)
+        or getattr(ctx.message, "document", None)
+        or getattr(ctx.message, "video", None)
+    )
+    _att_src = ctx.message if _self_has_media else reply_src
+    if _att_src:
+        if getattr(_att_src, "photo", None):
+            _attachment_file_id = _att_src.photo[-1].file_id
             _attachment_type = "photo"
-        elif reply_src.document:
-            _attachment_file_id = reply_src.document.file_id
+        elif getattr(_att_src, "document", None):
+            _attachment_file_id = _att_src.document.file_id
             _attachment_type = "document"
-        elif reply_src.video:
-            _attachment_file_id = reply_src.video.file_id
+        elif getattr(_att_src, "video", None):
+            _attachment_file_id = _att_src.video.file_id
             _attachment_type = "video"
     db: Db = context.application.bot_data["db"]
     created = now_utc_ts()
