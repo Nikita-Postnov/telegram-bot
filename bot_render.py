@@ -161,6 +161,8 @@ def reminder_actions_kb(
             [
                 InlineKeyboardButton("🗑 Удалить", callback_data=f"del:{reminder_id}"),
                 InlineKeyboardButton("▶️ Возобновить", callback_data=f"resume:{reminder_id}"),
+            ],
+            [
                 InlineKeyboardButton("✏️ Текст", callback_data=f"edit:{reminder_id}"),
                 InlineKeyboardButton("🕐 Время", callback_data=f"edittime:{reminder_id}"),
             ],
@@ -170,20 +172,26 @@ def reminder_actions_kb(
             [
                 InlineKeyboardButton("🗑 Удалить", callback_data=f"del:{reminder_id}"),
                 InlineKeyboardButton("⏸ Пауза", callback_data=f"pause:{reminder_id}"),
+            ],
+            [
                 InlineKeyboardButton("✏️ Текст", callback_data=f"edit:{reminder_id}"),
                 InlineKeyboardButton("🕐 Время", callback_data=f"edittime:{reminder_id}"),
             ],
             [
-                InlineKeyboardButton("−1ч", callback_data=f"shift:{reminder_id}:-3600"),
-                InlineKeyboardButton("−10м", callback_data=f"shift:{reminder_id}:-600"),
-                InlineKeyboardButton("+10м", callback_data=f"shift:{reminder_id}:600"),
-                InlineKeyboardButton("+1ч", callback_data=f"shift:{reminder_id}:3600"),
+                InlineKeyboardButton("− 1 час", callback_data=f"shift:{reminder_id}:-3600"),
+                InlineKeyboardButton("+ 1 час", callback_data=f"shift:{reminder_id}:3600"),
             ],
             [
-                InlineKeyboardButton("−1д", callback_data=f"shift:{reminder_id}:-86400"),
-                InlineKeyboardButton("−1м", callback_data=f"shift:{reminder_id}:-60"),
-                InlineKeyboardButton("+1м", callback_data=f"shift:{reminder_id}:60"),
-                InlineKeyboardButton("+1д", callback_data=f"shift:{reminder_id}:86400"),
+                InlineKeyboardButton("− 10 мин", callback_data=f"shift:{reminder_id}:-600"),
+                InlineKeyboardButton("+ 10 мин", callback_data=f"shift:{reminder_id}:600"),
+            ],
+            [
+                InlineKeyboardButton("− 1 мин", callback_data=f"shift:{reminder_id}:-60"),
+                InlineKeyboardButton("+ 1 мин", callback_data=f"shift:{reminder_id}:60"),
+            ],
+            [
+                InlineKeyboardButton("− 1 день", callback_data=f"shift:{reminder_id}:-86400"),
+                InlineKeyboardButton("+ 1 день", callback_data=f"shift:{reminder_id}:86400"),
             ],
         ]
 
