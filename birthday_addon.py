@@ -79,6 +79,17 @@ async def cmd_add_guest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     guests.add(gid)
     _bday_guests_write(guests)
+    try:
+        from telegram import BotCommand, BotCommandScopeChat
+        _gm = [
+            BotCommand("birthdays", "Дни рождения"),
+            BotCommand("id", "Мой Telegram ID"),
+            BotCommand("help", "Помощь"),
+        ]
+        await context.bot.set_my_commands(_gm, scope=BotCommandScopeChat(chat_id=gid))
+        log.info("guest menu set for new guest %s", gid)
+    except Exception as _e:
+        log.warning("set guest menu for %s failed: %r", gid, _e)
     await (update.message or update.effective_message).reply_text(
         f"✅ Гость {gid} добавлен. Всего гостей: {len(guests)}."
     )
@@ -104,6 +115,13 @@ async def cmd_del_guest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     guests.discard(gid)
     _bday_guests_write(guests)
+    # Сбрасываем персональное меню бывшего гостя — вернётся общее.
+    try:
+        from telegram import BotCommandScopeChat
+        await context.bot.delete_my_commands(scope=BotCommandScopeChat(chat_id=gid))
+        log.info("guest menu reset for removed guest %s", gid)
+    except Exception as _e:
+        log.warning("reset guest menu for %s failed: %r", gid, _e)
     await (update.message or update.effective_message).reply_text(
         f"🗑 Гость {gid} удалён. Осталось гостей: {len(guests)}."
     )
