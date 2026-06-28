@@ -471,6 +471,10 @@ def _parse_natural_regex(
         if RE_MONTH_UNIT_RU.match(args[2]) or RE_MONTH_UNIT_EN.match(args[2]):
             return _finalize(now_local + timedelta(days=n * 30), args[3:])
         sec = interval_seconds(n, args[2])
+        # Минимум под тик поллера (10с): короткие интервалы ("через 5 секунд")
+        # иначе истекают за время обработки и отбраковываются как "в прошлом".
+        if sec < 10:
+            sec = 10
         return _finalize(now_local + timedelta(seconds=sec), args[3:])
 
     # послезавтра [HH:MM] text (NEW)
