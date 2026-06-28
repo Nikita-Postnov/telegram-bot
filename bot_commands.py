@@ -584,6 +584,85 @@ def _help_nav_kb(page: int, total: int):
     return InlineKeyboardMarkup([row]) if row else None
 
 
+async def _send_help_search(update, context, query: str) -> None:
+    """Двухрежимный поиск: /help <команда> -> блок команды; /help <тема> -> раздел(ы)."""
+    import re as _re
+    pages = _build_help_pages()
+    text = "\n".join(pages)
+    lines = text.split("\n")
+    msg = update.message or update.effective_message
+    q = query.strip().lstrip("/").lower()
+
+    def _send(_t: str):
+        return msg.reply_text(_t, link_preview_options=LinkPreviewOptions(is_disabled=True))
+
+    cmd_re = _re.compile(r"^(/[a-zA-Zа-яА-Я_]+)")
+    cmd_block_start = None
+    for idx, ln in enumerate(lines):
+        m = cmd_re.match(ln)
+        if m:
+            name = m.group(1).lstrip("/").lower()
+            if name == q or name.startswith(q + "_"):
+                cmd_block_start = idx
+                break
+    if cmd_block_start is not None:
+        block = [lines[cmd_block_start]]
+        j = cmd_block_start + 1
+        while j < len(lines):
+            nxt = lines[j]
+            if cmd_re.match(nxt) or "━" in nxt:
+                break
+            block.append(nxt)
+            j += 1
+        body = "\n".join(block).rstrip()
+        await _send(f"📋 Команда /{q}:\n\n{body}")
+        return
+
+    sections = []
+    cur_title = "Общее"
+    cur_lines = []
+    for ln in lines:
+        if "━" in ln:
+            if cur_lines:
+                sections.append((cur_title, cur_lines))
+            cur_title = ln.replace("━", "").strip()
+            cur_lines = []
+        else:
+            cur_lines.append(ln)
+    if cur_lines:
+        sections.append((cur_title, cur_lines))
+
+    # Приоритет: разделы, где запрос в ЗАГОЛОВКЕ (самые релевантные).
+    title_hits = [(t, sl) for t, sl in sections if q in t.lower()]
+    if title_hits:
+        hits = title_hits
+    else:
+        # иначе — по телу, но не больше 3 разделов (чтобы не раздувать)
+        body_hits = []
+        for title, sec_lines in sections:
+            joined = (title + "\n" + "\n".join(sec_lines)).lower()
+            if q in joined:
+                body_hits.append((title, sec_lines))
+        hits = body_hits[:3]
+
+    if not hits:
+        await _send(
+            f"🔍 По запросу «{query}» ничего не найдено.\n"
+            f"Попробуйте имя команды (/help rem) или тему (/help напоминания), "
+            f"либо полную справку: /help"
+        )
+        return
+
+    parts = []
+    for title, sec_lines in hits:
+        sec_text = "\n".join(sec_lines).strip()
+        parts.append(f"━━━ {title} ━━━\n{sec_text}")
+    out = f"🔍 По запросу «{query}» — разделов: {len(hits)}\n\n" + "\n\n".join(parts)
+    if len(out) > 3800:
+        out = out[:3800].rstrip() + "\n\n… (обрезано). Уточните запрос или /help."
+    await _send(out)
+
+
 async def _send_help_page(update, context, page: int, edit: bool = False) -> None:
     pages = _build_help_pages()
     total = len(pages)
@@ -632,7 +711,11 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         from config import is_allowed
         if is_allowed(uid, context.bot_data):
-            await _send_help_page(update, context, 0)
+            _query = " ".join(context.args).strip().lower() if context.args else ""
+            if _query:
+                await _send_help_search(update, context, _query)
+            else:
+                await _send_help_page(update, context, 0)
             return
     except Exception:
         pass
