@@ -253,6 +253,12 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 logging.warning("geo proxy to /remind failed: %r — falling through to /rem", _e)
     reply_src = getattr(ctx.message, "reply_to_message", None)
     replied_text = _message_text_or_caption(reply_src)
+    # Фото с "/rem <время>" без текста: on_photo кладёт дефолт в chat_data,
+    # чтобы парсер не упал на require_text (фото = содержание напоминания).
+    if not replied_text:
+        _rd = context.chat_data.get("_rem_default_text") if context.chat_data else None
+        if _rd:
+            replied_text = _rd
     _attachment_file_id = None
     _attachment_type = None
     # Источник вложения: reply ИЛИ само сообщение (фото/файл с командой в подписи).
