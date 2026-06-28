@@ -78,7 +78,14 @@ async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             # вычленяем аргументы после "/rem" и подставляем в context.args
             _parts = caption.split(maxsplit=1)
             context.args = _parts[1].split() if len(_parts) > 1 else []
-            await cmd_rem(update, context)
+            # Фото = содержание напоминания: если в подписи только время без
+            # текста ("/rem через 5 секунд"), парсер не упадёт на require_text —
+            # подставится дефолт "Напоминаю".
+            context.chat_data["_rem_default_text"] = "📷 Фото"
+            try:
+                await cmd_rem(update, context)
+            finally:
+                context.chat_data.pop("_rem_default_text", None)
             return
         except Exception:
             import logging
