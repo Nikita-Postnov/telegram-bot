@@ -11,7 +11,7 @@ from config import (
 )
 
 RE_DATE = re.compile(r"^\d{4}-\d{1,2}-\d{1,2}$")
-RE_TIME = re.compile(r"^\d{2}:\d{2}$")
+RE_TIME = re.compile(r"^\d{1,2}:\d{2}$")
 RE_TIME_HH = re.compile(r"^\d{1,2}$")
 RE_TIME_HHMM = re.compile(r"^\d{3,4}$")
 RE_IN_ENG = re.compile(r"^(in)$", re.IGNORECASE)
@@ -106,7 +106,10 @@ UNITS_MAP: dict[str, int] = {
 def normalize_time_token(token: str) -> str:
     s = token.strip()
     if RE_TIME.match(s):
-        return s
+        hh, mm = int(s.split(":")[0]), int(s.split(":")[1])
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            raise ValueError("time")
+        return f"{hh:02d}:{mm:02d}"
     if RE_TIME_HHMM.match(s):
         digits = s.zfill(4)
         hh, mm = int(digits[:2]), int(digits[2:])

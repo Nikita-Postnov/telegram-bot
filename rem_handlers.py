@@ -235,6 +235,9 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if ctx is None:
         return
     args = context.args
+    # Синонимы годовой периодичности: "ежегодно" → "каждый год" (до диспетчера is_every)
+    if args and re.match(r"(?i)^(ежегодно|ежегодный|ежегодная|yearly|annually)$", args[0]):
+        args = ["каждый", "год"] + list(args[1:])
     # Гео-маркеры: фразу про МЕСТО (без явного времени) проксируем в /remind,
     # который умеет создавать гео-напоминания.
     _GEO_MARKERS = (
