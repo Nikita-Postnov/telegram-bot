@@ -610,6 +610,9 @@ async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     name = " ".join(context.args or []).strip()
+    import re
+    # отрезаем хвостовую дату (ДД.ММ или ДД.ММ.ГГГГ), чтобы матчинг шёл по чистому имени
+    name = re.sub(r"\s*\d{1,2}\.\d{1,2}(?:\.\d{4})?\s*$", "", name).strip()
     if not name:
         await (update.message or update.effective_message).reply_text("Использование: /birthday_del Иван")
         return
