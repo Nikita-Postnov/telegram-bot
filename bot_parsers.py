@@ -158,6 +158,9 @@ def parse_yearly_spec_and_text(
     idx += 1
     month = month_number_from_ru(args[idx])
     idx += 1
+    # Optional "в"/"at" перед временем (напр. "17 августа в 6:00")
+    if idx < len(args) and (RE_AT_RU.match(args[idx]) or RE_AT_EN.match(args[idx])):
+        idx += 1
     # Optional time
     if idx < len(args) and _looks_like_time_token(args[idx]):
         hhmm = normalize_time_token(args[idx])
