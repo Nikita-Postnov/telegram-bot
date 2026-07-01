@@ -48,6 +48,10 @@ class ReminderRow:
     card_msg_id: Optional[int] = None
 
 
+POLLER_DUE_SLACK = 1  # сек look-ahead: дело на границе секунды не промахивается
+                      # мимо выборки из-за округления now_utc_ts() вниз.
+
+
 class Db:
 
     def __init__(self, path: Path) -> None:
@@ -244,7 +248,7 @@ class Db:
         return await self._fetch_rows(
             "SELECT * FROM reminders WHERE enabled = ? AND kind != 'geo' AND next_run_utc_ts <= ? "
             "ORDER BY next_run_utc_ts ASC, id ASC LIMIT ?;",
-            (ENABLED_ACTIVE, int(now_utc_ts_value), int(limit)),
+            (ENABLED_ACTIVE, int(now_utc_ts_value) + POLLER_DUE_SLACK, int(limit)),
         )
 
     async def list_user_places(self, user_id: int) -> list[tuple]:
