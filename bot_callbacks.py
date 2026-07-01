@@ -19,6 +19,20 @@ from zoneinfo import ZoneInfo
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
+
+
+async def _safe_answer(q, *args, **kwargs):
+    """q.answer(), устойчивый к сетевому морганию прокси / протухшему callback.
+    Ответ на callback-кнопку — best-effort: действие обработчика к этому моменту
+    уже выполнено (запись в БД / пересчёт поллером), а «часики» Telegram сбросит
+    сам. Поэтому TelegramError (NetworkError/BadRequest) здесь глотаем, не роняя
+    обработчик."""
+    try:
+        return await q.answer(*args, **kwargs)
+    except TelegramError as e:
+        import logging as _lg
+        _lg.debug("callback answer failed (ignored): %r", e)
+        return None
 from telegram.ext import Application, ContextTypes, ApplicationHandlerStop
 
 from config import (
@@ -198,10 +212,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     try:
         from config import is_allowed
         if not is_allowed(user.id, context.bot_data):
-            await q.answer("Нет доступа", show_alert=False)
+            await _safe_answer(q, "Нет доступа", show_alert=False)
             return
     except Exception:
-        await q.answer("Нет доступа", show_alert=False)
+        await _safe_answer(q, "Нет доступа", show_alert=False)
         return
 
     data = q.data or ""
@@ -239,7 +253,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await db.update_next_or_disable(rid, next_run_utc_ts=new_ts, enabled=ENABLED_ACTIVE)
             await wake_poller(context.application)
             logging.info("cb dismiss+reschedule | id=%s interval=%s", rid, reminder.interval_seconds)
-        await q.answer("Done", show_alert=False)
+        await _safe_answer(q, "Done", show_alert=False)
         logging.info("cb dismiss | id=%s chat_id=%s user_id=%s", rid, chat_id, user_id)
         try:
             await q.edit_message_reply_markup(reply_markup=None)
@@ -250,7 +264,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     m_hide_confirm = re.match(r"^hide_confirm:(\d+)$", data)
     if m_hide_confirm:
         rid = int(m_hide_confirm.group(1))
-        await q.answer("Скрыто.", show_alert=False)
+        await _safe_answer(q, "Скрыто.", show_alert=False)
         logging.info("cb hide confirm | id=%s chat_id=%s user_id=%s", rid, chat_id, user_id)
         try:
             if q.message is not None:
@@ -271,7 +285,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         # сбрасываем конкурирующие pending-состояния
         context.user_data.pop("pending_edit_id", None)
         context.user_data.pop("pending_snooze_id", None)
-        await q.answer(
+        await _safe_answer(q, 
             "Отправьте новую дату/время следующим сообщением.\n"
             "Примеры: 2026-04-01 09:00, завтра 14:00, через 2 часа",
             show_alert=True,
@@ -289,7 +303,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         context.user_data.pop("pending_snooze_at", None)
         context.user_data.pop("pending_snooze_chat_id", None)
         context.user_data.pop("pending_snooze_thread_id", None)
-        await q.answer("Отправьте новый текст напоминания следующим сообщением.", show_alert=True)
+        await _safe_answer(q, "Отправьте новый текст напоминания следующим сообщением.", show_alert=True)
         try:
             _old = await db.get_by_id(rid)
             _old_text = (_old.text if _old is not None else "") or ""
@@ -324,7 +338,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await q.edit_message_reply_markup(reply_markup=None)
         except Exception:
             pass
-        await q.answer(f"⏰ Отложено на {label}" if ok else "Не найдено", show_alert=False)
+        await _safe_answer(q, f"⏰ Отложено на {label}" if ok else "Не найдено", show_alert=False)
         return
 
     m_snooze_custom = re.match(r"^snooze_custom:(\d+)$", data)
@@ -338,7 +352,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         context.user_data.pop("pending_edit_at", None)
         context.user_data.pop("pending_edit_chat_id", None)
         context.user_data.pop("pending_edit_thread_id", None)
-        await q.answer("Введите количество минут следующим сообщением.", show_alert=True)
+        await _safe_answer(q, "Введите количество минут следующим сообщением.", show_alert=True)
         logging.info("cb snooze custom prompt | id=%s chat_id=%s user_id=%s", rid, chat_id, user_id)
         return
 
@@ -349,7 +363,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if ok:
             await wake_poller(context.application)
         logging.info("cb pause | id=%s chat_id=%s user_id=%s ok=%s", rid, chat_id, user_id, ok)
-        await q.answer("⏸ Поставлено на паузу." if ok else "Не найдено.", show_alert=False)
+        await _safe_answer(q, "⏸ Поставлено на паузу." if ok else "Не найдено.", show_alert=False)
         try:
             await _refresh_list_in_message(q, db, chat_id, scope_tid, include_paused=True, tz=user_tz)
         except TelegramError:
@@ -365,7 +379,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if ok:
             await wake_poller(context.application)
         logging.info("cb resume | id=%s chat_id=%s user_id=%s ok=%s", rid, chat_id, user_id, ok)
-        await q.answer("▶️ Возобновлено." if ok else "Не найдено.", show_alert=False)
+        await _safe_answer(q, "▶️ Возобновлено." if ok else "Не найдено.", show_alert=False)
         try:
             await _refresh_list_in_message(q, db, chat_id, scope_tid, include_paused=True, fallback_to_chat=True, tz=user_tz)
         except TelegramError:
@@ -374,7 +388,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     m = re.match(r"^(del|snooze|shift):(\d+)(?::(-?\d+))?$", data)
     if not m:
-        await q.answer("Неизвестное действие.", show_alert=False)
+        await _safe_answer(q, "Неизвестное действие.", show_alert=False)
         return
 
     action = m.group(1)
@@ -391,7 +405,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             _desc = f"#{rid}: {_rem_before.text[:50]}" if _rem_before else f"#{rid}"
             undo_addon.record(user_id, "rem_delete", {"id": rid}, _desc)
         logging.info("cb del | id=%s chat_id=%s user_id=%s ok=%s", rid, chat_id, user_id, ok)
-        await q.answer("Удалено." if ok else "Не найдено.", show_alert=False)
+        await _safe_answer(q, "Удалено." if ok else "Не найдено.", show_alert=False)
         if ok:
             # Помечаем карточку удалённой на месте (без полного списка); вернуть — /undo.
             _txt = _rem_before.text if _rem_before else ""
@@ -412,7 +426,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     if action == "snooze":
         if delta <= 0:
-            await q.answer("Некорректный интервал.", show_alert=False)
+            await _safe_answer(q, "Некорректный интервал.", show_alert=False)
             return
 
         ok = await db.snooze_by_id_for_user(chat_id, user_id, rid, delta)
@@ -423,7 +437,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         mins = delta // 60
         label = f"{mins}мин" if mins < 60 else f"{mins // 60}ч"
-        await q.answer(f"Отложено на {label}." if ok else "Не найдено.", show_alert=False)
+        await _safe_answer(q, f"Отложено на {label}." if ok else "Не найдено.", show_alert=False)
 
         try:
             await q.edit_message_reply_markup(reply_markup=None)
@@ -433,7 +447,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     if action == "shift":
         if delta == 0:
-            await q.answer("Сдвиг не задан.", show_alert=False)
+            await _safe_answer(q, "Сдвиг не задан.", show_alert=False)
             return
 
         before_ts = await db.get_next_run_utc_ts_by_id(rid)
@@ -445,16 +459,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if ok and after_ts is not None:
             after_local = utc_ts_to_local_str(after_ts, user_tz)
             if before_ts is not None and after_ts <= now_utc_ts() + 2 and delta < 0:
-                await q.answer(
+                await _safe_answer(q, 
                     f"Ушло в прошлое → поставлено на ближайшее время: {after_local}",
                     show_alert=False,
                 )
             else:
                 sign = "+" if delta > 0 else "−"
                 mins = abs(delta) // 60
-                await q.answer(f"{sign}{mins} мин → {after_local}", show_alert=False)
+                await _safe_answer(q, f"{sign}{mins} мин → {after_local}", show_alert=False)
         else:
-            await q.answer("Не удалось изменить напоминание.", show_alert=False)
+            await _safe_answer(q, "Не удалось изменить напоминание.", show_alert=False)
 
         logging.info("cb shift | id=%s chat_id=%s user_id=%s delta=%s ok=%s", rid, chat_id, user_id, delta, ok)
 
