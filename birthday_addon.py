@@ -751,9 +751,9 @@ async def cmd_birthday_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     _save(birthdays)
 
-    # Обновляем напоминание в БД — удаляем старое, создаём новое
+    # ДР хранится в birthdays.json; дублирующее yearly в reminders не создаём. # no reminder-dupe
     db = context.application.bot_data.get("db")
-    if db:
+    if False:
         from config import now_utc_ts, wake_poller, UTC
         from zoneinfo import ZoneInfo
         from utils import encode_yearly_spec
@@ -967,31 +967,19 @@ async def cmd_birthday_confirm_cb(update, context):
         "reminder_text": text, "chat_id": chat_id, "thread_id": thread_id, "user_id": user_id,
     })
     _save(birthdays)
-    db = context.application.bot_data.get("db")
-    if db:
-        from utils import encode_yearly_spec
-        spec = encode_yearly_spec(month, day, f"{_NOTIFY_HOUR:02d}:{_NOTIFY_MINUTE:02d}")
-        rid = await db.add_yearly(
-            chat_id=chat_id, user_id=user_id, thread_id=thread_id,
-            text=text, yearly_spec=spec, next_run_utc_ts=fire_ts,
-            created_at_utc_ts=now_utc_ts(),
-        )
-        await wake_poller(context.application)
-        if days_left == 0:
-            when_str = "сегодня! 🎉"
-        elif days_left == 1:
-            when_str = "завтра"
-        else:
-            when_str = f"через {days_left} дней"
-        date_display = f"{day} {MONTHS_RU[month]}" + (f" {birth_year} г." if birth_year else "")
-        await query.edit_message_text(
-            f"🎂 Добавлен день рождения!\n"
-            f"Имя: {name}\nДата: {date_display}\n"
-            f"День рождения: {when_str}\n"
-            f"Напоминание #{rid} — каждый год в 07:00"
-        )
+    # ДР сохранён в birthdays.json; рассылку делает check_birthdays_daily. # no reminder-dupe
+    if days_left == 0:
+        when_str = "сегодня! 🎉"
+    elif days_left == 1:
+        when_str = "завтра"
     else:
-        await query.edit_message_text("❌ БД недоступна.")
+        when_str = f"через {days_left} дней"
+    date_display = f"{day} {MONTHS_RU[month]}" + (f" {birth_year} г." if birth_year else "")
+    await query.edit_message_text(
+        f"🎂 Добавлен день рождения!\n"
+        f"Имя: {name}\nДата: {date_display}\n"
+        f"День рождения: {when_str}"
+    )
 
 async def cmd_birthday_test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/birthday_test — превью ближайших ДР (4..0 дней) + ручной запуск рассылки."""
