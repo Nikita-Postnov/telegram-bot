@@ -345,3 +345,60 @@ def test_regression_morning_colon_time():
     assert dt.hour == 6
     assert dt.minute == 30
     assert text == "тест"
+
+
+def test_regression_today_through_hours():
+    """баг: «сегодня через 4 часа» давал DEFAULT 12:00 вместо now+4ч (порог >=5 → >=4)."""
+    from bot_parsers import _parse_natural_regex
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    before = datetime.now(tz=tz)
+    dt, text = _parse_natural_regex(
+        ["сегодня", "через", "4", "часа"],
+        default_text="напоминание", require_text=False, user_tz=tz,
+    )
+    diff = (dt - before).total_seconds()
+    assert 4 * 3600 - 100 < diff < 4 * 3600 + 100, f"expected ~4h, got {diff}s ({dt})"
+    assert text == "напоминание"
+
+
+def test_regression_today_through_with_text():
+    """«сегодня через 4 часа купить хлеб» → now+4ч, текст сохранён."""
+    from bot_parsers import _parse_natural_regex
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    before = datetime.now(tz=tz)
+    dt, text = _parse_natural_regex(
+        ["сегодня", "через", "4", "часа", "купить", "хлеб"],
+        default_text="", require_text=True, user_tz=tz,
+    )
+    diff = (dt - before).total_seconds()
+    assert 4 * 3600 - 100 < diff < 4 * 3600 + 100, f"expected ~4h, got {diff}s"
+    assert text == "купить хлеб"
+
+
+def test_regression_tomorrow_through_hours():
+    """«завтра через 2 часа» — та же ветка, была сломана тем же порогом → now+26ч."""
+    from bot_parsers import _parse_natural_regex
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    before = datetime.now(tz=tz)
+    dt, text = _parse_natural_regex(
+        ["завтра", "через", "2", "часа"],
+        default_text="x", require_text=False, user_tz=tz,
+    )
+    diff = (dt - before).total_seconds()
+    assert 26 * 3600 - 100 < diff < 26 * 3600 + 100, f"expected ~26h, got {diff}s ({dt})"
+
+
+def test_regression_today_plain_still_default_noon():
+    """обратная регрессия: «сегодня купить хлеб» (без «через») → сегодня 12:00 DEFAULT."""
+    from bot_parsers import _parse_natural_regex
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Moscow")
+    dt, text = _parse_natural_regex(
+        ["сегодня", "купить", "хлеб"],
+        default_text="", require_text=True, user_tz=tz,
+    )
+    assert (dt.hour, dt.minute) == (12, 0), f"expected 12:00, got {dt.hour:02d}:{dt.minute:02d}"
+    assert text == "купить хлеб"

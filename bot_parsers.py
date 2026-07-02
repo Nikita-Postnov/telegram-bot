@@ -493,7 +493,7 @@ def _parse_natural_regex(
 
     # завтра/сегодня через/in N единиц text
     if (
-        len(args) >= 5
+        len(args) >= 4
         and (RE_TOMORROW.match(args[0]) or RE_TODAY.match(args[0]))
         and (RE_IN_ENG.match(args[1]) or RE_IN_RU.match(args[1]))
         and args[2].isdigit()
