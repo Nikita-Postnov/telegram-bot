@@ -79,7 +79,8 @@ def _next_id(notes: list[dict]) -> int:
 
 
 def _extract_tags(text: str) -> list[str]:
-    return list({t.lower() for t in re.findall(r"#(\w+)", text)})
+    from notes_storage import extract_tags as _st_extract
+    return _st_extract(text)
 
 
 
@@ -112,7 +113,8 @@ async def _ai_suggest_tags(text: str) -> list[str]:
             timeout=12.0,
         )
         raw = resp.choices[0].message.content.strip()
-        tags = [t.strip().lower().replace("#", "").replace(" ", "_")
+        from notes_storage import normalize_tag as _nt_ai
+        tags = [_nt_ai(t.strip().replace("#", "").replace(" ", "_"))
                 for t in raw.split(",") if t.strip()]
         return [t for t in tags if t and len(t) <= 30][:3]
     except Exception:
@@ -283,7 +285,8 @@ async def cmd_notes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     args = context.args or []
     tag_filter = None
     if args and args[0].startswith("#"):
-        tag_filter = args[0][1:].lower()
+        from notes_storage import normalize_tag as _nt
+        tag_filter = _nt(args[0][1:]).casefold()
     await _send_notes_page(update, context, page=0, tag_filter=tag_filter)
 
 
@@ -562,10 +565,12 @@ async def cmd_note_tags(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
 
     notes    = _load()
+    from notes_storage import normalize_tag as _nt
     tag_count: dict[str, int] = {}
     for n in notes:
         for t in n.get("tags", []):
-            tag_count[t] = tag_count.get(t, 0) + 1
+            canon = _nt(t)
+            tag_count[canon] = tag_count.get(canon, 0) + 1
 
     if not tag_count:
         await update.message.reply_text("Тегов нет. Добавь тег в заметку: /note текст #тег")
@@ -666,7 +671,8 @@ async def _send_notes_page(update, context, page=0, tag_filter=None, edit=False)
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     notes = _load()
     if tag_filter:
-        notes = [n for n in notes if tag_filter in n.get("tags", [])]
+        from notes_storage import normalize_tag as _nt
+        notes = [n for n in notes if any(_nt(t).casefold() == tag_filter for t in n.get("tags", []))]
     if not notes:
         msg = f"Заметок с тегом #{tag_filter} нет." if tag_filter else "Заметок нет. Создай: /note текст"
         if edit and update.callback_query:
