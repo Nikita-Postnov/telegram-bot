@@ -46,7 +46,35 @@ def next_note_id(notes: list[dict]) -> int:
     ids = [n.get("id", 0) for n in notes if isinstance(n.get("id"), int)]
     return max(ids, default=0) + 1
 
+def normalize_tag(tag: str) -> str:
+    """Канон тега: первая буква заглавная, хвост как есть.
+    #работа/#РАБОТА → Работа; латиница-хвост не калечим (rpcCall → RpcCall)."""
+    t = tag.lstrip("#").strip()
+    if not t:
+        return t
+    return t[:1].upper() + t[1:]
+
+
+def dedupe_note_tags(tags) -> list[str]:
+    """Схлопнуть теги к канону + убрать регистровые дубли, сохраняя порядок."""
+    seen, out = set(), []
+    for t in tags or []:
+        n = normalize_tag(t)
+        key = n.casefold()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(n)
+    return out
+
+
 def extract_tags(text: str) -> list[str]:
-    """Extract hashtags from text."""
+    """Извлечь хэштеги, нормализовать к канону, дедуп по casefold (порядок сохранён)."""
     import re
-    return re.findall(r'#(\w+)', text)
+    seen, out = set(), []
+    for raw in re.findall(r'#(\w+)', text):
+        n = normalize_tag(raw)
+        key = n.casefold()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(n)
+    return out
