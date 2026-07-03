@@ -9,6 +9,7 @@ system_addon.py — системные команды для TG-бота.
 from __future__ import annotations
 
 import logging
+import asyncio
 from config import is_allowed
 import re
 import os
@@ -166,6 +167,42 @@ async def cmd_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 
+def _uptime_proxy_snapshot() -> list:
+    import sys, time as _t
+    try:
+        sys.path.insert(0, "/root/vps-infra/scripts")
+        import proxy_failover as _pf
+        active, backup = _pf.parse_lines(open("/etc/proxychains4.conf").read())
+    except Exception:
+        return []
+    rows = []
+    for role, line in (("осн", active), ("рез", backup)):
+        if not line:
+            continue
+        t0 = _t.perf_counter()
+        try:
+            ok = _pf.alive(line)
+        except Exception:
+            ok = False
+        ms = round((_t.perf_counter() - t0) * 1000)
+        rows.append((role, line.split()[1], ok, ms))
+    return rows
+
+
+def _uptime_wg_snapshot():
+    import subprocess as _sp
+    env = {k: v for k, v in os.environ.items() if k != "LD_PRELOAD"}
+    try:
+        out = _sp.run(["wg", "show"], capture_output=True, text=True,
+                      env=env, timeout=5).stdout or ""
+    except Exception:
+        return None
+    if "interface:" not in out:
+        return None
+    m = re.search(r"latest handshake:\s*(.+)", out)
+    return (out.count("peer:"), m.group(1).strip() if m else "—")
+
+
 async def cmd_uptime(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/uptime — статус всех сервисов."""
     if not is_allowed(update.effective_user.id, context.bot_data):
@@ -237,6 +274,27 @@ async def cmd_uptime(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     except Exception:
         pass
 
+    lines.append("─" * 21)
+    for _svc, _label in (("dashboard.service", "Dashboard"),
+                         ("tailscaled.service", "Tailscale"),
+                         ("wg-quick@wg0.service", "WireGuard")):
+        lines.append(f"{svc_status(_svc)}  {_label}")
+    try:
+        _prox = await asyncio.to_thread(_uptime_proxy_snapshot)
+    except Exception:
+        _prox = []
+    if _prox:
+        lines.append("🛰 Прокси (failover):")
+        for _role, _ip, _ok, _ms in _prox:
+            lines.append(f"   {chr(0x2705) if _ok else chr(0x1f534)} {_role} {_ip} · {_ms}ms")
+    try:
+        _wg = await asyncio.to_thread(_uptime_wg_snapshot)
+    except Exception:
+        _wg = None
+    if _wg:
+        lines.append(f"🔐 WG-пиры: {_wg[0]}, hs {_wg[1]}")
+    else:
+        lines.append("🔐 WG: 🔴 не поднят")
     await update.message.reply_text("\n".join(lines))
 
 
