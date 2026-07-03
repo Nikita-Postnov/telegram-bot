@@ -774,6 +774,72 @@ async def cb_note_open(update, context):
         except Exception:
             pass
 
+def _rename_or_merge_tag(old_raw: str, new_raw: str, user_id) -> tuple[int, str]:
+    """Заменить тег old→new во всех заметках владельца. casefold-поиск,
+    new→канон, дедуп внутри заметки. Возвращает (число_изменённых, канон_new)."""
+    from notes_storage import normalize_tag
+    old = normalize_tag(old_raw).casefold()
+    new = normalize_tag(new_raw)
+    notes = _load()
+    changed = 0
+    for n in notes:
+        if user_id is not None and n.get("user_id") not in (user_id, None):
+            continue
+        tags = n.get("tags") or []
+        if not any(normalize_tag(t).casefold() == old for t in tags):
+            continue
+        seen, out = set(), []
+        for t in tags:
+            repl = new if normalize_tag(t).casefold() == old else normalize_tag(t)
+            k = repl.casefold()
+            if k and k not in seen:
+                seen.add(k)
+                out.append(repl)
+        n["tags"] = out
+        changed += 1
+    if changed:
+        _save(notes)
+    return changed, new
+
+
+async def cmd_tag_rename(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/tag_rename #старый #новый — переименовать тег во всех заметках."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    args = context.args or []
+    if len(args) != 2:
+        await update.message.reply_text("Использование: /tag_rename #старый #новый")
+        return
+    changed, new = _rename_or_merge_tag(args[0], args[1], user_id)
+    old_disp = args[0].lstrip("#")
+    if changed:
+        await update.message.reply_text(
+            f"✏️ Тег переименован в {changed} заметк(ах): #{old_disp} → #{new}"
+        )
+    else:
+        await update.message.reply_text(f"Тег #{old_disp} не найден.")
+
+
+async def cmd_tag_merge(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/tag_merge #из #в — слить тег #из в #в (объединить)."""
+    user_id = update.effective_user.id
+    if not is_allowed(user_id, context.bot_data):
+        return
+    args = context.args or []
+    if len(args) != 2:
+        await update.message.reply_text("Использование: /tag_merge #из #в")
+        return
+    changed, into = _rename_or_merge_tag(args[0], args[1], user_id)
+    src_disp = args[0].lstrip("#")
+    if changed:
+        await update.message.reply_text(
+            f"🔀 Тег #{src_disp} слит в #{into} ({changed} заметк(ах))"
+        )
+    else:
+        await update.message.reply_text(f"Тег #{src_disp} не найден.")
+
+
 async def cmd_notes_renumber(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     _eu = getattr(update, "effective_user", None)
     user_id = _eu.id if _eu else None
@@ -872,6 +938,8 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("notes_renumber", cmd_notes_renumber))
     app.add_handler(CommandHandler("note_archive", cmd_note_archive))
     app.add_handler(CommandHandler("note_restore", cmd_note_restore))
+    app.add_handler(CommandHandler("tag_rename", cmd_tag_rename))
+    app.add_handler(CommandHandler("tag_merge",  cmd_tag_merge))
     app.add_handler(CallbackQueryHandler(on_callback, pattern="^note_"), group=-1)
     app.add_handler(CallbackQueryHandler(on_notes_page_callback, pattern="^notes_page:"), group=-1)
     log.info("notes_addon | registered: /note /notes /note_find /note_edit /note_del /note_pin /note_tags /note_archive /note_restore")
