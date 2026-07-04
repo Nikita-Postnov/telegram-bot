@@ -113,3 +113,13 @@ def test_fts_subset_ok():
     # в FTS меньше, чем в БД — это норма (не все напоминания в индексе)
     assert D.check_fts_orphans({1,2,3,4}, {1,2}) == []
 
+
+
+# ── copy-view: снятие префикса напоминания ──
+def test_strip_rem_prefix():
+    import bot_callbacks as BC
+    assert BC._strip_rem_prefix("Напоминаю: купить хлеб") == "купить хлеб"
+    assert BC._strip_rem_prefix("купить хлеб") == "купить хлеб"
+    assert BC._strip_rem_prefix("") == ""
+    assert BC._strip_rem_prefix(None) == ""
+    assert BC._strip_rem_prefix("Напоминаю: Напоминаю: x") == "Напоминаю: x"  # один раз
