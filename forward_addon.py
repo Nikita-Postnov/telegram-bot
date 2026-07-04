@@ -98,6 +98,7 @@ async def on_forward(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             "pinned": False,
             "created_at": datetime.now(tz=TZ).strftime("%Y-%m-%d %H:%M"),
             "source": "forward",
+            "user_id": user_id,
         }
         
         notes.append(note)
