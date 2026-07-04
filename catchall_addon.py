@@ -91,7 +91,8 @@ async def _save_as_note(update, context, text):
         "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
         "tags": [],
         "pinned": False,
-        "source": "auto"
+        "source": "auto",
+        "user_id": update.effective_user.id if update.effective_user else None,
     }
     notes.append(note)
     save_notes(notes)
