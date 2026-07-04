@@ -46,12 +46,34 @@ def next_note_id(notes: list[dict]) -> int:
     ids = [n.get("id", 0) for n in notes if isinstance(n.get("id"), int)]
     return max(ids, default=0) + 1
 
+_TAG_ABBR_PATH = Path(__file__).with_name("Data") / "tag_abbreviations.json"
+_TAG_ABBR_FALLBACK = {"тмс": "ТМС", "1с": "1С", "скд": "СКД", "tid": "TID", "rrn": "RRN", "mid": "MID", "pos": "POS", "api": "API", "url": "URL", "sql": "SQL", "qa": "QA"}
+_tag_abbr_cache = None
+
+
+def _load_tag_abbr() -> dict:
+    """Словарь аббревиатур {casefold-ключ: канон} из JSON-файла; fallback при отсутствии.
+    Кэшируется на сессию — правки файла подхватываются после рестарта бота."""
+    global _tag_abbr_cache
+    if _tag_abbr_cache is not None:
+        return _tag_abbr_cache
+    try:
+        raw = json.loads(_TAG_ABBR_PATH.read_text(encoding="utf-8"))
+        _tag_abbr_cache = {k.casefold(): v for k, v in raw.items()}
+    except Exception:
+        _tag_abbr_cache = dict(_TAG_ABBR_FALLBACK)
+    return _tag_abbr_cache
+
+
 def normalize_tag(tag: str) -> str:
-    """Канон тега: первая буква заглавная, хвост как есть.
-    #работа/#РАБОТА → Работа; латиница-хвост не калечим (rpcCall → RpcCall)."""
+    """Канон тега: аббревиатуры (ТМС, 1С, TID...) капсятся по словарю; иначе
+    первая буква заглавная, хвост как есть (rpcCall → RpcCall)."""
     t = tag.lstrip("#").strip()
     if not t:
         return t
+    abbr = _load_tag_abbr()
+    if t.casefold() in abbr:
+        return abbr[t.casefold()]
     return t[:1].upper() + t[1:]
 
 
