@@ -75,3 +75,25 @@ if __name__ == "__main__":
         except Exception as e: print(f"  ERR   {fn.__name__}: {type(e).__name__}: {e}"); f+=1
     print(f"\nИтог: {p} passed, {f} failed")
     sys.exit(1 if f else 0)
+
+
+# ── аббревиатуры (ТМС, 1С, TID...) — capsятся по словарю Data/tag_abbreviations.json ──
+def test_abbr_tms_any_case():
+    assert T.normalize_tag("тмс") == "ТМС"
+    assert T.normalize_tag("Тмс") == "ТМС"
+    assert T.normalize_tag("ТМС") == "ТМС"
+
+def test_abbr_latin():
+    assert T.normalize_tag("tid") == "TID"
+    assert T.normalize_tag("TID") == "TID"
+
+def test_abbr_1c_and_skd():
+    assert T.normalize_tag("1с") == "1С"
+    assert T.normalize_tag("скд") == "СКД"
+
+def test_non_abbr_still_default():
+    assert T.normalize_tag("работа") == "Работа"
+    assert T.normalize_tag("rpcCall") == "RpcCall"
+
+def test_abbr_dedupe_collapses():
+    assert T.dedupe_note_tags(["Тмс", "тмс", "работа"]) == ["ТМС", "Работа"]
