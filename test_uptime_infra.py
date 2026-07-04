@@ -45,10 +45,28 @@ def test_wg_snapshot_ok(SA, monkeypatch):
     import subprocess
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=_WG_OUT))
     wg = SA._uptime_wg_snapshot()
-    assert wg is not None and wg[0] == 1 and "51 seconds" in wg[1]
+    assert wg is not None and wg[0] == 1 and wg[1] == "51s"  # _compact_hs: "51 seconds ago" -> "51s"
 
 
 def test_wg_snapshot_down(SA, monkeypatch):
     import subprocess
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=""))
     assert SA._uptime_wg_snapshot() is None
+
+
+def test_compact_hs_full():
+    import system_addon as S
+    assert S._compact_hs("2 hours, 54 minutes, 8 seconds ago") == "2h 54m"
+
+def test_compact_hs_days_hours():
+    import system_addon as S
+    assert S._compact_hs("1 day, 3 hours, 20 minutes ago") == "1d 3h"
+
+def test_compact_hs_seconds_only():
+    import system_addon as S
+    assert S._compact_hs("8 seconds ago") == "8s"
+
+def test_compact_hs_now_and_dash():
+    import system_addon as S
+    assert S._compact_hs("Now") == "только что"
+    assert S._compact_hs("—") == "—"

@@ -189,6 +189,18 @@ def _uptime_proxy_snapshot() -> list:
     return rows
 
 
+def _compact_hs(hs: str) -> str:
+    """'2 hours, 54 minutes, 8 seconds ago' -> '2h 54m'. 2 старших ненулевых компонента."""
+    if not hs or hs == "—":
+        return hs
+    parts = []
+    for word, short in (("day", "d"), ("hour", "h"), ("minute", "m"), ("second", "s")):
+        _m = re.search(r"(\d+)\s*" + word, hs)
+        if _m and int(_m.group(1)) > 0:
+            parts.append(f"{_m.group(1)}{short}")
+    return " ".join(parts[:2]) if parts else "только что"
+
+
 def _uptime_wg_snapshot():
     import subprocess as _sp
     env = {k: v for k, v in os.environ.items() if k != "LD_PRELOAD"}
@@ -200,7 +212,7 @@ def _uptime_wg_snapshot():
     if "interface:" not in out:
         return None
     m = re.search(r"latest handshake:\s*(.+)", out)
-    return (out.count("peer:"), m.group(1).strip() if m else "—")
+    return (out.count("peer:"), _compact_hs(m.group(1).strip()) if m else "—")
 
 
 async def cmd_uptime(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
