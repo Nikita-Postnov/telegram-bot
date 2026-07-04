@@ -201,18 +201,66 @@ def _compact_hs(hs: str) -> str:
     return " ".join(parts[:2]) if parts else "только что"
 
 
+_HS_FRESH_SEC = 180  # handshake свежее → пир онлайн (keepalive 25с + запас)
+
+
+def _wg_active(latest_hs_out: str, now: int) -> dict:
+    """Парс 'wg show wg0 latest-handshakes' (pubkey\\tunix_ts). → {peers, active, freshest_age}."""
+    peers = active = 0
+    freshest = None
+    for line in latest_hs_out.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            ts = int(parts[-1])
+        except ValueError:
+            continue
+        peers += 1
+        if ts == 0:
+            continue
+        age = now - ts
+        if freshest is None or age < freshest:
+            freshest = age
+        if age <= _HS_FRESH_SEC:
+            active += 1
+    return {"peers": peers, "active": active, "freshest_age": freshest}
+
+
+def _fmt_age(sec) -> str:
+    if sec is None:
+        return "—"
+    if sec < 60:
+        return f"{sec}s"
+    if sec < 3600:
+        return f"{sec // 60}m"
+    if sec < 86400:
+        return f"{sec // 3600}h"
+    return f"{sec // 86400}d"
+
+
+def _wg_line(snap: dict) -> str:
+    p, a = snap["peers"], snap["active"]
+    if p == 0:
+        return "WG: нет пиров"
+    act = "активен" if a == 1 else "активны" if a in (2, 3, 4) else "активно"
+    return f"пиров {p} ({a} {act}), hs {_fmt_age(snap['freshest_age'])}"
+
+
 def _uptime_wg_snapshot():
     import subprocess as _sp
+    import time as _t
     env = {k: v for k, v in os.environ.items() if k != "LD_PRELOAD"}
     try:
-        out = _sp.run(["wg", "show"], capture_output=True, text=True,
-                      env=env, timeout=5).stdout or ""
+        show = _sp.run(["wg", "show"], capture_output=True, text=True,
+                       env=env, timeout=5).stdout or ""
+        if "interface:" not in show:
+            return None
+        hs = _sp.run(["wg", "show", "wg0", "latest-handshakes"],
+                     capture_output=True, text=True, env=env, timeout=5).stdout or ""
     except Exception:
         return None
-    if "interface:" not in out:
-        return None
-    m = re.search(r"latest handshake:\s*(.+)", out)
-    return (out.count("peer:"), _compact_hs(m.group(1).strip()) if m else "—")
+    return _wg_active(hs, int(_t.time()))
 
 
 async def cmd_uptime(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -304,7 +352,7 @@ async def cmd_uptime(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     except Exception:
         _wg = None
     if _wg:
-        lines.append(f"🔐 WG-пиры: {_wg[0]}, hs {_wg[1]}")
+        lines.append(f"🔐 {_wg_line(_wg)}")
     else:
         lines.append("🔐 WG: 🔴 не поднят")
     await update.message.reply_text("\n".join(lines))
