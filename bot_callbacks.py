@@ -21,6 +21,14 @@ from telegram.constants import ParseMode
 from telegram.error import TelegramError
 
 
+_REM_PREFIX = "Напоминаю: "
+
+
+def _strip_rem_prefix(text: str) -> str:
+    """Снять служебный префикс для чистого copy-view."""
+    return (text or "").removeprefix(_REM_PREFIX)
+
+
 async def _safe_answer(q, *args, **kwargs):
     """q.answer(), устойчивый к сетевому морганию прокси / протухшему callback.
     Ответ на callback-кнопку — best-effort: действие обработчика к этому моменту
@@ -311,7 +319,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 await context.bot.send_message(
                     chat_id=chat_id,
                     text=(f"Текущий текст №{rid} (нажмите, чтобы скопировать):\n"
-                          f"<code>{html.escape(_old_text)}</code>\n\n"
+                          f"<code>{html.escape(_strip_rem_prefix(_old_text))}</code>\n\n"
                           f"Скопируйте, вставьте в поле, отредактируйте и отправьте."),
                     message_thread_id=scope_tid,
                     parse_mode="HTML",
