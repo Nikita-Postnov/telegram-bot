@@ -39,13 +39,17 @@ peer: xyz
 
 
 def test_wg_snapshot_ok(SA, monkeypatch):
-    monkeypatch.setattr(SA.subprocess if hasattr(SA, "subprocess") else __import__("subprocess"),
-                        "run", lambda *a, **k: types.SimpleNamespace(stdout=_WG_OUT))
-    # хелпер импортит subprocess локально — патчим глобальный
-    import subprocess
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=_WG_OUT))
+    # два вызова: wg show (интерфейс-гейт) + latest-handshakes (парс)
+    import subprocess, time
+    outs = iter([
+        "interface: wg0\n  listening port: 51820\npeer: KEY\n",
+        f"KEY\t{int(time.time()) - 30}\n",   # свежий handshake → active
+    ])
+    monkeypatch.setattr(subprocess, "run",
+        lambda *a, **k: types.SimpleNamespace(stdout=next(outs)))
     wg = SA._uptime_wg_snapshot()
-    assert wg is not None and wg[0] == 1 and wg[1] == "51s"  # _compact_hs: "51 seconds ago" -> "51s"
+    assert wg == {"peers": 1, "active": 1, "freshest_age": wg["freshest_age"]}
+    assert wg["peers"] == 1 and wg["active"] == 1 and wg["freshest_age"] <= 60
 
 
 def test_wg_snapshot_down(SA, monkeypatch):
@@ -70,3 +74,40 @@ def test_compact_hs_now_and_dash():
     import system_addon as S
     assert S._compact_hs("Now") == "только что"
     assert S._compact_hs("—") == "—"
+
+
+# ── WG active-peers (latest-handshakes) ──
+_NOW = 1783173887
+
+def test_wg_active_one_stale():
+    import system_addon as S
+    assert S._wg_active("KEY1\t1783143393", _NOW) == {"peers": 1, "active": 0, "freshest_age": 30494}
+
+def test_wg_active_online():
+    import system_addon as S
+    s = S._wg_active(f"KEY1\t{_NOW - 30}", _NOW)
+    assert s["peers"] == 1 and s["active"] == 1
+
+def test_wg_active_mixed():
+    import system_addon as S
+    s = S._wg_active(f"KEY1\t{_NOW - 30}\nKEY2\t{_NOW - 9999}", _NOW)
+    assert s["peers"] == 2 and s["active"] == 1 and s["freshest_age"] == 30
+
+def test_wg_active_never():
+    import system_addon as S
+    s = S._wg_active("KEY1\t0", _NOW)
+    assert s["peers"] == 1 and s["active"] == 0 and s["freshest_age"] is None
+
+def test_wg_active_boundary():
+    import system_addon as S
+    assert S._wg_active(f"K\t{_NOW - 180}", _NOW)["active"] == 1
+    assert S._wg_active(f"K\t{_NOW - 181}", _NOW)["active"] == 0
+
+def test_wg_fmt_age():
+    import system_addon as S
+    assert (S._fmt_age(45), S._fmt_age(600), S._fmt_age(7200), S._fmt_age(180000), S._fmt_age(None)) == ("45s","10m","2h","2d","—")
+
+def test_wg_line_variants():
+    import system_addon as S
+    assert S._wg_line({"peers":2,"active":1,"freshest_age":30}) == "пиров 2 (1 активен), hs 30s"
+    assert S._wg_line({"peers":0,"active":0,"freshest_age":None}) == "WG: нет пиров"
