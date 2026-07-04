@@ -1,0 +1,107 @@
+"""doctor_addon.py — /doctor: рантайм-проверка целостности данных.
+Чекеры в doctor_core (чистые функции). /doctor fix — автофикс тегов (с бэкапом)."""
+from __future__ import annotations
+import asyncio
+import json
+import logging
+import shutil
+import time
+from pathlib import Path
+
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes
+
+from config import is_allowed
+from utils import safe_send
+import notes_storage as NS
+import doctor_core as core
+
+log = logging.getLogger(__name__)
+_DATA = Path(__file__).with_name("Data")
+
+
+def _load_json(name: str, default):
+    try:
+        return json.loads((_DATA / name).read_text(encoding="utf-8"))
+    except Exception as e:
+        log.warning("doctor: load %s failed: %r", name, e)
+        return default
+
+
+def _run_checks_sync(db_rows: list, db_ids: set, fts_ids: set, now_ts: int) -> dict:
+    """Все чекеры на данных. Каждый в try — сбой одного не роняет остальные."""
+    notes = _load_json("notes.json", [])
+    bdays = _load_json("birthdays.json", [])
+    todos = _load_json("todos.json", {})
+    sections = {}
+
+    def _safe(title, fn):
+        try:
+            sections[title] = fn()
+        except Exception as e:
+            sections[title] = [core.Issue("crit", "checker_error", f"{title}: {e!r}")]
+
+    _safe("Напоминания", lambda: core.check_reminders(db_rows, now_ts))
+    _safe("FTS-индекс", lambda: core.check_fts_orphans(db_ids, fts_ids))
+    _safe("Заметки", lambda: core.check_notes(notes, NS.normalize_tag, NS.dedupe_note_tags))
+    _safe("Дни рождения", lambda: core.check_birthdays(bdays))
+    _safe("Задачи", lambda: core.check_todos(todos))
+    return sections
+
+
+def _fix_tags_sync() -> int:
+    """Автофикс: неканоничные/дубли теги в notes.json. Бэкап + возврат числа изменённых."""
+    path = _DATA / "notes.json"
+    try:
+        notes = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e:
+        log.warning("doctor fix: load notes failed: %r", e)
+        return 0
+    changed = 0
+    for n in notes:
+        old = n.get("tags") or []
+        new = NS.dedupe_note_tags(old)  # нормализует + дедупит
+        if old != new:
+            n["tags"] = new
+            changed += 1
+    if changed:
+        bak = path.with_name(f"notes.json.bak.{time.strftime('%Y%m%d_%H%M%S')}")
+        shutil.copy2(path, bak)
+        path.write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
+        log.info("doctor fix: %d заметок, бэкап %s", changed, bak.name)
+    return changed
+
+
+async def cmd_doctor(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/doctor [fix] — проверка целостности данных; fix чинит теги."""
+    if not is_allowed(update.effective_user.id, context.bot_data):
+        return
+    do_fix = bool(context.args) and context.args[0].lower() == "fix"
+    msg = await update.message.reply_text("🩺 Проверяю…")
+
+    db = context.application.bot_data["db"]
+    try:
+        rows = await db.fetch_all_reminders_raw()
+        fts_ids = await db.fetch_fts_reminder_ids()
+    except Exception as e:
+        log.warning("doctor: db fetch failed: %r", e)
+        rows, fts_ids = [], set()
+
+    db_ids = {r.get("id") for r in rows if r.get("id") is not None}
+    now_ts = int(time.time())
+    sections = await asyncio.to_thread(_run_checks_sync, rows, db_ids, fts_ids, now_ts)
+    text = core.format_report(sections)
+
+    if do_fix:
+        fixed = await asyncio.to_thread(_fix_tags_sync)
+        text += f"\n\n🔧 Исправлено тегов в заметках: {fixed}" if fixed else "\n\n🔧 Теги: чинить нечего"
+
+    try:
+        await msg.edit_text(text)
+    except Exception:
+        await safe_send(update.message, text)
+
+
+def register(app: Application) -> None:
+    app.add_handler(CommandHandler("doctor", cmd_doctor))
+    log.info("doctor_addon | registered: /doctor")

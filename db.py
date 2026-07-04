@@ -146,6 +146,20 @@ class Db:
             data = await asyncio.to_thread(self._exec_fetchall, sql, params)
         return [self._row_to_model(r) for r in data]
 
+    async def fetch_all_reminders_raw(self) -> list[dict]:
+        """ВСЕ напоминания (вкл. disabled/geo) как dict — для /doctor."""
+        async with self._lock:
+            data = await asyncio.to_thread(self._exec_fetchall, "SELECT * FROM reminders", ())
+        return [dict(r) for r in data]
+
+    async def fetch_fts_reminder_ids(self) -> set:
+        """ref_id из FTS для kind='reminder' — для проверки осиротевших."""
+        async with self._lock:
+            data = await asyncio.to_thread(
+                self._exec_fetchall,
+                "SELECT DISTINCT ref_id FROM search_index WHERE kind='reminder'", ())
+        return {r["ref_id"] for r in data if r["ref_id"] is not None}
+
     async def _fetch_scalar(self, sql: str, params: tuple = ()) -> Optional[int]:
         async with self._lock:
             row = await asyncio.to_thread(self._exec_fetchone, sql, params)

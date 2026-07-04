@@ -467,6 +467,8 @@ def build_app(token: str) -> Application:
     archive_addon.register(app)
     import shell_addon
     shell_addon.register(app)
+    import doctor_addon
+    doctor_addon.register(app)
     import route_addon
     route_addon.register(app)
     register_order(app)
