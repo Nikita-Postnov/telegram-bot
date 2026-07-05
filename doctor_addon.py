@@ -29,7 +29,7 @@ def _load_json(name: str, default):
         return default
 
 
-def _run_checks_sync(db_rows: list, db_ids: set, fts_ids: set, now_ts: int) -> dict:
+def _run_checks_sync(db_rows: list, db_ids: set, fts_ids: set, geo_kinds: set, now_ts: int) -> dict:
     """Все чекеры на данных. Каждый в try — сбой одного не роняет остальные."""
     notes = _load_json("notes.json", [])
     bdays = _load_json("birthdays.json", [])
@@ -44,6 +44,8 @@ def _run_checks_sync(db_rows: list, db_ids: set, fts_ids: set, now_ts: int) -> d
 
     _safe("Напоминания", lambda: core.check_reminders(db_rows, now_ts))
     _safe("FTS-индекс", lambda: core.check_fts_orphans(db_ids, fts_ids))
+    import geocode_cache as _gc
+    _safe("Geocode-кэш", lambda: core.check_geocode_cache(geo_kinds, set(_gc.TTL)))
     _safe("Заметки", lambda: core.check_notes(notes, NS.normalize_tag, NS.dedupe_note_tags))
     _safe("Дни рождения", lambda: core.check_birthdays(bdays))
     _safe("Задачи", lambda: core.check_todos(todos))
@@ -128,13 +130,14 @@ async def cmd_doctor(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     try:
         rows = await db.fetch_all_reminders_raw()
         fts_ids = await db.fetch_fts_reminder_ids()
+        geo_kinds = await db.fetch_geocode_kinds()
     except Exception as e:
         log.warning("doctor: db fetch failed: %r", e)
-        rows, fts_ids = [], set()
+        rows, fts_ids, geo_kinds = [], set(), set()
 
     db_ids = {r.get("id") for r in rows if r.get("id") is not None}
     now_ts = int(time.time())
-    sections = await asyncio.to_thread(_run_checks_sync, rows, db_ids, fts_ids, now_ts)
+    sections = await asyncio.to_thread(_run_checks_sync, rows, db_ids, fts_ids, geo_kinds, now_ts)
     text = core.format_report(sections)
 
     if do_fix:
