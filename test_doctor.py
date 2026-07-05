@@ -123,3 +123,55 @@ def test_strip_rem_prefix():
     assert BC._strip_rem_prefix("") == ""
     assert BC._strip_rem_prefix(None) == ""
     assert BC._strip_rem_prefix("Напоминаю: Напоминаю: x") == "Напоминаю: x"  # один раз
+
+
+
+# ── интеграция: контракт секций _run_checks_sync ──
+_EXPECTED_SECTIONS = {
+    "\u041d\u0430\u043f\u043e\u043c\u0438\u043d\u0430\u043d\u0438\u044f",
+    "FTS-\u0438\u043d\u0434\u0435\u043a\u0441",
+    "Geocode-\u043a\u044d\u0448",
+    "\u0417\u0430\u043c\u0435\u0442\u043a\u0438",
+    "\u0414\u043d\u0438 \u0440\u043e\u0436\u0434\u0435\u043d\u0438\u044f",
+    "\u0417\u0430\u0434\u0430\u0447\u0438",
+}
+
+
+def test_run_checks_all_sections_present(monkeypatch, tmp_path):
+    """Контракт: отчёт содержит ВСЕ секции. Ловит неподключённый чекер
+    (как Geocode-кэш, что чуть не проехал непринятым патчем)."""
+    import doctor_addon as DA
+    monkeypatch.setattr(DA, "_DATA", tmp_path)
+    (tmp_path / "notes.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "birthdays.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "todos.json").write_text("{}", encoding="utf-8")
+    sections = DA._run_checks_sync([], set(), set(), {"photon"}, 0)
+    assert set(sections) == _EXPECTED_SECTIONS
+
+
+def test_run_checks_clean_data_no_issues(monkeypatch, tmp_path):
+    """Чистые фикстуры → каждая секция пустой список (0 issues)."""
+    import doctor_addon as DA
+    monkeypatch.setattr(DA, "_DATA", tmp_path)
+    (tmp_path / "notes.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "birthdays.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "todos.json").write_text("{}", encoding="utf-8")
+    sections = DA._run_checks_sync([], set(), set(), {"photon"}, 0)
+    assert all(v == [] for v in sections.values()), sections
+
+
+def test_run_checks_missing_json_still_all_sections(monkeypatch, tmp_path):
+    """Даже без JSON-файлов (_load_json → default) контракт секций держится."""
+    import doctor_addon as DA
+    monkeypatch.setattr(DA, "_DATA", tmp_path)  # пустой каталог, файлов нет
+    sections = DA._run_checks_sync([], set(), set(), set(), 0)
+    assert set(sections) == _EXPECTED_SECTIONS
+
+
+def test_run_checks_geocode_uncovered_flagged(monkeypatch, tmp_path):
+    """geo_kind не в TTL → секция Geocode-кэш содержит warn (чекер реально вызван)."""
+    import doctor_addon as DA
+    monkeypatch.setattr(DA, "_DATA", tmp_path)
+    sections = DA._run_checks_sync([], set(), set(), {"photon", "mystery_kind"}, 0)
+    geo = sections["Geocode-\u043a\u044d\u0448"]
+    assert any(i.code == "geocode_uncovered_kind" for i in geo), geo
