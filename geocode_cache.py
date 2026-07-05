@@ -15,10 +15,12 @@ log = logging.getLogger(__name__)
 
 DB_PATH = Path("/root/telegram_bot/Data/reminders.db")
 
+_DEFAULT_TTL = 86400
 TTL = {
     "photon": 30 * 86400,
     "ors":    1 * 86400,
-    "pelias": 30 * 86400,  # адреса стабильны, как Photon
+    "pelias": 30 * 86400,
+    "dadata_fwd": 30 * 86400,
 }
 
 _initialized = False
@@ -108,7 +110,10 @@ def purge_expired() -> int:
     deleted = 0
     try:
         with _connect() as conn:
-            for kind, ttl in TTL.items():
+            kinds = [r[0] for r in conn.execute(
+                "SELECT DISTINCT kind FROM geocode_cache").fetchall()]
+            for kind in kinds:
+                ttl = TTL.get(kind, _DEFAULT_TTL)
                 cutoff = now - ttl
                 cur = conn.execute(
                     "DELETE FROM geocode_cache WHERE kind = ? AND created_at < ?",
