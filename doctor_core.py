@@ -148,3 +148,10 @@ def check_fts_orphans(db_ids: set, fts_ref_ids: set) -> list:
     sample = sorted(orphans)[:10]
     return [Issue("warn", "fts_orphan",
                   f"{len(orphans)} FTS-записей без напоминания (ref_id: {sample})")]
+
+
+def check_geocode_cache(cache_kinds, ttl_kinds):
+    uncovered = set(cache_kinds) - set(ttl_kinds)
+    if not uncovered:
+        return []
+    return [Issue("warn", "geocode_uncovered_kind", f"kind: {sorted(uncovered)}")]
