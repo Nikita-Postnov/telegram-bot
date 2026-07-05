@@ -160,6 +160,13 @@ class Db:
                 "SELECT DISTINCT ref_id FROM search_index WHERE kind='reminder'", ())
         return {r["ref_id"] for r in data if r["ref_id"] is not None}
 
+
+    async def fetch_geocode_kinds(self) -> set:
+        """DISTINCT kind из geocode_cache — для /doctor (проверка покрытия TTL)."""
+        async with self._lock:
+            data = await asyncio.to_thread(
+                self._exec_fetchall, "SELECT DISTINCT kind FROM geocode_cache", ())
+        return {r[0] for r in data if r[0] is not None}
     async def _fetch_scalar(self, sql: str, params: tuple = ()) -> Optional[int]:
         async with self._lock:
             row = await asyncio.to_thread(self._exec_fetchone, sql, params)
