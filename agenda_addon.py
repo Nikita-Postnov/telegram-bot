@@ -19,29 +19,19 @@ async def _key():
         return None
 
 
-async def cmd_agenda(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = update.effective_user.id
-    if not is_allowed(uid, context.bot_data):
-        return
-    q = " ".join(context.args).strip() if context.args else ""
-    if not q:
-        await update.message.reply_text('Использование: /agenda <вопрос>. Пример: /agenda что на выходных')
-        return
-    tz = _user_tz(context.bot_data, uid)
+async def answer_agenda(q, tz, db, key):
+    """Ядро: вопрос → текст ответа. Без update/context. Для команды И голоса."""
     now = datetime.now(tz)
     win = ask_core.resolve_window(q, now)
     if win is None:
-        start, end, label = now, now + timedelta(days=7), 'ближайшие 7 дней'
+        start, end, label = now, now + timedelta(days=7), "\u0431\u043b\u0438\u0436\u0430\u0439\u0448\u0438\u0435 7 \u0434\u043d\u0435\u0439"
     else:
         start, end, label = win
-    msg = await update.message.reply_text('📅 Смотрю…')
-    rows = await context.application.bot_data["db"].fetch_all_reminders_raw()
+    rows = await db.fetch_all_reminders_raw()
     sel = ask_core.select_reminders(rows, int(start.timestamp()), int(end.timestamp()))
     ctx = ask_core.format_context(sel, tz)
-    key = await _key()
     if not key or not sel:
-        await safe_edit(msg, f"📅 {label}:\n{ctx}")
-        return
+        return f"\U0001f4c5 {label}:\n{ctx}"
     try:
         client = AsyncGroq(api_key=key, timeout=30.0)
         resp = await groq_call(
@@ -50,10 +40,25 @@ async def cmd_agenda(update: Update, context: ContextTypes.DEFAULT_TYPE):
             messages=[{"role": "system", "content": _SYS},
                       {"role": "user", "content": f"{q}\n\n({label}):\n{ctx}"}],
             max_tokens=800, temperature=0.3)
-        await safe_edit(msg, f"📅 {resp.choices[0].message.content.strip()}")
+        return f"\U0001f4c5 {resp.choices[0].message.content.strip()}"
     except Exception as e:
         log.warning("agenda groq failed: %r", e)
-        await safe_edit(msg, f"📅 {label}:\n{ctx}")
+        return f"\U0001f4c5 {label}:\n{ctx}"
+
+
+async def cmd_agenda(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not is_allowed(uid, context.bot_data):
+        return
+    q = " ".join(context.args).strip() if context.args else ""
+    if not q:
+        await update.message.reply_text(USE)
+        return
+    tz = _user_tz(context.bot_data, uid)
+    msg = await update.message.reply_text(WATCH)
+    db = context.application.bot_data["db"]
+    answer = await answer_agenda(q, tz, db, await _key())
+    await safe_edit(msg, answer)
 
 
 def register(app: Application):

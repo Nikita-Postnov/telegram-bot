@@ -256,6 +256,18 @@ def _detect_command(text: str) -> Optional[str]:
         city = forms.get(city, city.title() if city else "Москва")
         return f"/weather {city}"
 
+    # Agenda-запрос (вопрос о расписании с временным окном): "покажи что на выходных".
+    # До макро-цикла, после reminder-обрезки — чтобы "напомни в выходные" ушло в /rem,
+    # а "покажи напоминания" (без окна) — в макрос /list ниже.
+    try:
+        import ask_core as _ac
+        from config import TZ as _TZ
+        from datetime import datetime as _dtn
+        if _ac.is_agenda_query(text, _dtn.now(_TZ)):
+            return f"/agenda {text}"
+    except Exception:
+        pass
+
     for pattern, cmd in VOICE_COMMAND_TRIGGERS.items():
         if re.match(pattern, t, re.IGNORECASE):
             remainder = re.sub(pattern, "", text.strip(), count=1, flags=re.IGNORECASE).strip()
