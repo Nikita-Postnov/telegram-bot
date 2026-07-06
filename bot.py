@@ -471,6 +471,8 @@ def build_app(token: str) -> Application:
     doctor_addon.register(app)
     import agenda_addon
     agenda_addon.register(app)
+    import voice_suggest
+    voice_suggest.register(app)
     import route_addon
     route_addon.register(app)
     register_order(app)

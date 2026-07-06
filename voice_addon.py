@@ -643,6 +643,15 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
 
         log.info("voice transcribed | user=%s | text=%r", user.id, text[:100])
+        # === Suggest-режим: AI-черновики команд для копирования (до автоисполнения) ===
+        try:
+            from voice_suggest import voice_mode, handle_suggest
+            if voice_mode(context) == "suggest":
+                await handle_suggest(update, context, text)
+                log.info("voice: suggest mode, drafts shown, exit")
+                return
+        except Exception as _e:
+            log.exception("voice suggest failed, fallback to auto: %s", _e)
 
         # === Голосовой реплай на напоминание (до макросов) ===
         try:
