@@ -62,3 +62,22 @@ def format_context(rows, tz):
         txt = (r.get("text") or "").removeprefix("\u041d\u0430\u043f\u043e\u043c\u0438\u043d\u0430\u044e: ")
         lines.append(f"- {dt.strftime('%d.%m %H:%M')} ({dt.strftime('%a')}): {txt}")
     return "\n".join(lines)
+
+
+
+_AGENDA_VERBS = ('покажи', 'что на', 'что в', 'какие планы', 'какие дела', 'что запланировано', 'что предстоит', 'план на', 'планы на', 'расписание', 'чем занят')
+_NOT_AGENDA = ('напомни', 'напомню', 'напомнить', 'не забудь', 'напоминание', 'запиши', 'сохрани', 'запомни', 'добавь', 'удали', 'создай')
+
+
+def is_agenda_query(text, now):
+    """True, если фраза — запрос расписания (глагол-запрос + окно), не команда создания."""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    if any(t.startswith(v) for v in _NOT_AGENDA):
+        return False
+    if resolve_window(t, now) is None:
+        return False
+    if not any(v in t for v in _AGENDA_VERBS):
+        return False
+    return True
