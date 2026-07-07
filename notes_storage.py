@@ -23,8 +23,20 @@ def load_notes() -> list[dict]:
                 return []
     return []
 
+_OWNER_ID = 507121583
+
+
+def _normalize_user_id(notes):
+    """Инвариант: у каждой заметки есть user_id. None/нет → owner. В точке записи."""
+    for n in notes:
+        if isinstance(n, dict) and n.get("user_id") is None:
+            n["user_id"] = _OWNER_ID
+    return notes
+
+
 def save_notes(notes: list[dict]) -> bool:
     """Save notes with atomic write (temp file + rename)."""
+    _normalize_user_id(notes)
     try:
         NOTES_PATH.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(

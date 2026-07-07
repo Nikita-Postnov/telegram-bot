@@ -174,6 +174,7 @@ async def cb_work_glossary(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             "text": text,
             "tags": tags,
             "pinned": False,
+            "user_id": update.effective_user.id if update.effective_user else 507121583,
             "created_at": datetime.now(tz=TZ).strftime("%Y-%m-%d %H:%M"),
         }
         notes.append(note)
