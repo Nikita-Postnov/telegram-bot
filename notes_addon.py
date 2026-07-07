@@ -62,7 +62,9 @@ def _load() -> list[dict]:
 
 
 def _save(notes: list[dict]) -> None:
-    _NOTES_PATH.write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
+    from notes_storage import _normalize_user_id, save_notes as _atomic_save
+    _normalize_user_id(notes)
+    _atomic_save(notes)  # атомарная запись (tmp+rename) + нормализатор
     # Фоновая синхронизация семантического индекса после любого изменения
     # заметок (создание/правка/удаление любым путём — /note, catchall и т.д.).
     # В отдельном потоке, чтобы не блокировать ответ пользователю.
@@ -223,6 +225,7 @@ async def cmd_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "text":       text,
         "tags":       tags,
         "pinned":     False,
+        "user_id":    update.effective_user.id if update.effective_user else 507121583,
         "created_at": datetime.now(tz=TZ).strftime("%Y-%m-%d %H:%M"),
     }
     notes.append(note)

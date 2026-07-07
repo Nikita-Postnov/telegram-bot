@@ -96,7 +96,8 @@ async def cmd_undo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             path = Path("/root/telegram_bot/Data/notes.json")
             notes = json.loads(path.read_text(encoding="utf-8"))
             notes = [n for n in notes if n.get("id") != note_id]
-            path.write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
+            from notes_storage import save_notes as _atomic_save
+            _atomic_save(notes)
             await update.message.reply_text(f"↩️ Заметка удалена.\n({action.description})")
             return
 
@@ -108,7 +109,8 @@ async def cmd_undo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 path = Path("/root/telegram_bot/Data/notes.json")
                 notes = json.loads(path.read_text(encoding="utf-8"))
                 notes.append(note_data)
-                path.write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
+                from notes_storage import save_notes as _atomic_save
+                _atomic_save(notes)
                 await update.message.reply_text(f"↩️ Заметка восстановлена.\n({action.description})")
             return
 

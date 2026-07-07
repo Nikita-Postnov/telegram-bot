@@ -261,6 +261,7 @@ async def on_photo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "tags": [],
             "pinned": False,
             "source": "photo",
+            "user_id": 507121583,
         }
         notes.append(note)
         save_notes(notes)
@@ -378,6 +379,7 @@ async def on_photo_savevision_cb(update: Update, context: ContextTypes.DEFAULT_T
         "tags": ["vision"],
         "pinned": False,
         "source": "photo_vision",
+        "user_id": 507121583,
     }
     notes.append(note)
     save_notes(notes)
@@ -399,6 +401,7 @@ def _save_ocr_note(text: str, file_id: str) -> int:
         "tags": [],
         "pinned": False,
         "source": "photo_ocr",
+        "user_id": 507121583,
     })
     save_notes(notes)
     return nid
