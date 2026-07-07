@@ -16,13 +16,15 @@ class _FakeDB:
 
 
 def _run(coro):
-    return asyncio.get_event_loop().run_until_complete(coro)
+    return asyncio.run(coro)
 
 
 def test_answer_no_key_returns_raw_list():
     # без Groq-ключа → сырой список (деградация), без падения
+    # полдень сегодня — гарантированно внутри окна "сегодня" в любой час запуска
     now = datetime.now(TZ)
-    ts = int((now + timedelta(hours=2)).timestamp())
+    noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+    ts = int(noon.timestamp())
     db = _FakeDB([{"enabled": 1, "next_run_utc_ts": ts, "text": "\u0442\u0435\u0441\u0442"}])
     out = _run(A.answer_agenda("\u0447\u0442\u043e \u0441\u0435\u0433\u043e\u0434\u043d\u044f", TZ, db, None))
     assert "\u0442\u0435\u0441\u0442" in out  # сырой контекст содержит напоминание
