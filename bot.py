@@ -473,6 +473,8 @@ def build_app(token: str) -> Application:
     agenda_addon.register(app)
     import voice_suggest
     voice_suggest.register(app)
+    import task_addon
+    task_addon.register(app)
     import route_addon
     route_addon.register(app)
     register_order(app)
