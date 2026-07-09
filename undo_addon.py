@@ -116,24 +116,25 @@ async def cmd_undo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
         elif action.kind == "todo_create":
             todo_id = action.data["id"]
-            import json
-            from pathlib import Path
-            path = Path("/root/telegram_bot/Data/todos.json")
-            todos = json.loads(path.read_text(encoding="utf-8"))
-            todos = [t for t in todos if t.get("id") != todo_id]
-            path.write_text(json.dumps(todos, ensure_ascii=False, indent=2), encoding="utf-8")
+            from todo_addon import _load as _tl, _save as _ts
+            data = _tl()
+            for _uid, _lists in data.items():
+                if isinstance(_lists, dict):
+                    for _ln in list(_lists.keys()):
+                        _lists[_ln] = [t for t in _lists[_ln] if t.get("id") != todo_id]
+            _ts(data)
             await update.message.reply_text(f"↩️ Задача удалена.\n({action.description})")
             return
 
         elif action.kind == "todo_delete":
             todo_data = action.data.get("todo")
             if todo_data:
-                import json
-                from pathlib import Path
-                path = Path("/root/telegram_bot/Data/todos.json")
-                todos = json.loads(path.read_text(encoding="utf-8"))
-                todos.append(todo_data)
-                path.write_text(json.dumps(todos, ensure_ascii=False, indent=2), encoding="utf-8")
+                from todo_addon import _load as _tl, _save as _ts, _get_list as _tgl
+                _list_name = action.data.get("list") or "default"
+                _tasks = _tgl((data := _tl()), action.user_id, _list_name)
+                if not any(t.get("id") == todo_data.get("id") for t in _tasks):
+                    _tasks.append(todo_data)
+                _ts(data)
                 await update.message.reply_text(f"↩️ Задача восстановлена.\n({action.description})")
             return
 
