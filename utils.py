@@ -22,7 +22,7 @@ RE_NOW = re.compile(r"^(now|сейчас)$", re.IGNORECASE)
 RE_EVERY_EN = re.compile(r"^(every)$", re.IGNORECASE)
 RE_EVERY_RU = re.compile(r"^кажд(ый|ая|ое|ые|ую|ое|е|и)?$", re.IGNORECASE)
 RE_WEEKDAY_RU = re.compile(
-    r"^(понедельник|пн|вторник|вт|среда|ср|четверг|чт|пятница|пт|суббота|сб|воскресенье|вс)$",
+    r"^(понедельник|пн|вторник|вт|среда|среду|ср|четверг|чт|пятница|пятницу|пт|суббота|субботу|сб|воскресенье|воскресение|вс)$",
     re.IGNORECASE,
 )
 RE_WEEKDAY_EN = re.compile(
