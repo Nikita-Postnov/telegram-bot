@@ -99,3 +99,52 @@ def test_strip_keeps_clean_text():
 
 def test_strip_empty():
     assert T._strip_task_markers([]) == []
+
+
+from datetime import date
+
+
+def test_is_workday_weekend():
+    assert not T._is_workday(date(2026, 7, 18))  # суббота
+    assert not T._is_workday(date(2026, 7, 19))  # воскресенье
+
+
+def test_is_workday_weekday():
+    assert T._is_workday(date(2026, 7, 13))  # понедельник
+
+
+def test_is_workday_holiday():
+    # 1 января — праздник РФ
+    assert not T._is_workday(date(2026, 1, 1))
+
+
+def test_shift_saturday_to_monday():
+    # суббота 18.07 → понедельник 20.07
+    assert T._shift_to_workday(date(2026, 7, 18)) == date(2026, 7, 20)
+
+
+def test_shift_sunday_to_monday():
+    assert T._shift_to_workday(date(2026, 7, 19)) == date(2026, 7, 20)
+
+
+def test_shift_workday_unchanged():
+    # рабочий день не двигается
+    assert T._shift_to_workday(date(2026, 7, 13)) == date(2026, 7, 13)
+
+
+def test_apply_shift_weekend_replaces_marker():
+    # "в субботу проверить" → ISO-дата понедельника + текст
+    args = "\u0432 \u0441\u0443\u0431\u0431\u043e\u0442\u0443 \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c".split()
+    new_args, shifted = T._apply_workday_shift(args)
+    # маркер (2 токена "в субботу") заменён на 1 ISO-токен
+    assert shifted is not None
+    assert new_args[0].count("-") == 2  # ISO YYYY-MM-DD
+    assert new_args[1:] == ["\u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c"]
+
+
+def test_apply_shift_no_marker():
+    # нет дневного маркера → без изменений
+    args = "\u043a\u0443\u043f\u0438\u0442\u044c \u0445\u043b\u0435\u0431".split()
+    new_args, shifted = T._apply_workday_shift(args)
+    assert shifted is None
+    assert new_args == args

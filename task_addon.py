@@ -8,6 +8,16 @@ from utils import (
     RE_TOMORROW, RE_TODAY, RE_DAY_AFTER_TOMORROW_RU, RE_DAY_AFTER_TOMORROW_EN,
     RE_WEEKDAY_RU, RE_WEEKDAY_EN, RE_IN_RU, RE_IN_ENG, RE_AT_RU, RE_AT_EN,
 )
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+_TZ = ZoneInfo("Europe/Moscow")
+
+try:
+    import holidays as _holidays
+    _RU_HOLIDAYS = _holidays.RU
+except Exception:  # pragma: no cover
+    _RU_HOLIDAYS = None
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +90,81 @@ def _inject_default_hour(args):
     return list(args[:n]) + ["\u0432", _DEFAULT_HOUR] + list(args[n:])
 
 
+_WD_RU = {
+    "\u043f\u043e\u043d\u0435\u0434\u0435\u043b\u044c\u043d\u0438\u043a": 0, "\u0432\u0442\u043e\u0440\u043d\u0438\u043a": 1, "\u0441\u0440\u0435\u0434\u0430": 2, "\u0441\u0440\u0435\u0434\u0443": 2,
+    "\u0447\u0435\u0442\u0432\u0435\u0440\u0433": 3, "\u043f\u044f\u0442\u043d\u0438\u0446\u0430": 4, "\u043f\u044f\u0442\u043d\u0438\u0446\u0443": 4,
+    "\u0441\u0443\u0431\u0431\u043e\u0442\u0430": 5, "\u0441\u0443\u0431\u0431\u043e\u0442\u0443": 5, "\u0432\u043e\u0441\u043a\u0440\u0435\u0441\u0435\u043d\u044c\u0435": 6,
+}
+
+
+def _is_workday(d: date) -> bool:
+    """Рабочий день: не сб/вс и не праздник РФ."""
+    if d.weekday() >= 5:
+        return False
+    if _RU_HOLIDAYS is not None:
+        try:
+            if d in _RU_HOLIDAYS(years=[d.year]):
+                return False
+        except Exception:
+            pass
+    return True
+
+
+def _shift_to_workday(d: date) -> date:
+    """Двигает дату вперёд до ближайшего рабочего дня (макс 14 дней страховки)."""
+    for _ in range(14):
+        if _is_workday(d):
+            return d
+        d = d + timedelta(days=1)
+    return d
+
+
+def _resolve_day_marker(args):
+    """Если первый токен — дневной маркер, возвращает (date, n_tokens), иначе (None, 0)."""
+    if not args:
+        return None, 0
+    today = datetime.now(tz=_TZ).date()
+    a0 = args[0]
+    low = a0.lower().strip(",.")
+
+    if RE_TODAY.match(a0):
+        return today, 1
+    if RE_TOMORROW.match(a0):
+        return today + timedelta(days=1), 1
+    if RE_DAY_AFTER_TOMORROW_RU.match(a0) or RE_DAY_AFTER_TOMORROW_EN.match(a0):
+        return today + timedelta(days=2), 1
+
+    # weekday: "понедельник" или "в понедельник"
+    idx, ntok = None, 0
+    if low in _WD_RU:
+        idx, ntok = _WD_RU[low], 1
+    elif (RE_AT_RU.match(a0) or RE_AT_EN.match(a0)) and len(args) >= 2:
+        low2 = args[1].lower().strip(",.")
+        if low2 in _WD_RU:
+            idx, ntok = _WD_RU[low2], 2
+
+    if idx is None:
+        return None, 0
+
+    delta = (idx - today.weekday()) % 7
+    if delta == 0:
+        delta = 7  # "в понедельник" в понедельник → следующий
+    return today + timedelta(days=delta), ntok
+
+
+def _apply_workday_shift(args):
+    """Если дневной маркер попадает на выходной/праздник — заменяет его на ISO-дату
+    ближайшего рабочего дня. Возвращает (new_args, shifted_date | None)."""
+    target, ntok = _resolve_day_marker(args)
+    if target is None:
+        return args, None
+    shifted = _shift_to_workday(target)
+    if shifted == target:
+        return args, None  # уже рабочий — ничего не трогаем
+    # заменяем маркер (ntok токенов) на ISO-дату — её понимает RE_DATE в парсере
+    return [shifted.strftime("%Y-%m-%d")] + list(args[ntok:]), shifted
+
+
 def _strip_task_markers(args):
     """Убирает из args маркеры задач (#список в конце, ведущие !/? приоритета),
     т.к. в напоминаниях они не имеют смысла и иначе попадут в текст мусором."""
@@ -121,12 +206,30 @@ async def cmd_task(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     if has_time_marker(args):
+        # выходной/праздник → переносим на ближайший рабочий день (до инъекции часа,
+        # т.к. маркер дня заменяется на ISO-дату)
+        shifted_args, shifted_date = _apply_workday_shift(args)
+
         # день указан, час нет → форсим 9:00
-        new_args = args
-        if _first_is_day_marker(args) and not _has_explicit_hour(args):
+        new_args = shifted_args
+        if shifted_date is not None:
+            # маркер заменён на ISO-дату → час вставляем сразу после неё
+            if not _has_explicit_hour(shifted_args):
+                new_args = [shifted_args[0], "\u0432", _DEFAULT_HOUR] + list(shifted_args[1:])
+        elif _first_is_day_marker(args) and not _has_explicit_hour(args):
             new_args = _inject_default_hour(args)
+
         new_args = _strip_task_markers(new_args)
         context.args = new_args
+
+        if shifted_date is not None:
+            log.info("task_addon | workday shift -> %s", shifted_date)
+            await update.message.reply_text(
+                "\U0001f4c5 \u0412\u044b\u0445\u043e\u0434\u043d\u043e\u0439/\u043f\u0440\u0430\u0437\u0434\u043d\u0438\u043a \u2014 \u043f\u0435\u0440\u0435\u043d\u0451\u0441 \u043d\u0430 "
+                + shifted_date.strftime("%d.%m.%Y")
+                + " (\u0431\u043b\u0438\u0436\u0430\u0439\u0448\u0438\u0439 \u0440\u0430\u0431\u043e\u0447\u0438\u0439 \u0434\u0435\u043d\u044c)"
+            )
+
         from rem_handlers import cmd_rem
         await cmd_rem(update, context)
     else:
