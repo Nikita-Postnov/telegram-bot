@@ -66,6 +66,45 @@ class TestParseNaturalOnce:
         assert 7100 < diff < 7300  # ~2 hours
         assert text == "встреча"
 
+    def test_through_days_keeps_time(self):
+        # "через N дней" сохраняет ТЕКУЩЕЕ время суток (не сбрасывает на дефолт)
+        before = _now()
+        dt, text = parse_natural_when_and_text(
+            ["через", "3", "дня", "позвонить"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        after = _now()
+        assert before + timedelta(days=3) <= dt <= after + timedelta(days=3)
+        assert text == "позвонить"
+
+    def test_through_days_plural(self):
+        before = _now()
+        dt, text = parse_natural_when_and_text(
+            ["через", "5", "дней", "проверить"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        after = _now()
+        assert before + timedelta(days=5) <= dt <= after + timedelta(days=5)
+        assert text == "проверить"
+
+    def test_days_not_confused_with_time_of_day(self):
+        # "в 3 дня" — это 15:00 (время суток), НЕ интервал
+        dt, text = parse_natural_when_and_text(
+            ["в", "3", "дня", "позвонить"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        assert dt.hour == 15 and dt.minute == 0
+        assert text == "позвонить"
+
+    def test_two_oclock_afternoon_still_works(self):
+        # регресс: "завтра в 2 часа дня" = 14:00 (время суток не сломано фиксом "через N дня")
+        dt, text = parse_natural_when_and_text(
+            ["завтра", "в", "2", "часа", "дня", "встреча"],
+            default_text="", require_text=True, user_tz=TZ,
+        )
+        assert dt.hour == 14 and dt.minute == 0
+        assert text == "встреча"
+
     def test_through_half_hour(self):
         before = _now()
         dt, text = parse_natural_when_and_text(

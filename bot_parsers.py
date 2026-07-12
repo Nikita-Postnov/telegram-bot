@@ -262,6 +262,11 @@ def _convert_colloquial_time(args: list[str]) -> list[str]:
     def _repl(m):
         num_token = m.group(1).lower()
         period = m.group(2).lower()
+        # "через N дня/дней" — это интервал В СУТКАХ, а не "N часов дня".
+        # Если прямо перед совпадением стоит "через" и период — "дня", не трогаем.
+        prefix = text[:m.start()].rstrip()
+        if period == "\u0434\u043d\u044f" and prefix.lower().endswith("\u0447\u0435\u0440\u0435\u0437"):
+            return m.group(0)
         try:
             hour = int(num_token) if num_token.isdigit() else NUMBER_WORDS.get(num_token)
         except Exception:
