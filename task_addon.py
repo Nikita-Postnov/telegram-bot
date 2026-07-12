@@ -80,6 +80,33 @@ def _inject_default_hour(args):
     return list(args[:n]) + ["\u0432", _DEFAULT_HOUR] + list(args[n:])
 
 
+def _strip_task_markers(args):
+    """Убирает из args маркеры задач (#список в конце, ведущие !/? приоритета),
+    т.к. в напоминаниях они не имеют смысла и иначе попадут в текст мусором."""
+    if not args:
+        return args
+    out = list(args)
+    # #список — последний токен, начинающийся с # (или #список приклеен к слову в конце)
+    # ищем токен, начинающийся с '#', и отбрасываем его и всё после
+    for i, tok in enumerate(out):
+        if tok.startswith("#"):
+            out = out[:i]
+            break
+    # ведущий !/? приоритета: после инъекции часа приоритетный токен может быть
+    # не первым (идёт после "завтра в 9"). Чистим префикс !/? у первого токена,
+    # который начинается с ! или ? и содержит буквы (т.е. это "!срочно", а не пунктуация).
+    for i, tok in enumerate(out):
+        if len(tok) > 1 and tok[0] in "!?" and tok[1:].strip():
+            out[i] = tok[1:]
+            break
+        if tok in ("!", "?"):
+            # одиночный маркер-токен — убираем, если есть что дальше
+            if i + 1 < len(out):
+                out = out[:i] + out[i + 1:]
+            break
+    return out
+
+
 async def cmd_task(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     if not is_allowed(uid, context.bot_data):
@@ -98,6 +125,7 @@ async def cmd_task(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         new_args = args
         if _first_is_day_marker(args) and not _has_explicit_hour(args):
             new_args = _inject_default_hour(args)
+        new_args = _strip_task_markers(new_args)
         context.args = new_args
         from rem_handlers import cmd_rem
         await cmd_rem(update, context)
