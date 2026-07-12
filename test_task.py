@@ -66,3 +66,36 @@ def test_explicit_hour_not_injected():
     # час явный → инъекция не нужна (проверяем через _has_explicit_hour)
     assert T._has_explicit_hour("\u0437\u0430\u0432\u0442\u0440\u0430 \u0432 18 X".split())
     assert not T._has_explicit_hour("\u0437\u0430\u0432\u0442\u0440\u0430 X".split())
+
+
+def _strip(text):
+    return T._strip_task_markers(text.split())
+
+
+def test_strip_tag():
+    # #список вырезается из текста напоминания
+    assert _strip("купить хлеб #дом") == ["купить", "хлеб"]
+
+
+def test_strip_leading_priority():
+    # !срочно → срочно (первый токен)
+    assert _strip("!срочно позвонить") == ["срочно", "позвонить"]
+
+
+def test_strip_priority_after_hour():
+    # после инъекции часа: завтра в 9 !срочно позвонить → ! вырезается
+    args = "завтра в 9 !срочно позвонить".split()
+    assert T._strip_task_markers(args) == ["завтра", "в", "9", "срочно", "позвонить"]
+
+
+def test_strip_low_priority():
+    assert _strip("?потом сделать") == ["потом", "сделать"]
+
+
+def test_strip_keeps_clean_text():
+    # чистый текст без маркеров не меняется
+    assert _strip("купить хлеб") == ["купить", "хлеб"]
+
+
+def test_strip_empty():
+    assert T._strip_task_markers([]) == []
