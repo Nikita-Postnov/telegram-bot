@@ -34,6 +34,7 @@ import notes_addon
 import info_addon
 import quick_addon
 import todo_addon
+import shopping_addon
 import birthday_addon
 import export_addon
 import smart_search_addon
@@ -92,6 +93,7 @@ async def _run_combined() -> None:
         features_addon.setup(app)
         gpt_addon.setup(app)
         system_addon.setup(app)
+        shopping_addon.setup(app)
         file_summary_addon.setup(app)
         voice_addon.setup(app)
         digest_addon.setup(app)
