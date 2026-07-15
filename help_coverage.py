@@ -72,7 +72,8 @@ def main() -> int:
     stale = sorted(doc - reg - WHITELIST - STALE_ALLOW)  # в help есть, не зарегистрировано
 
     print(f"Зарегистрировано команд: {len(reg)}")
-    print(f"Упомянуто в /help:       {len(reg & doc)} из {len(reg)}")
+    covered = len((reg & doc) | (reg & WHITELIST))
+    print(f"Упомянуто в /help:       {covered} из {len(reg)}")
     print()
 
     if undocumented:
