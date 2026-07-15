@@ -384,6 +384,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         reminder = await db.get_by_id(rid)
         next_run_utc_ts = resolve_resume_next_run_utc_ts(reminder, user_tz)
         ok = await db.resume_by_id_for_user(chat_id, user_id, rid, next_run_utc_ts)
+        try:
+            await db.reset_escalation(rid)
+        except Exception:
+            pass
         if ok:
             await wake_poller(context.application)
         logging.info("cb resume | id=%s chat_id=%s user_id=%s ok=%s", rid, chat_id, user_id, ok)

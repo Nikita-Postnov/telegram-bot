@@ -46,6 +46,7 @@ class ReminderRow:
     checklist: Optional[str] = None
     cmd_msg_id: Optional[int] = None
     card_msg_id: Optional[int] = None
+    escalate_count: int = 0
 
 
 POLLER_DUE_SLACK = 1  # сек look-ahead: дело на границе секунды не промахивается
@@ -119,6 +120,7 @@ class Db:
             checklist=str(r["checklist"]) if "checklist" in keys and r["checklist"] is not None else None,
             cmd_msg_id=int(r["cmd_msg_id"]) if "cmd_msg_id" in keys and r["cmd_msg_id"] is not None else None,
             card_msg_id=int(r["card_msg_id"]) if "card_msg_id" in keys and r["card_msg_id"] is not None else None,
+            escalate_count=int(r["escalate_count"]) if "escalate_count" in keys and r["escalate_count"] is not None else 0,
         )
 
     def _exec_fetchall(self, sql: str, params: tuple) -> list:
@@ -217,7 +219,7 @@ class Db:
                 self._exec,
                 "CREATE INDEX IF NOT EXISTS idx_reminders_chat ON reminders(chat_id, enabled);",
             )
-            for _col, _def in [("attachment_file_id", "TEXT NULL"), ("attachment_type", "TEXT NULL")]:
+            for _col, _def in [("attachment_file_id", "TEXT NULL"), ("attachment_type", "TEXT NULL"), ("escalate_count", "INTEGER NOT NULL DEFAULT 0")]:
                 try:
                     await asyncio.to_thread(self._exec, f"ALTER TABLE reminders ADD COLUMN {_col} {_def};")
                 except Exception:
@@ -680,6 +682,20 @@ class Db:
         await self._update(
             "UPDATE reminders SET next_run_utc_ts = COALESCE(?, next_run_utc_ts), enabled = ? WHERE id = ?;",
             (next_run_utc_ts, enabled, reminder_id),
+        )
+
+    async def bump_escalation(self, reminder_id: int, next_run_utc_ts: int) -> None:
+        """Перенести сработавшее разовое на next_run_utc_ts, оставить активным, count+1."""
+        await self._update(
+            "UPDATE reminders SET next_run_utc_ts = ?, enabled = 1, escalate_count = escalate_count + 1 WHERE id = ?;",
+            (next_run_utc_ts, reminder_id),
+        )
+
+    async def reset_escalation(self, reminder_id: int) -> None:
+        """Сбросить счётчик эскалаций (при resume/edit/ack)."""
+        await self._update(
+            "UPDATE reminders SET escalate_count = 0 WHERE id = ?;",
+            (reminder_id,),
         )
 
     async def update_checklist(self, reminder_id: int, checklist_json: Optional[str]) -> None:

@@ -30,6 +30,10 @@ from bot_render import fired_reminder_kb
 from features_addon import is_quiet_now, quiet_hours_end_ts
 from cross_notify import send_vk_message_sync
 
+# ── Эскалация KIND_ONCE: повтор пока пользователь не нажмёт "Сделано" ──
+ESCALATE_EVERY = int(os.environ.get("ESCALATE_EVERY", "600"))   # сек между повторами; 0 = выкл
+ESCALATE_MAX   = int(os.environ.get("ESCALATE_MAX", "12"))      # макс. повторов; 0 = бесконечно
+
 # ─────────────────────────────────────────────
 #  Poller
 # ─────────────────────────────────────────────
@@ -55,6 +59,9 @@ async def poller(app: Application) -> None:
                     is_recurring = r.kind in (KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY, KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY, KIND_CRON)
                     kb = fired_reminder_kb(r.id, is_recurring)
                     send_text = r.text
+                    _ec = getattr(r, "escalate_count", 0)
+                    _esc_prefix = f"⚠️ Повторно ({_ec}): " if _ec > 0 else ""
+                    send_text = _esc_prefix + send_text
                     if getattr(r, "checklist", None):
                         try:
                             import json as _cljson
@@ -63,7 +70,7 @@ async def poller(app: Application) -> None:
                                 import check_addon as _ca
                                 _clname = _cldata["cl_ref"]
                                 _clitems = _ca._get_items(r.user_id, _clname)
-                                send_text = "⏰ " + _ca._format_text(_clname, _clitems)
+                                send_text = _esc_prefix + "⏰ " + _ca._format_text(_clname, _clitems)
                                 kb = _ca._build_fired_kb(r.id, _clitems)
                             else:
                                 import checklist_addon as _cl
@@ -172,7 +179,23 @@ async def poller(app: Application) -> None:
                         now_u = datetime.now(tz=u_tz)
 
                         if r.kind == KIND_ONCE:
-                            await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
+                            _cnt = getattr(r, "escalate_count", 0)
+                            _can_escalate = (
+                                ESCALATE_EVERY > 0
+                                and (ESCALATE_MAX == 0 or _cnt < ESCALATE_MAX)
+                            )
+                            if _can_escalate:
+                                _next = ts + ESCALATE_EVERY
+                                try:
+                                    if is_quiet_now(r.user_id):
+                                        _qe = quiet_hours_end_ts(r.user_id)
+                                        if _qe is not None and int(_qe) > ts:
+                                            _next = int(_qe)
+                                except Exception:
+                                    pass
+                                await db.bump_escalation(r.id, next_run_utc_ts=int(_next))
+                            else:
+                                await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
                         elif r.kind == KIND_EVERY and r.interval_seconds is not None:
                             # Для interval-напоминаний НЕ сдвигаем next_run автоматически.
                             # Ставим заглушку (10 лет вперёд), чтобы поллер не повторял уведомление.
