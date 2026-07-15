@@ -261,6 +261,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await db.update_next_or_disable(rid, next_run_utc_ts=new_ts, enabled=ENABLED_ACTIVE)
             await wake_poller(context.application)
             logging.info("cb dismiss+reschedule | id=%s interval=%s", rid, reminder.interval_seconds)
+        elif reminder and reminder.kind == KIND_ONCE:
+            # Разовое: гасим окончательно и обрываем цепочку эскалации.
+            await db.update_next_or_disable(rid, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
+            try:
+                await db.reset_escalation(rid)
+            except Exception:
+                pass
+            logging.info("cb dismiss+disable once | id=%s", rid)
         await _safe_answer(q, "Done", show_alert=False)
         logging.info("cb dismiss | id=%s chat_id=%s user_id=%s", rid, chat_id, user_id)
         try:
