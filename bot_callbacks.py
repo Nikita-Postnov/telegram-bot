@@ -420,6 +420,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         _rem_before = await db.get_by_id(rid)
         ok = await db.disable_by_id_for_user(chat_id, user_id, rid)
         if ok:
+            try:
+                await db.reset_escalation(rid)
+            except Exception:
+                pass
             await wake_poller(context.application)
             import undo_addon
             _desc = f"#{rid}: {_rem_before.text[:50]}" if _rem_before else f"#{rid}"
