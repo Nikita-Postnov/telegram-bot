@@ -153,7 +153,7 @@ async def poller(app: Application) -> None:
                         try:
                             import asyncio as _asyncio
                             _vk_ok = await _asyncio.to_thread(
-                                send_vk_message_sync, r.text, r.vk_peer_id
+                                send_vk_message_sync, send_text, r.vk_peer_id
                             )
                             logging.info("vk dup | id=%s peer=%s ok=%s",
                                          r.id, r.vk_peer_id, _vk_ok)
