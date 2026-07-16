@@ -180,12 +180,16 @@ async def poller(app: Application) -> None:
 
                         if r.kind == KIND_ONCE:
                             _cnt = getattr(r, "escalate_count", 0)
+                            try:
+                                _ee = await db.get_escalate_every(r.user_id)
+                            except Exception:
+                                _ee = ESCALATE_EVERY
                             _can_escalate = (
-                                ESCALATE_EVERY > 0
+                                _ee > 0
                                 and (ESCALATE_MAX == 0 or _cnt < ESCALATE_MAX)
                             )
                             if _can_escalate:
-                                _next = ts + ESCALATE_EVERY
+                                _next = ts + _ee
                                 try:
                                     if is_quiet_now(r.user_id):
                                         _qe = quiet_hours_end_ts(r.user_id)
