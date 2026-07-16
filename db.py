@@ -224,6 +224,11 @@ class Db:
                     await asyncio.to_thread(self._exec, f"ALTER TABLE reminders ADD COLUMN {_col} {_def};")
                 except Exception:
                     pass
+            for _col, _def in [("escalate_every", "INTEGER NOT NULL DEFAULT 600")]:
+                try:
+                    await asyncio.to_thread(self._exec, f"ALTER TABLE user_settings ADD COLUMN {_col} {_def};")
+                except Exception:
+                    pass
             await asyncio.to_thread(
                 self._exec,
                 """
@@ -258,6 +263,33 @@ class Db:
                 self._exec_commit,
                 "INSERT OR REPLACE INTO user_settings (user_id, timezone) VALUES (?, ?);",
                 (user_id, tz_key),
+            )
+
+    async def get_escalate_every(self, user_id: int) -> int:
+        """Интервал эскалации (сек) для юзера. 0 = выкл. Дефолт 600, если строки нет."""
+        def _read():
+            cur = self._conn.execute(
+                "SELECT escalate_every FROM user_settings WHERE user_id = ?;",
+                (user_id,),
+            )
+            return cur.fetchone()
+        async with self._lock:
+            try:
+                row = await asyncio.to_thread(_read)
+            except Exception:
+                return 600
+        if row is None or row[0] is None:
+            return 600
+        return int(row[0])
+
+    async def set_escalate_every(self, user_id: int, seconds: int) -> None:
+        """UPSERT escalate_every, не затирая timezone."""
+        async with self._lock:
+            await asyncio.to_thread(
+                self._exec_commit,
+                "INSERT INTO user_settings (user_id, escalate_every) VALUES (?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET escalate_every = excluded.escalate_every;",
+                (user_id, int(seconds)),
             )
 
     async def load_all_user_tz(self) -> dict[int, str]:
