@@ -355,6 +355,14 @@ async def _cb_check_fired(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             _txt += "\n\n" + "\n".join(
                 f"{('✅' if it.get('d') else '▫️')} {it.get('t', '')}" for it in items
             )
+        # Гасим эскалацию: разовое — отключаем, повторяющееся — перепланируем.
+        try:
+            from config import KIND_ONCE, ENABLED_DISABLED
+            if getattr(rem, "kind", None) == KIND_ONCE:
+                await db.update_next_or_disable(rid, None, ENABLED_DISABLED)
+            await db.reset_escalation(rid)
+        except Exception as _e:
+            logging.warning("clf done: escalation reset failed id=%s: %s", rid, _e)
         await query.edit_message_text(_txt)
         return
 

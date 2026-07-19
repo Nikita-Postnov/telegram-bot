@@ -45,7 +45,7 @@ UTC = ZoneInfo("UTC")
 BOT_START_TIME: datetime = datetime.now(tz=UTC)
 POLL_INTERVAL_SECONDS = 10
 IDLE_SLEEP_SECONDS = 300
-MAX_SLEEP_SECONDS = 3600
+MAX_SLEEP_SECONDS = 60  # не спим дольше минуты: напоминания могут создаваться извне (дашборд пишет в БД напрямую)
 DEFAULT_REMINDER_TIME = time(12, 0)
 ENABLED_DISABLED = 0
 ENABLED_ACTIVE = 1
