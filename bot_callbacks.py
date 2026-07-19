@@ -269,6 +269,30 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             except Exception:
                 pass
             logging.info("cb dismiss+disable once | id=%s", rid)
+        elif reminder:
+            # Повторяющееся (weekly/monthly/yearly/weekdays/cron): обрываем
+            # эскалацию и возвращаем на штатное расписание.
+            try:
+                await db.reset_escalation(rid)
+            except Exception:
+                pass
+            try:
+                _tz = context.application.bot_data.get("user_tz", {}).get(
+                    reminder.user_id, DEFAULT_TZ_KEY
+                )
+                try:
+                    _uz = ZoneInfo(_tz)
+                except Exception:
+                    _uz = TZ
+                _next = resolve_resume_next_run_utc_ts(reminder, _uz)
+                await db.update_next_or_disable(
+                    rid, next_run_utc_ts=int(_next), enabled=ENABLED_ACTIVE
+                )
+                await wake_poller(context.application)
+                logging.info("cb dismiss+reschedule recur | id=%s kind=%s next=%s",
+                             rid, reminder.kind, _next)
+            except Exception as _re:
+                logging.warning("dismiss recur reschedule failed id=%s: %r", rid, _re)
         await _safe_answer(q, "Done", show_alert=False)
         logging.info("cb dismiss | id=%s chat_id=%s user_id=%s", rid, chat_id, user_id)
         try:
