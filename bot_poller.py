@@ -39,6 +39,41 @@ ESCALATE_MAX   = int(os.environ.get("ESCALATE_MAX", "12"))      # макс. по
 # ─────────────────────────────────────────────
 
 
+RECUR_ESCALATE_MAX = int(os.environ.get("RECUR_ESCALATE_MAX", "50"))
+
+
+async def _try_escalate_recurring(db, r, ts: int) -> bool:
+    """Эскалация повторяющихся: True — повтор запланирован, расписание не трогаем.
+
+    Даёт до RECUR_ESCALATE_MAX повторов; затем сбрасывает счётчик и возвращает
+    False, чтобы сработала обычная ветка перепланирования по расписанию.
+    """
+    try:
+        _ee = await db.get_escalate_every(r.user_id)
+    except Exception:
+        _ee = ESCALATE_EVERY
+    if not _ee or _ee <= 0:
+        return False
+    cnt = getattr(r, "escalate_count", 0) or 0
+    if RECUR_ESCALATE_MAX and cnt >= RECUR_ESCALATE_MAX:
+        try:
+            await db.reset_escalation(r.id)
+        except Exception:
+            logging.warning("recur escalate: reset failed id=%s", r.id)
+        return False
+    _next = ts + _ee
+    try:
+        if is_quiet_now(r.user_id):
+            _qe = quiet_hours_end_ts(r.user_id)
+            if _qe is not None and int(_qe) > ts:
+                _next = int(_qe)
+    except Exception:
+        pass
+    await db.bump_escalation(r.id, next_run_utc_ts=int(_next))
+    logging.info("recur escalate | id=%s cnt=%s next=+%ss", r.id, cnt + 1, _ee)
+    return True
+
+
 async def poller(app: Application) -> None:
     db: Db = app.bot_data["db"]
     bot = app.bot
@@ -200,6 +235,8 @@ async def poller(app: Application) -> None:
                                 await db.bump_escalation(r.id, next_run_utc_ts=int(_next))
                             else:
                                 await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
+                        elif await _try_escalate_recurring(db, r, ts):
+                            pass
                         elif r.kind == KIND_EVERY and r.interval_seconds is not None:
                             # Для interval-напоминаний НЕ сдвигаем next_run автоматически.
                             # Ставим заглушку (10 лет вперёд), чтобы поллер не повторял уведомление.
