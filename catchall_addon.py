@@ -325,8 +325,14 @@ async def catchall_edit_callback(update: Update, context: ContextTypes.DEFAULT_T
     except Exception:
         pass
     rows = []
-    if _HAS_COPY:
-        rows.append([InlineKeyboardButton("📋 Скопировать старый текст", copy_text=CopyTextButton(text=old_text))])
+    # Telegram: copy_text не длиннее 256 символов и не пустой,
+    # иначе BadRequest: Button_copy_text_invalid.
+    _copy_src = (old_text or "").strip()
+    if _HAS_COPY and _copy_src:
+        rows.append([InlineKeyboardButton(
+            "📋 Скопировать старый текст",
+            copy_text=CopyTextButton(text=_copy_src[:256]),
+        )])
     rows.append([InlineKeyboardButton("❌ Отмена", callback_data="catchall_edit_cancel")])
     preview = _esc(old_text)
     await context.bot.send_message(
