@@ -45,7 +45,7 @@ UTC = ZoneInfo("UTC")
 BOT_START_TIME: datetime = datetime.now(tz=UTC)
 POLL_INTERVAL_SECONDS = 10
 IDLE_SLEEP_SECONDS = 300
-MAX_SLEEP_SECONDS = 60  # не спим дольше минуты: напоминания могут создаваться извне (дашборд пишет в БД напрямую)
+MAX_SLEEP_SECONDS = 300  # дашборд будит поллер через POST 127.0.0.1:9102/wake после вставки
 DEFAULT_REMINDER_TIME = time(12, 0)
 ENABLED_DISABLED = 0
 ENABLED_ACTIVE = 1
