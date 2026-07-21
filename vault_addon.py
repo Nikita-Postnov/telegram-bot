@@ -281,6 +281,70 @@ async def cmd_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text("Удалено." if n else "Не найдено.")
 
 
+async def cmd_passwd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Смена мастер-пароля: /vault_passwd старый | новый"""
+    if not is_allowed(update.effective_user.id, context.application.bot_data):
+        return
+    uid = update.effective_user.id
+    raw = " ".join(context.args)
+    await _drop(update, context)
+    parts = [p.strip() for p in raw.split("|")]
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        await _send(update, context, "Формат: /vault_passwd старый | новый")
+        return
+    old_pw, new_pw = parts
+    if len(new_pw) < 8:
+        await _send(update, context, "Новый пароль короче 8 символов - слишком слабый.")
+        return
+    c = _conn()
+    try:
+        row = c.execute("SELECT salt, check_blob FROM meta WHERE user_id=?", (uid,)).fetchone()
+        if not row:
+            await _send(update, context, "Хранилище не создано. /vault_init")
+            return
+        salt, check = row
+        old_key = _derive(old_pw, salt)
+        try:
+            _decrypt(old_key, check[:12], check[12:])
+        except Exception:
+            await _send(update, context, "Старый мастер-пароль неверен.")
+            return
+        items = c.execute("SELECT id, nonce, blob FROM items WHERE user_id=?", (uid,)).fetchall()
+        plain = []
+        for item_id, nonce, blob in items:
+            try:
+                plain.append((item_id, _decrypt(old_key, nonce, blob)))
+            except Exception:
+                await _send(update, context,
+                            f"Запись #{item_id} не расшифровалась. Смена отменена, данные не тронуты.")
+                return
+        new_salt = os.urandom(16)
+        new_key = _derive(new_pw, new_salt)
+        n_nonce, n_blob = _encrypt(new_key, "vault-ok")
+        c.execute("BEGIN")
+        for item_id, text in plain:
+            nn, nb = _encrypt(new_key, text)
+            c.execute("UPDATE items SET nonce=?, blob=? WHERE id=? AND user_id=?",
+                      (nn, nb, item_id, uid))
+        c.execute("UPDATE meta SET salt=?, check_blob=? WHERE user_id=?",
+                  (new_salt, n_nonce + n_blob, uid))
+        c.commit()
+    except Exception as e:
+        try:
+            c.rollback()
+        except Exception:
+            pass
+        log.exception("vault passwd change failed")
+        await _send(update, context, f"Ошибка, данные не изменены: {type(e).__name__}")
+        return
+    finally:
+        c.close()
+    _SESSIONS[uid] = (new_key, time.time() + VAULT_TTL)
+    await _send(update, context,
+                f"Мастер-пароль изменён. Перешифровано записей: {len(plain)}.\n"
+                "Хранилище разблокировано на час.")
+
+
 def setup(app: Application) -> None:
     app.add_handler(CommandHandler("vault_init", cmd_init))
     app.add_handler(CommandHandler("vault_unlock", cmd_unlock))
@@ -288,4 +352,5 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("vault_add", cmd_add))
     app.add_handler(CommandHandler("vault", cmd_list))
     app.add_handler(CommandHandler("vault_del", cmd_del))
-    log.info("vault_addon | registered: /vault /vault_init /vault_unlock /vault_lock /vault_add /vault_del")
+    app.add_handler(CommandHandler("vault_passwd", cmd_passwd))
+    log.info("vault_addon | registered: /vault /vault_init /vault_unlock /vault_lock /vault_add /vault_del /vault_passwd")
