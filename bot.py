@@ -243,8 +243,20 @@ async def post_init(app: Application) -> None:
                 return _aiohttp_web.json_response(
                     {"status": "db_error", "error": str(_e)[:200]}, status=503)
 
+        async def _wake_handler(request):
+            """Будит поллер: дашборд пишет напоминания в БД напрямую,
+            без этого они ждут до MAX_SLEEP_SECONDS."""
+            try:
+                from config import wake_poller as _wp
+                await _wp(app)
+                return _aiohttp_web.json_response({"status": "ok"})
+            except Exception as _e:
+                return _aiohttp_web.json_response(
+                    {"status": "error", "error": str(_e)[:200]}, status=500)
+
         _health_app = _aiohttp_web.Application()
         _health_app.router.add_get("/healthz", _health_handler)
+        _health_app.router.add_post("/wake", _wake_handler)
         _health_runner = _aiohttp_web.AppRunner(_health_app)
         await _health_runner.setup()
         _health_site = _aiohttp_web.TCPSite(_health_runner, "127.0.0.1", 9102)
