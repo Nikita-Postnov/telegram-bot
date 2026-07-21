@@ -1,0 +1,291 @@
+"""Хранилище паролей.
+
+Записи шифруются AES-GCM. Ключ выводится из мастер-пароля через scrypt;
+сам мастер-пароль нигде не хранится — только соль и проверочный блок.
+Сессия живёт в памяти процесса VAULT_TTL секунд и слетает при рестарте.
+
+Команды: /vault_init /vault_unlock /vault_lock /vault_add /vault /vault_del
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import sqlite3
+import time
+from pathlib import Path
+from typing import Optional
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+
+from config import is_allowed
+
+log = logging.getLogger(__name__)
+
+DB_PATH = Path("/root/telegram_bot/Data/vault.db")
+VAULT_TTL = 3600          # сколько живёт разблокировка
+MSG_TTL = 30              # через сколько удалять сообщение с паролем
+_SESSIONS: dict[int, tuple[bytes, float]] = {}   # user_id -> (key, expires_ts)
+
+
+# ── БД ────────────────────────────────────────────────────────────
+def _conn() -> sqlite3.Connection:
+    first = not DB_PATH.exists()
+    c = sqlite3.connect(str(DB_PATH))
+    c.execute("CREATE TABLE IF NOT EXISTS meta (user_id INTEGER PRIMARY KEY, salt BLOB, check_blob BLOB)")
+    c.execute("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+              "user_id INTEGER, title TEXT, nonce BLOB, blob BLOB, created INTEGER)")
+    c.commit()
+    if first:
+        try:
+            os.chmod(DB_PATH, 0o600)
+        except Exception:
+            pass
+    return c
+
+
+# ── Криптография ──────────────────────────────────────────────────
+def _derive(password: str, salt: bytes) -> bytes:
+    kdf = Scrypt(salt=salt, length=32, n=2 ** 15, r=8, p=1)
+    return kdf.derive(password.encode())
+
+
+def _encrypt(key: bytes, plaintext: str) -> tuple[bytes, bytes]:
+    nonce = os.urandom(12)
+    return nonce, AESGCM(key).encrypt(nonce, plaintext.encode(), None)
+
+
+def _decrypt(key: bytes, nonce: bytes, blob: bytes) -> str:
+    return AESGCM(key).decrypt(nonce, blob, None).decode()
+
+
+def _session_key(user_id: int) -> Optional[bytes]:
+    rec = _SESSIONS.get(user_id)
+    if not rec:
+        return None
+    key, exp = rec
+    if time.time() > exp:
+        _SESSIONS.pop(user_id, None)
+        return None
+    return key
+
+
+# ── Вспомогательное ───────────────────────────────────────────────
+async def _autodelete(context, chat_id: int, message_id: int, delay: int = MSG_TTL) -> None:
+    await asyncio.sleep(delay)
+    try:
+        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:
+        pass
+
+
+async def _drop(update: Update, context=None) -> None:
+    """Удаляет сообщение пользователя (в нём мог быть пароль)."""
+    if context is not None:
+        try:
+            context.user_data["_vault_thread"] = getattr(
+                update.effective_message, "message_thread_id", None)
+        except Exception:
+            pass
+    try:
+        await update.effective_message.delete()
+    except Exception:
+        pass
+
+
+async def _send(update, context, text: str):
+    """Ответ в тот же топик, откуда пришла команда."""
+    thread = None
+    try:
+        thread = context.user_data.get("_vault_thread")
+    except Exception:
+        pass
+    if thread is None:
+        thread = getattr(update.effective_message, "message_thread_id", None)
+    return await context.bot.send_message(
+        chat_id=update.effective_chat.id, text=text, message_thread_id=thread)
+
+
+async def _reply_temp(update, context, text: str, delay: int = MSG_TTL):
+    m = await update.effective_message.reply_text(text)
+    context.application.create_task(_autodelete(context, m.chat_id, m.message_id, delay))
+    return m
+
+
+# ── Команды ───────────────────────────────────────────────────────
+async def cmd_init(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update.effective_user.id, context.application.bot_data):
+        return
+    uid = update.effective_user.id
+    args = context.args
+    await _drop(update, context)
+    if not args:
+        await _send(update, context, 
+            "Задать мастер-пароль:\n/vault_init <пароль>\n\n"
+            "Сообщение с паролем удалится сразу. Пароль нигде не сохраняется —"
+            " если забудешь, данные восстановить нельзя.")
+        return
+    password = " ".join(args)
+    if len(password) < 8:
+        await _send(update, context, "Мастер-пароль короче 8 символов — слишком слабый.")
+        return
+    c = _conn()
+    try:
+        if c.execute("SELECT 1 FROM meta WHERE user_id=?", (uid,)).fetchone():
+            await _send(update, context, 
+                "Мастер-пароль уже задан. Смена пока не поддерживается.")
+            return
+        salt = os.urandom(16)
+        key = _derive(password, salt)
+        nonce, blob = _encrypt(key, "vault-ok")
+        c.execute("INSERT INTO meta (user_id, salt, check_blob) VALUES (?,?,?)",
+                  (uid, salt, nonce + blob))
+        c.commit()
+    finally:
+        c.close()
+    _SESSIONS[uid] = (key, time.time() + VAULT_TTL)
+    await _send(update, context, 
+        "Хранилище создано, разблокировано на час.\n\n"
+        "/vault_add <название> | <логин> | <пароль>\n"
+        "/vault — список\n/vault_lock — заблокировать")
+
+
+async def cmd_unlock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update.effective_user.id, context.application.bot_data):
+        return
+    uid = update.effective_user.id
+    args = context.args
+    await _drop(update, context)
+    if not args:
+        await _send(update, context, "/vault_unlock <мастер-пароль>")
+        return
+    c = _conn()
+    try:
+        row = c.execute("SELECT salt, check_blob FROM meta WHERE user_id=?", (uid,)).fetchone()
+    finally:
+        c.close()
+    if not row:
+        await _send(update, context, "Хранилище не создано. Начни с /vault_init")
+        return
+    salt, check = row
+    key = _derive(" ".join(args), salt)
+    try:
+        _decrypt(key, check[:12], check[12:])
+    except Exception:
+        await _send(update, context, "Неверный мастер-пароль.")
+        return
+    _SESSIONS[uid] = (key, time.time() + VAULT_TTL)
+    await _send(update, context, "Разблокировано на час.")
+
+
+async def cmd_lock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update.effective_user.id, context.application.bot_data):
+        return
+    _SESSIONS.pop(update.effective_user.id, None)
+    await update.effective_message.reply_text("Заблокировано.")
+
+
+async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update.effective_user.id, context.application.bot_data):
+        return
+    uid = update.effective_user.id
+    raw = " ".join(context.args)
+    await _drop(update, context)
+    key = _session_key(uid)
+    if not key:
+        await _send(update, context, "Заблокировано. /vault_unlock <пароль>")
+        return
+    parts = [p.strip() for p in raw.split("|")]
+    if len(parts) < 2 or not parts[0]:
+        await _send(update, context, 
+            "Формат: /vault_add название | логин | пароль\n"
+            "Например: /vault_add Госуслуги | ivan@mail.ru | qwerty123")
+        return
+    title = parts[0]
+    payload = " | ".join(parts[1:])
+    nonce, blob = _encrypt(key, payload)
+    c = _conn()
+    try:
+        c.execute("INSERT INTO items (user_id, title, nonce, blob, created) VALUES (?,?,?,?,?)",
+                  (uid, title, nonce, blob, int(time.time())))
+        c.commit()
+        new_id = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+    finally:
+        c.close()
+    await _send(update, context, f"Сохранено: {title} (#{new_id})")
+
+
+async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update.effective_user.id, context.application.bot_data):
+        return
+    uid = update.effective_user.id
+    args = context.args
+    key = _session_key(uid)
+    if not key:
+        await update.effective_message.reply_text("Заблокировано. /vault_unlock <пароль>")
+        return
+    c = _conn()
+    try:
+        if args:
+            try:
+                item_id = int(args[0].lstrip("#"))
+            except ValueError:
+                await update.effective_message.reply_text("/vault <номер>")
+                return
+            row = c.execute("SELECT title, nonce, blob FROM items WHERE id=? AND user_id=?",
+                            (item_id, uid)).fetchone()
+            if not row:
+                await update.effective_message.reply_text("Не найдено.")
+                return
+            title, nonce, blob = row
+            try:
+                data = _decrypt(key, nonce, blob)
+            except Exception:
+                await update.effective_message.reply_text("Не удалось расшифровать.")
+                return
+            await _reply_temp(update, context,
+                              f"{title}\n{data}\n\n(удалится через {MSG_TTL} с)")
+            return
+        rows = c.execute("SELECT id, title FROM items WHERE user_id=? ORDER BY title", (uid,)).fetchall()
+    finally:
+        c.close()
+    if not rows:
+        await update.effective_message.reply_text("Пусто. /vault_add название | логин | пароль")
+        return
+    lines = "\n".join(f"#{r[0]} — {r[1]}" for r in rows)
+    await update.effective_message.reply_text(f"Записей: {len(rows)}\n\n{lines}\n\n/vault <номер> — показать")
+
+
+async def cmd_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update.effective_user.id, context.application.bot_data):
+        return
+    uid = update.effective_user.id
+    if not context.args:
+        await update.effective_message.reply_text("/vault_del <номер>")
+        return
+    try:
+        item_id = int(context.args[0].lstrip("#"))
+    except ValueError:
+        await update.effective_message.reply_text("/vault_del <номер>")
+        return
+    c = _conn()
+    try:
+        cur = c.execute("DELETE FROM items WHERE id=? AND user_id=?", (item_id, uid))
+        c.commit()
+        n = cur.rowcount
+    finally:
+        c.close()
+    await update.effective_message.reply_text("Удалено." if n else "Не найдено.")
+
+
+def setup(app: Application) -> None:
+    app.add_handler(CommandHandler("vault_init", cmd_init))
+    app.add_handler(CommandHandler("vault_unlock", cmd_unlock))
+    app.add_handler(CommandHandler("vault_lock", cmd_lock))
+    app.add_handler(CommandHandler("vault_add", cmd_add))
+    app.add_handler(CommandHandler("vault", cmd_list))
+    app.add_handler(CommandHandler("vault_del", cmd_del))
+    log.info("vault_addon | registered: /vault /vault_init /vault_unlock /vault_lock /vault_add /vault_del")

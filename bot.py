@@ -534,6 +534,11 @@ def build_app(token: str) -> Application:
     geo_monitor_addon.setup(app)
     import checklist_addon
     checklist_addon.setup(app)
+    try:
+        import vault_addon
+        vault_addon.setup(app)
+    except Exception as _ve:
+        logging.warning("vault_addon setup failed: %r", _ve)
     import catchall_addon
     catchall_addon.setup(app, group=1)
     import semantic_addon
