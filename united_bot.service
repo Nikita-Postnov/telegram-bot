@@ -1,0 +1,15 @@
+[Unit]
+Description=United Bot (Telegram reminder + userbot)
+After=network.target
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=5
+WorkingDirectory=/root/telegram_bot
+User=root
+Environment=PATH=/root/telegram_bot/venv/bin:/usr/bin
+# Environment=LD_PRELOAD=""   # раскомментировать если будут проблемы с прокси
+
+[Install]
+WantedBy=multi-user.target
