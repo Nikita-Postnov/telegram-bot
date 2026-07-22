@@ -109,8 +109,14 @@ async def _send(update, context, text: str):
         pass
     if thread is None:
         thread = getattr(update.effective_message, "message_thread_id", None)
-    return await context.bot.send_message(
+    m = await context.bot.send_message(
         chat_id=update.effective_chat.id, text=text, message_thread_id=thread)
+    try:
+        context.application.create_task(
+            _autodelete(context, m.chat_id, m.message_id, MSG_TTL))
+    except Exception:
+        pass
+    return m
 
 
 async def _reply_temp(update, context, text: str, delay: int = MSG_TTL):
@@ -120,6 +126,31 @@ async def _reply_temp(update, context, text: str, delay: int = MSG_TTL):
 
 
 # ── Команды ───────────────────────────────────────────────────────
+
+def _seq_items(c, uid):
+    """Записи по порядку добавления. Возвращает [(seq, id, title), ...]
+
+    Нумерация сквозная 1..N — не совпадает с id в базе,
+    зато без пропусков после удалений."""
+    rows = c.execute(
+        "SELECT id, title FROM items WHERE user_id=? ORDER BY id", (uid,)
+    ).fetchall()
+    return [(i + 1, r[0], r[1]) for i, r in enumerate(rows)]
+
+
+
+_VAULT_CLEAN = True   # все сообщения хранилища самоудаляются
+
+
+async def _reply_clean(update, context, text: str, delay: int = MSG_TTL):
+    """Ответ, который сам исчезнет. Команды хранилища не должны
+    оставаться в истории чата, даже если в них нет паролей."""
+    m = await update.effective_message.reply_text(text)
+    context.application.create_task(
+        _autodelete(context, m.chat_id, m.message_id, delay))
+    return m
+
+
 async def cmd_init(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_allowed(update.effective_user.id, context.application.bot_data):
         return
@@ -200,7 +231,8 @@ async def cmd_lock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_allowed(update.effective_user.id, context.application.bot_data):
         return
     _SESSIONS.pop(update.effective_user.id, None)
-    await update.effective_message.reply_text("Заблокировано.")
+    await _drop(update, context)
+    await _send(update, context, "Заблокировано.")
 
 
 async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -227,10 +259,10 @@ async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         c.execute("INSERT INTO items (user_id, title, nonce, blob, created) VALUES (?,?,?,?,?)",
                   (uid, title, nonce, blob, int(time.time())))
         c.commit()
-        new_id = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+        _n = c.execute("SELECT COUNT(*) FROM items WHERE user_id=?", (uid,)).fetchone()[0]
     finally:
         c.close()
-    await _send(update, context, f"Сохранено: {title} (#{new_id})")
+    await _send(update, context, f"Сохранено: {title} ({_n}. в списке)")
 
 
 async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -238,9 +270,10 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     uid = update.effective_user.id
     args = context.args
+    await _drop(update, context)
     key = _session_key(uid)
     if not key:
-        await update.effective_message.reply_text("Заблокировано. /vault_unlock <пароль>")
+        await _send(update, context, "Заблокировано. /vault_unlock пароль")
         return
     c = _conn()
     try:
@@ -248,52 +281,65 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             try:
                 item_id = int(args[0].lstrip("#"))
             except ValueError:
-                await update.effective_message.reply_text("/vault <номер>")
+                await _send(update, context, "/vault номер")
                 return
+            _seq = _seq_items(c, uid)
+            _match = [x for x in _seq if x[0] == item_id]
+            if not _match:
+                await _send(update, context, "Не найдено.")
+                return
+            _real_id = _match[0][1]
             row = c.execute("SELECT title, nonce, blob FROM items WHERE id=? AND user_id=?",
-                            (item_id, uid)).fetchone()
+                            (_real_id, uid)).fetchone()
             if not row:
-                await update.effective_message.reply_text("Не найдено.")
+                await _send(update, context, "Не найдено.")
                 return
             title, nonce, blob = row
             try:
                 data = _decrypt(key, nonce, blob)
             except Exception:
-                await update.effective_message.reply_text("Не удалось расшифровать.")
+                await _send(update, context, "Не удалось расшифровать.")
                 return
-            await _reply_temp(update, context,
+            await _send(update, context,
                               f"{title}\n{data}\n\n(удалится через {MSG_TTL} с)")
             return
-        rows = c.execute("SELECT id, title FROM items WHERE user_id=? ORDER BY title", (uid,)).fetchall()
+        rows = _seq_items(c, uid)
     finally:
         c.close()
     if not rows:
-        await update.effective_message.reply_text("Пусто. /vault_add название | логин | пароль")
+        await _send(update, context, "Пусто. /vault_add название | логин | пароль")
         return
-    lines = "\n".join(f"#{r[0]} — {r[1]}" for r in rows)
-    await update.effective_message.reply_text(f"Записей: {len(rows)}\n\n{lines}\n\n/vault <номер> — показать")
+    lines = "\n".join(f"{seq}. {title}" for seq, _rid, title in rows)
+    await _send(update, context, f"Записей: {len(rows)}\n\n{lines}\n\n/vault номер — показать")
 
 
 async def cmd_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_allowed(update.effective_user.id, context.application.bot_data):
         return
     uid = update.effective_user.id
+    await _drop(update, context)
     if not context.args:
-        await update.effective_message.reply_text("/vault_del <номер>")
+        await _send(update, context, "/vault_del номер")
         return
     try:
         item_id = int(context.args[0].lstrip("#"))
     except ValueError:
-        await update.effective_message.reply_text("/vault_del <номер>")
+        await _send(update, context, "/vault_del номер")
         return
     c = _conn()
     try:
-        cur = c.execute("DELETE FROM items WHERE id=? AND user_id=?", (item_id, uid))
-        c.commit()
-        n = cur.rowcount
+        _seq = _seq_items(c, uid)
+        _match = [x for x in _seq if x[0] == item_id]
+        if not _match:
+            n = 0
+        else:
+            cur = c.execute("DELETE FROM items WHERE id=? AND user_id=?",
+                            (_match[0][1], uid))
+            c.commit()
+            n = cur.rowcount
     finally:
         c.close()
-    await update.effective_message.reply_text("Удалено." if n else "Не найдено.")
+    await _send(update, context, "Удалено." if n else "Не найдено.")
 
 
 async def cmd_passwd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -369,15 +415,16 @@ async def cmd_hint(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     uid = update.effective_user.id
     text = " ".join(context.args).strip()
+    await _drop(update, context)
     c = _conn()
     try:
         row = c.execute("SELECT hint FROM meta WHERE user_id=?", (uid,)).fetchone()
         if row is None:
-            await update.effective_message.reply_text("Хранилище не создано. /vault_init")
+            await _send(update, context, "Хранилище не создано. /vault_init")
             return
         if not text:
             cur = row[0]
-            await update.effective_message.reply_text(
+            await _send(update, context,
                 f"Подсказка: {cur}" if cur else
                 "Подсказки нет.\n/vault_hint текст — задать\n\n"
                 "Она хранится открыто, поэтому пусть будет намёком,\n"
@@ -387,7 +434,7 @@ async def cmd_hint(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         c.commit()
     finally:
         c.close()
-    await update.effective_message.reply_text("Подсказка сохранена.")
+    await _send(update, context, "Подсказка сохранена.")
 
 
 def setup(app: Application) -> None:
