@@ -26,7 +26,7 @@ from config import is_allowed
 log = logging.getLogger(__name__)
 
 DB_PATH = Path("/root/telegram_bot/Data/vault.db")
-VAULT_TTL = 3600          # сколько живёт разблокировка
+VAULT_TTL = 604800        # неделя (слетает при рестарте бота)
 MSG_TTL = 30              # через сколько удалять сообщение с паролем
 _SESSIONS: dict[int, tuple[bytes, float]] = {}   # user_id -> (key, expires_ts)
 
@@ -38,6 +38,10 @@ def _conn() -> sqlite3.Connection:
     c.execute("CREATE TABLE IF NOT EXISTS meta (user_id INTEGER PRIMARY KEY, salt BLOB, check_blob BLOB)")
     c.execute("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, "
               "user_id INTEGER, title TEXT, nonce BLOB, blob BLOB, created INTEGER)")
+    try:
+        c.execute("ALTER TABLE meta ADD COLUMN hint TEXT")
+    except Exception:
+        pass          # колонка уже есть
     c.commit()
     if first:
         try:
@@ -148,7 +152,7 @@ async def cmd_init(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         c.close()
     _SESSIONS[uid] = (key, time.time() + VAULT_TTL)
     await _send(update, context, 
-        "Хранилище создано, разблокировано на час.\n\n"
+        "Хранилище создано, разблокировано на неделю.\n\n"
         "/vault_add <название> | <логин> | <пароль>\n"
         "/vault — список\n/vault_lock — заблокировать")
 
@@ -175,10 +179,21 @@ async def cmd_unlock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     try:
         _decrypt(key, check[:12], check[12:])
     except Exception:
-        await _send(update, context, "Неверный мастер-пароль.")
+        _h = None
+        try:
+            _c2 = _conn()
+            _r2 = _c2.execute("SELECT hint FROM meta WHERE user_id=?", (uid,)).fetchone()
+            _c2.close()
+            _h = _r2[0] if _r2 else None
+        except Exception:
+            pass
+        msg = "Неверный мастер-пароль."
+        if _h:
+            msg += f"\n\nПодсказка: {_h}"
+        await _send(update, context, msg)
         return
     _SESSIONS[uid] = (key, time.time() + VAULT_TTL)
-    await _send(update, context, "Разблокировано на час.")
+    await _send(update, context, "Разблокировано на неделю.")
 
 
 async def cmd_lock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -342,7 +357,37 @@ async def cmd_passwd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     _SESSIONS[uid] = (new_key, time.time() + VAULT_TTL)
     await _send(update, context,
                 f"Мастер-пароль изменён. Перешифровано записей: {len(plain)}.\n"
-                "Хранилище разблокировано на час.")
+                "Хранилище разблокировано на неделю.")
+
+
+async def cmd_hint(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Подсказка к мастер-паролю: /vault_hint [текст]
+
+    Хранится В ОТКРЫТОМ ВИДЕ — это намёк для владельца, а не часть секрета.
+    Формулируй так, чтобы посторонний по ней пароль не восстановил."""
+    if not is_allowed(update.effective_user.id, context.application.bot_data):
+        return
+    uid = update.effective_user.id
+    text = " ".join(context.args).strip()
+    c = _conn()
+    try:
+        row = c.execute("SELECT hint FROM meta WHERE user_id=?", (uid,)).fetchone()
+        if row is None:
+            await update.effective_message.reply_text("Хранилище не создано. /vault_init")
+            return
+        if not text:
+            cur = row[0]
+            await update.effective_message.reply_text(
+                f"Подсказка: {cur}" if cur else
+                "Подсказки нет.\n/vault_hint текст — задать\n\n"
+                "Она хранится открыто, поэтому пусть будет намёком,\n"
+                "понятным только тебе.")
+            return
+        c.execute("UPDATE meta SET hint=? WHERE user_id=?", (text[:200], uid))
+        c.commit()
+    finally:
+        c.close()
+    await update.effective_message.reply_text("Подсказка сохранена.")
 
 
 def setup(app: Application) -> None:
@@ -353,4 +398,5 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("vault", cmd_list))
     app.add_handler(CommandHandler("vault_del", cmd_del))
     app.add_handler(CommandHandler("vault_passwd", cmd_passwd))
+    app.add_handler(CommandHandler("vault_hint", cmd_hint))
     log.info("vault_addon | registered: /vault /vault_init /vault_unlock /vault_lock /vault_add /vault_del /vault_passwd")
