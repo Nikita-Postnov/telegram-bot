@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -26,6 +27,7 @@ from config import is_allowed
 log = logging.getLogger(__name__)
 
 DB_PATH = Path("/root/telegram_bot/Data/vault.db")
+PBKDF2_ITERS = 600000     # должно совпадать с MiniApp (WebCrypto)
 VAULT_TTL = 604800        # неделя (слетает при рестарте бота)
 MSG_TTL = 30              # через сколько удалять сообщение с паролем
 _SESSIONS: dict[int, tuple[bytes, float]] = {}   # user_id -> (key, expires_ts)
@@ -53,7 +55,12 @@ def _conn() -> sqlite3.Connection:
 
 # ── Криптография ──────────────────────────────────────────────────
 def _derive(password: str, salt: bytes) -> bytes:
-    kdf = Scrypt(salt=salt, length=32, n=2 ** 15, r=8, p=1)
+    """PBKDF2-HMAC-SHA256, 600k итераций (рекомендация OWASP 2023).
+
+    Не scrypt, потому что WebCrypto в браузере умеет только PBKDF2 —
+    а MiniApp расшифровывает записи локально, не отправляя пароль на сервер."""
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32,
+                     salt=salt, iterations=PBKDF2_ITERS)
     return kdf.derive(password.encode())
 
 
