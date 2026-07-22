@@ -243,33 +243,18 @@ async def cmd_lock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """_NO_ADD: добавление через бота отключено.
+
+    Пароль в команде шёл бы открытым текстом через Telegram.
+    В MiniApp шифрование происходит на устройстве."""
     if not is_allowed(update.effective_user.id, context.application.bot_data):
         return
-    uid = update.effective_user.id
-    raw = " ".join(context.args)
     await _drop(update, context)
-    key = _session_key(uid)
-    if not key:
-        await _send(update, context, "Заблокировано. /vault_unlock <пароль>")
-        return
-    parts = [p.strip() for p in raw.split("|")]
-    if len(parts) < 2 or not parts[0]:
-        await _send(update, context, 
-            "Формат: /vault_add название | логин | пароль\n"
-            "Например: /vault_add Госуслуги | ivan@mail.ru | qwerty123")
-        return
-    title = parts[0]
-    payload = " | ".join(parts[1:])
-    nonce, blob = _encrypt(key, payload)
-    c = _conn()
-    try:
-        c.execute("INSERT INTO items (user_id, title, nonce, blob, created) VALUES (?,?,?,?,?)",
-                  (uid, title, nonce, blob, int(time.time())))
-        c.commit()
-        _n = c.execute("SELECT COUNT(*) FROM items WHERE user_id=?", (uid,)).fetchone()[0]
-    finally:
-        c.close()
-    await _send(update, context, f"Сохранено: {title} ({_n}. в списке)")
+    await _send(update, context,
+                "Добавление через бота отключено.\n\n"
+                "Открой MiniApp -> Пароли -> «+ Добавить»:\n"
+                "там шифрование идёт на устройстве,\n"
+                "пароль не проходит через Telegram.")
 
 
 async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -290,25 +275,20 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             except ValueError:
                 await _send(update, context, "/vault номер")
                 return
+            # _NO_SHOW: содержимое через бота не выдаём.
+            # Пароль прошёл бы открытым текстом через Telegram
+            # и полежал в памяти процесса. В MiniApp расшифровка
+            # идёт на устройстве - там и смотреть.
             _seq = _seq_items(c, uid)
             _match = [x for x in _seq if x[0] == item_id]
             if not _match:
                 await _send(update, context, "Не найдено.")
                 return
-            _real_id = _match[0][1]
-            row = c.execute("SELECT title, nonce, blob FROM items WHERE id=? AND user_id=?",
-                            (_real_id, uid)).fetchone()
-            if not row:
-                await _send(update, context, "Не найдено.")
-                return
-            title, nonce, blob = row
-            try:
-                data = _decrypt(key, nonce, blob)
-            except Exception:
-                await _send(update, context, "Не удалось расшифровать.")
-                return
             await _send(update, context,
-                              f"{title}\n{data}\n\n(удалится через {MSG_TTL} с)")
+                        f"{item_id}. {_match[0][2]}\n\n"
+                        "Показ пароля в боте отключён.\n"
+                        "Открой MiniApp -> Пароли: там расшифровка\n"
+                        "идёт на устройстве, пароль не покидает телефон.")
             return
         rows = _seq_items(c, uid)
     finally:
