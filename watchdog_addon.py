@@ -45,6 +45,13 @@ async def _heartbeat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         if _m is not None:
             import logging as _lg
             _t = (_m.text or _m.caption or "")[:40]
+            # Не пишем в лог аргументы команд с паролями.
+            _low = _t.lstrip().lower()
+            for _c in ("/vault_unlock", "/vault_init", "/vault_passwd",
+                       "/vault_add", "/vault_hint"):
+                if _low.startswith(_c):
+                    _t = _c + " ***"
+                    break
             _kind = "text" if _m.text else ("caption" if _m.caption else "other")
             _lg.getLogger("inupd").info(
                 "IN chat=%s user=%s thread=%s kind=%s text=%r",
