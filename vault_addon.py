@@ -338,7 +338,11 @@ async def cmd_passwd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await _drop(update, context)
     parts = [p.strip() for p in raw.split("|")]
     if len(parts) != 2 or not parts[0] or not parts[1]:
-        await _send(update, context, "Формат: /vault_passwd старый | новый")
+        await _send(
+            update, context,
+            "Формат: /vault_passwd старый | новый\n\n"
+            "Пароли уйдут в Telegram и останутся на его серверах. "
+            "Надёжнее сменить в MiniApp: вкладка «Пароли» → кнопка ключа.")
         return
     old_pw, new_pw = parts
     if len(new_pw) < 8:
