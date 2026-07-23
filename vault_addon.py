@@ -296,8 +296,29 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not rows:
         await _send(update, context, "Пусто. /vault_add название | логин | пароль")
         return
-    lines = "\n".join(f"{seq}. {title}" for seq, _rid, title in rows)
-    await _send(update, context, f"Записей: {len(rows)}\n\n{lines}\n\n/vault номер — показать")
+    # Список может перерасти лимит Telegram в 4096 символов,
+    # поэтому режем на несколько сообщений.
+    _CHUNK = 3500
+    _parts: list[str] = []
+    _buf = ""
+    for seq, _rid, title in rows:
+        _line = f"{seq}. {title}\n"
+        if len(_buf) + len(_line) > _CHUNK:
+            _parts.append(_buf.rstrip())
+            _buf = ""
+        _buf += _line
+    if _buf.strip():
+        _parts.append(_buf.rstrip())
+    if not _parts:
+        _parts = [""]
+    _total = len(_parts)
+    for _i, _chunk in enumerate(_parts, 1):
+        _head = f"Записей: {len(rows)}" if _i == 1 else ""
+        if _total > 1:
+            _head = (_head + f" ({_i}/{_total})").strip()
+        _tail = "\n\n/vault номер — показать" if _i == _total else ""
+        _msg = (f"{_head}\n\n{_chunk}" if _head else _chunk) + _tail
+        await _send(update, context, _msg)
 
 
 async def cmd_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
