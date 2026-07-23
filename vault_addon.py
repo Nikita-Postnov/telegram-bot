@@ -190,7 +190,7 @@ async def cmd_init(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         c.close()
     _SESSIONS[uid] = (key, time.time() + VAULT_TTL)
     await _send(update, context, 
-        "Хранилище создано, разблокировано на неделю.\n\n"
+        "Хранилище создано.\n" "Список названий открыт на неделю. Пароли в MiniApp — 2 часа.\n\n"
         "/vault_add <название> | <логин> | <пароль>\n"
         "/vault — список\n/vault_lock — заблокировать")
 
@@ -231,7 +231,7 @@ async def cmd_unlock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await _send(update, context, msg)
         return
     _SESSIONS[uid] = (key, time.time() + VAULT_TTL)
-    await _send(update, context, "Разблокировано на неделю.")
+    await _send(update, context, "Разблокировано.\n" "Список названий открыт на неделю. Пароли в MiniApp — 2 часа.")
 
 
 async def cmd_lock(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -415,7 +415,7 @@ async def cmd_passwd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     _SESSIONS[uid] = (new_key, time.time() + VAULT_TTL)
     await _send(update, context,
                 f"Мастер-пароль изменён. Перешифровано записей: {len(plain)}.\n"
-                "Хранилище разблокировано на неделю.")
+                "Хранилище разблокировано.\n" "Список названий открыт на неделю. Пароли в MiniApp — 2 часа.")
 
 
 async def cmd_hint(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
