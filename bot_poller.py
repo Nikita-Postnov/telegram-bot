@@ -149,11 +149,21 @@ async def poller(app: Application) -> None:
                                 message_thread_id=_thread, reply_markup=kb,
                             )
                         else:
-                            await bot.send_message(
+                            _sent = await bot.send_message(
                                 chat_id=r.chat_id, text=send_text,
                                 message_thread_id=_thread,
                                 disable_web_page_preview=True, reply_markup=kb,
                             )
+                            # Запоминаем id, чтобы при «Сделано» убрать все повторы разом.
+                            try:
+                                import sqlite3 as _sq, time as _tm
+                                _c = _sq.connect('/root/telegram_bot/Data/reminders.db')
+                                _c.execute(
+                                    'INSERT INTO rem_msgs (rem_id, chat_id, msg_id, ts) VALUES (?,?,?,?)',
+                                    (r.id, r.chat_id, _sent.message_id, int(_tm.time())))
+                                _c.commit(); _c.close()
+                            except Exception:
+                                logging.debug('rem_msgs insert failed | id=%s', r.id)
                         logging.info(
                             "send | id=%s chat_id=%s user_id=%s thread_id=%s kind=%s",
                             r.id, r.chat_id, r.user_id, r.thread_id, r.kind,

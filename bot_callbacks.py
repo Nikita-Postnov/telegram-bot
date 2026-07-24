@@ -254,6 +254,27 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     m_dismiss = re.match(r"^dismiss:(\d+)$", data)
     if m_dismiss:
         rid = int(m_dismiss.group(1))
+        # Убираем все накопившиеся сообщения-повторы этого напоминания,
+        # чтобы не жать «Сделано» на каждом из них по отдельности.
+        try:
+            import sqlite3 as _sq
+            _c = _sq.connect("/root/telegram_bot/Data/reminders.db")
+            _rows = _c.execute(
+                "SELECT chat_id, msg_id FROM rem_msgs WHERE rem_id=?", (rid,)).fetchall()
+            _cur_mid = q.message.message_id if q.message else 0
+            for _cid, _mid in _rows:
+                if _mid == _cur_mid:
+                    continue
+                try:
+                    await context.bot.delete_message(chat_id=_cid, message_id=_mid)
+                except Exception:
+                    pass
+            _c.execute("DELETE FROM rem_msgs WHERE rem_id=?", (rid,))
+            _c.commit(); _c.close()
+            if _rows:
+                logging.info("dismiss cleanup | id=%s removed=%s", rid, len(_rows))
+        except Exception:
+            logging.debug("rem_msgs cleanup failed | id=%s", rid)
         # For KIND_EVERY: reschedule from NOW + interval
         reminder = await db.get_by_id(rid)
         if reminder and reminder.kind == KIND_EVERY and reminder.interval_seconds:
