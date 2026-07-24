@@ -39,7 +39,7 @@ ESCALATE_MAX   = int(os.environ.get("ESCALATE_MAX", "12"))      # макс. по
 # ─────────────────────────────────────────────
 
 
-RECUR_ESCALATE_MAX = int(os.environ.get("RECUR_ESCALATE_MAX", "30"))
+RECUR_ESCALATE_MAX = int(os.environ.get("RECUR_ESCALATE_MAX", "50"))
 
 
 async def _try_escalate_recurring(db, r, ts: int) -> bool:
