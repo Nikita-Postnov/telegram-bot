@@ -194,7 +194,9 @@ async def poller(app: Application) -> None:
                     # Падение TG (прокси) не мешает VK и наоборот. vk_peer_id
                     # заполнен только у напоминаний владельца (у гостей None),
                     # поэтому гостевые в VK владельца не дублируются.
-                    if getattr(r, "vk_peer_id", None):
+                    # В VK шлём только первое срабатывание: эскалацию
+                    # (Повторно N) там не погасить, копится мусор.
+                    if getattr(r, "vk_peer_id", None) and (getattr(r, "escalate_count", 0) or 0) == 0:
                         try:
                             import asyncio as _asyncio
                             _vk_ok = await _asyncio.to_thread(
