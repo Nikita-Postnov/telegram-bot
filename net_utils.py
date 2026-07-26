@@ -153,6 +153,56 @@ GROQ_BREAKER = CircuitBreaker(name="groq", failure_threshold=5, recovery_timeout
 
 GROQ_CALL_TIMEOUT = 45.0  # потолок на любой Groq-вызов, сек
 
+_OPENROUTER_KEY_PATH = "/root/telegram_bot/Data/openrouter_key.txt"
+_OPENROUTER_MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
+_OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+
+def _openrouter_key():
+    try:
+        with open(_OPENROUTER_KEY_PATH, encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+class _ORChoice:
+    def __init__(self, content):
+        self.message = type("M", (), {"content": content})()
+
+
+class _ORResponse:
+    def __init__(self, content):
+        self.choices = [_ORChoice(content)]
+
+
+async def _openrouter_chat(messages, model=None, temperature=None,
+                           max_tokens=None, timeout=45.0):
+    key = _openrouter_key()
+    if not key:
+        raise RuntimeError("openrouter: no key")
+    import httpx
+    try:
+        from proxy_config import PROXY_URL as _proxy
+    except Exception:
+        _proxy = None
+    body = {"model": model or _OPENROUTER_MODEL, "messages": messages}
+    if temperature is not None:
+        body["temperature"] = temperature
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
+    headers = {"Authorization": "Bearer " + key,
+               "Content-Type": "application/json"}
+    _kw = {"timeout": timeout}
+    if _proxy:
+        _kw["proxy"] = _proxy
+    async with httpx.AsyncClient(**_kw) as cli:
+        r = await cli.post(_OPENROUTER_URL, json=body, headers=headers)
+        r.raise_for_status()
+        data = r.json()
+    return _ORResponse(data["choices"][0]["message"]["content"])
+
+
 async def groq_call(method, *args, **kwargs):
     """Call any AsyncGroq bound-method through GROQ_BREAKER.
 
@@ -161,8 +211,24 @@ async def groq_call(method, *args, **kwargs):
         await groq_call(client.audio.transcriptions.create, file=..., model=...)
     """
     timeout = kwargs.pop("_groq_timeout", GROQ_CALL_TIMEOUT)
-    return await asyncio.wait_for(
-        GROQ_BREAKER.call(method, *args, **kwargs), timeout=timeout)
+    is_chat = "messages" in kwargs
+    try:
+        return await asyncio.wait_for(
+            GROQ_BREAKER.call(method, *args, **kwargs), timeout=timeout)
+    except Exception as e:
+        if not is_chat:
+            raise
+        log.warning("groq failed (%s), fallback -> openrouter", type(e).__name__)
+        try:
+            return await asyncio.wait_for(_openrouter_chat(
+                messages=kwargs.get("messages"),
+                temperature=kwargs.get("temperature"),
+                max_tokens=kwargs.get("max_tokens"),
+                timeout=timeout,
+            ), timeout=timeout + 5)
+        except Exception as e2:
+            log.warning("openrouter fallback also failed: %s", type(e2).__name__)
+            raise e
 
 
 STABILITY_BREAKER = CircuitBreaker(name="stability", failure_threshold=3, recovery_timeout=600)
