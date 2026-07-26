@@ -143,7 +143,13 @@ async def _pollinations_generate(prompt: str) -> bytes | None:
             "--max-time", "180",
         ]
         # Run blocking curl in a thread so we don't block the event loop.
-        await asyncio.to_thread(subprocess.run, cmd, capture_output=True, timeout=200)
+        # Чистим ALL_PROXY/LD_PRELOAD: иначе curl проксируется дважды
+        # (переменная окружения + proxychains) и отдаёт пустое тело.
+        _env = {k: v for k, v in os.environ.items()
+                if k not in ('ALL_PROXY', 'all_proxy', 'LD_PRELOAD', 'HTTP_PROXY',
+                             'HTTPS_PROXY', 'http_proxy', 'https_proxy')}
+        await asyncio.to_thread(
+            lambda: subprocess.run(cmd, capture_output=True, timeout=200, env=_env))
         size = os.path.getsize(out_path)
         if size < 1024:
             log.warning("pollinations: response too small (%d bytes), seed=%s", size, seed)
