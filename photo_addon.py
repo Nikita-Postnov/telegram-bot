@@ -36,6 +36,9 @@ _PHOTO_KB = InlineKeyboardMarkup([
         InlineKeyboardButton("\U0001f4dd Текст с фото → заметка", callback_data="ph:ocr"),
     ],
     [
+        InlineKeyboardButton("\U0001F4CE Прикрепить к записи", callback_data="ph:attach"),
+    ],
+    [
         InlineKeyboardButton("\u2702\ufe0f Редактировать", callback_data="ph:edit"),
         InlineKeyboardButton("\U0001f5d1 Отмена", callback_data="ph:cancel"),
     ],
@@ -250,6 +253,17 @@ async def on_photo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 pass
         return
 
+    if action == "attach":
+        try:
+            from attach_file_addon import start_attach_for_photo
+            await start_attach_for_photo(update, context, file_id)
+        except Exception as e:
+            log.warning("ph:attach failed: %r", e)
+            try:
+                await query.edit_message_text("\u274c Не удалось начать прикрепление.")
+            except Exception:
+                pass
+        return
     if action == "note":
         notes = load_notes()
         new_id = next_note_id(notes)

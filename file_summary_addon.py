@@ -20,6 +20,11 @@ from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 log = logging.getLogger("file_summary")
 
+try:
+    from attach_file_addon import ask_attach_or_summarize as _af_ask
+except Exception:  # pragma: no cover
+    _af_ask = None
+
 # Расширения, которые анализируются как исходный код (спец-промпт + больше токенов).
 _CODE_EXTS = {".py", ".js", ".ts", ".sh", ".sql", ".go", ".rs",
               ".java", ".c", ".cpp", ".css", ".html"}
@@ -228,15 +233,18 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     # Проверяем поддерживаемый формат
     supported = {".pdf", ".docx", ".txt", ".csv", ".json", ".md", ".log"} | _CODE_EXTS
     if ext not in supported:
-        await context.bot.send_message(
-            chat_id=update.effective_chat.id,
-            message_thread_id=update.message.message_thread_id,
-            text=(
-                f"📎 Файл получен: {filename}\n"
-                f"Формат {ext} не поддерживается для анализа.\n"
-                f"Поддерживаю: PDF, DOCX, TXT, CSV, JSON, MD, LOG, PY, ICS"
-            ),
-        )
+        # Формат не суммируется — предлагаем прикрепить к записи.
+        if _af_ask is not None:
+            await _af_ask(update, context, can_summarize=False)
+        else:
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                message_thread_id=update.message.message_thread_id,
+                text=(
+                    f"📎 Файл получен: {filename}\n"
+                    f"Формат {ext} не поддерживается для анализа."
+                ),
+            )
         return
 
     # Проверяем размер (макс 20 МБ)
