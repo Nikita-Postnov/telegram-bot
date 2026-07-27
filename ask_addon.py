@@ -75,13 +75,19 @@ async def _transcribe_voice(file_id: str, context: ContextTypes.DEFAULT_TYPE) ->
 # ── Описание фото через AI ────────────────────────────────────────────────────
 
 async def _describe_photo(file_id: str, question: str, context: ContextTypes.DEFAULT_TYPE) -> str:
-    """Анализ фото через Groq Vision (meta-llama/llama-4-scout-17b-16e-instruct)."""
-    key = _read_key(_GROQ_KEY_PATH)
-    if not key:
-        return "❌ Нет Groq API ключа."
+    """Анализ фото через OpenRouter Vision (google/gemma-4-26b-a4b-it:free).
+    Groq больше не имеет vision-моделей.
+    """
+    try:
+        with open("/root/telegram_bot/Data/openrouter_key.txt", encoding="utf-8") as f:
+            or_key = f.read().strip()
+    except Exception:
+        or_key = ""
+    if not or_key:
+        return "❌ Нет ключа OpenRouter для анализа фото."
     try:
         import base64
-        from groq import AsyncGroq
+        import httpx
         tg_file = await context.bot.get_file(file_id)
         with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
             tmp_path = tmp.name
@@ -89,20 +95,35 @@ async def _describe_photo(file_id: str, question: str, context: ContextTypes.DEF
         with open(tmp_path, "rb") as f:
             img_b64 = base64.b64encode(f.read()).decode()
         os.unlink(tmp_path)
-        client = AsyncGroq(api_key=key, timeout=45.0)
         prompt = question if question else "Что изображено на фото? Опиши кратко на русском."
-        response = await groq_call(client.chat.completions.create, 
-            model="meta-llama/llama-4-scout-17b-16e-instruct",
-            messages=[{
+        proxy = None
+        try:
+            from proxy_config import PROXY_URL as proxy
+        except Exception:
+            proxy = None
+        body = {
+            "model": "google/gemma-4-26b-a4b-it:free",
+            "messages": [{
                 "role": "user",
                 "content": [
                     {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
                 ],
             }],
-            max_tokens=500,
-        )
-        return response.choices[0].message.content.strip()
+            "max_tokens": 600,
+        }
+        _kw = {"timeout": 60}
+        if proxy:
+            _kw["proxy"] = proxy
+        async with httpx.AsyncClient(**_kw) as cli:
+            r = await cli.post("https://openrouter.ai/api/v1/chat/completions",
+                               json=body,
+                               headers={"Authorization": "Bearer " + or_key,
+                                        "Content-Type": "application/json"})
+        if r.status_code != 200:
+            return f"❌ Ошибка анализа фото: {r.status_code}"
+        data = r.json()
+        return data["choices"][0]["message"]["content"].strip()
     except Exception as e:
         log.exception("describe_photo error: %r", e)
         return f"❌ Ошибка анализа фото: {e}"
