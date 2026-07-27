@@ -26,6 +26,7 @@ import features_addon
 import gpt_addon
 import system_addon
 import file_summary_addon
+import attach_file_addon
 import voice_addon
 import digest_addon
 import ask_addon
@@ -94,6 +95,7 @@ async def _run_combined() -> None:
         gpt_addon.setup(app)
         system_addon.setup(app)
         shopping_addon.setup(app)
+        attach_file_addon.setup(app)
         file_summary_addon.setup(app)
         voice_addon.setup(app)
         digest_addon.setup(app)
