@@ -128,6 +128,110 @@ def _build_weather_result(city):
         return None
 
 
+_KIND_META = {
+    "note": ("\U0001F4DD", "Заметка"),
+    "todo": ("\u2705", "Задача"),
+    "reminder": ("\U0001F514", "Напоминание"),
+    "check": ("\U0001F4CB", "Чек-лист"),
+    "checklist": ("\U0001F4CB", "Чек-лист"),
+}
+
+# prompt'ы для inline-AI: токен -> текст вопроса
+_GPT_PENDING = {}
+
+
+def _build_search_results(query, user_id):
+    """Единый поиск по всем сущностям через FTS5-индекс."""
+    out = []
+    try:
+        from smart_search_addon import _fts5_search
+        rows = _fts5_search(query, user_id, limit=20) or []
+    except Exception as e:
+        log.warning("inline fts5 failed: %r", e)
+        rows = []
+    for r in rows[:10]:
+        kind = str(r.get("kind") or "")
+        emoji, label = _KIND_META.get(kind, ("\u2022", kind or "Запись"))
+        text = str(r.get("text") or "").strip()
+        if not text:
+            continue
+        first = text.split("\n", 1)[0][:80]
+        snippet = text[:60].replace("\n", " ")
+        out.append(InlineQueryResultArticle(
+            id=str(uuid.uuid4()),
+            title="%s %s" % (emoji, first),
+            description="%s · %s" % (label, snippet),
+            input_message_content=InputTextMessageContent(text[:3900])))
+    return out
+
+
+def _groq_key_inline():
+    with open("/root/telegram_bot/Data/groq_key.txt", encoding="utf-8") as f:
+        return f.read().strip()
+
+
+def _extract_ai_text(resp):
+    try:
+        return (resp.choices[0].message.content or "").strip()
+    except Exception:
+        pass
+    try:
+        return (resp["choices"][0]["message"]["content"] or "").strip()
+    except Exception:
+        return ""
+
+
+async def _inline_gpt_answer(prompt: str) -> str:
+    from groq import AsyncGroq
+    from net_utils import groq_call
+    client = AsyncGroq(api_key=_groq_key_inline(), timeout=45.0)
+    resp = await groq_call(
+        client.chat.completions.create,
+        model="llama-3.3-70b-versatile",
+        messages=[
+            {"role": "system", "content": "Ты — полезный AI-ассистент. "
+                                          "Отвечай кратко и по делу на русском, без Markdown."},
+            {"role": "user", "content": prompt},
+        ],
+        max_tokens=1500,
+        temperature=0.6,
+    )
+    return _extract_ai_text(resp)
+
+
+async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Дописывает ответ AI в уже отправленное inline-сообщение."""
+    ch = getattr(update, "chosen_inline_result", None)
+    if ch is None:
+        return
+    rid = ch.result_id or ""
+    if not rid.startswith("gpt:"):
+        return
+    try:
+        if not is_allowed(ch.from_user.id, context.bot_data):
+            return
+    except Exception:
+        return
+    prompt = _GPT_PENDING.pop(rid[4:], None)
+    # inline_message_id приходит только если у результата была клавиатура
+    if not prompt or not ch.inline_message_id:
+        return
+    try:
+        answer = await _inline_gpt_answer(prompt)
+    except Exception as e:
+        log.warning("inline gpt failed: %r", e)
+        answer = ""
+    body = answer or "\u274c AI недоступен"
+    text = "\U0001F916 %s\n\n%s" % (prompt, body)
+    try:
+        await context.bot.edit_message_text(
+            inline_message_id=ch.inline_message_id,
+            text=text[:4000],
+            reply_markup=None)
+    except Exception as e:
+        log.warning("inline gpt edit failed: %r", e)
+
+
 async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = (update.inline_query.query or "").strip()
     user_id = update.inline_query.from_user.id
@@ -147,6 +251,10 @@ async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
             id=str(uuid.uuid4()), title="Погода — введи 'погода Москва'",
             description="Погода в любом городе",
             input_message_content=InputTextMessageContent("@npostnov_notesbot погода Москва")))
+        results.append(InlineQueryResultArticle(
+            id=str(uuid.uuid4()), title="\U0001F916 AI — введи 'gpt вопрос'",
+            description="Ответ подтянется в сообщение",
+            input_message_content=InputTextMessageContent("@npostnov_notesbot gpt ")))
         await update.inline_query.answer(results, cache_time=10)
         return
     q_lower = query.lower()
@@ -158,9 +266,29 @@ async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
         r = _build_weather_result(city)
         if r:
             results = [r]
+    elif q_lower.startswith(("gpt ", "гпт ", "ai ", "аи ")):
+        from telegram import InlineKeyboardMarkup, InlineKeyboardButton
+        prompt = query.split(maxsplit=1)[1].strip()
+        if prompt:
+            token = uuid.uuid4().hex[:16]
+            if len(_GPT_PENDING) > 200:
+                _GPT_PENDING.clear()
+            _GPT_PENDING[token] = prompt
+            results = [InlineQueryResultArticle(
+                id="gpt:" + token,
+                title="\U0001F916 Спросить AI",
+                description=prompt[:80],
+                input_message_content=InputTextMessageContent(
+                    "\U0001F916 %s\n\n…" % prompt[:900]),
+                # клавиатура обязательна: без неё Telegram не даёт
+                # inline_message_id и ответ некуда будет вписать
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("Думаю…", url="https://t.me/NPostnov_bot")]]))]
     else:
-        notes = _search_notes(query, user_id=user_id)
-        results = _build_note_results(notes)
+        results = _build_search_results(query, user_id)
+        if len(results) < 5:
+            notes = _search_notes(query, user_id=user_id)
+            results += _build_note_results(notes)
     if not results:
         results.append(InlineQueryResultArticle(
             id=str(uuid.uuid4()), title=f"Ничего не найдено: {query}",
@@ -171,4 +299,6 @@ async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def setup(app: Application):
     app.add_handler(InlineQueryHandler(on_inline_query))
+    from telegram.ext import ChosenInlineResultHandler
+    app.add_handler(ChosenInlineResultHandler(on_chosen_inline))
     log.info("inline_addon | registered: inline mode")
