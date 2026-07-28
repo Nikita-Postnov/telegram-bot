@@ -232,40 +232,152 @@ async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
         log.warning("inline gpt edit failed: %r", e)
 
 
+# Единый список inline-команд: используется и в подсказках, и в справке.
+_INLINE_HINTS = [
+    ("\U0001F50D", "поиск", "<слово>", "Заметки, задачи, напоминания, чек-листы"),
+    ("\U0001F4B1", "курсы", "курс", "USD, EUR, GBP, CNY, TRY, KZT"),
+    ("\U0001F9EE", "конвертация", "курс 100 usd", "Перевод суммы в рубли"),
+    ("\u2600\ufe0f", "погода", "погода Москва", "Погода в любом городе"),
+    ("\U0001F916", "AI", "gpt <вопрос>", "Ответ допишется в сообщение"),
+    ("\u2753", "справка", "?", "Этот список"),
+]
+
+_CUR_ALIASES = {
+    "usd": "USD", "$": "USD", "долл": "USD", "доллар": "USD", "долларов": "USD",
+    "eur": "EUR", "евро": "EUR",
+    "gbp": "GBP", "фунт": "GBP", "фунтов": "GBP",
+    "cny": "CNY", "юань": "CNY", "юаней": "CNY",
+    "try": "TRY", "лира": "TRY", "лир": "TRY",
+    "kzt": "KZT", "тенге": "KZT",
+}
+
+
+def _hint_prefill(usage):
+    """Из 'gpt <вопрос>' делает 'gpt ' — то, что подставится в поле ввода."""
+    head = usage.split("<")[0].strip()
+    if not head:
+        return ""
+    return head + " " if head not in ("?",) else head
+
+
+def _build_hint_results():
+    """Подсказки по inline-командам.
+
+    К каждой прицеплена кнопка switch_inline_query_current_chat:
+    тап по ней подставляет команду в поле ввода этого же чата.
+    """
+    from telegram import InlineKeyboardMarkup, InlineKeyboardButton
+    out = []
+    for emoji, name, usage, desc in _INLINE_HINTS:
+        out.append(InlineQueryResultArticle(
+            id=str(uuid.uuid4()),
+            title="%s %s — %s" % (emoji, name, usage),
+            description=desc,
+            input_message_content=InputTextMessageContent(
+                "%s %s\n%s" % (emoji, usage, desc)),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "\u21aa\ufe0f Подставить: %s" % usage,
+                    switch_inline_query_current_chat=_hint_prefill(usage))]])))
+    return out
+
+
+def _parse_amount_currency(parts):
+    """Из ['100','usd'] вытаскивает (100.0, 'USD'). Порядок слов не важен."""
+    amount = None
+    code = None
+    for p in parts:
+        token = p.strip().lower().rstrip(".,")
+        if not token:
+            continue
+        try:
+            amount = float(token.replace(",", "."))
+            continue
+        except ValueError:
+            pass
+        c = _CUR_ALIASES.get(token)
+        if c:
+            code = c
+    return amount, code
+
+
+def _build_convert_result(amount, code):
+    try:
+        from info_addon import _get_rates, CURRENCY_NAMES
+        rates = _get_rates()
+        if not rates or code not in rates:
+            return None
+        rub = amount * rates[code]
+        name = CURRENCY_NAMES.get(code, code)
+        text = "%g %s = %.2f RUB\n(курс %.2f \u00b7 %s)" % (
+            amount, code, rub, rates[code], name)
+        return InlineQueryResultArticle(
+            id=str(uuid.uuid4()),
+            title="%g %s = %.2f RUB" % (amount, code, rub),
+            description="По курсу %.2f" % rates[code],
+            input_message_content=InputTextMessageContent(text))
+    except Exception as e:
+        log.warning("inline convert error: %r", e)
+        return None
+
+
+async def _safe_answer(inline_query, results):
+    """Telegram даёт ~10с на ответ. Пока идёт запрос, пользователь
+    дописывает текст — старый id протухает. Это норма, не ошибка."""
+    from telegram.error import BadRequest
+    try:
+        await inline_query.answer(results, cache_time=10)
+    except BadRequest as e:
+        log.debug("inline answer skipped: %s", e)
+
+
 async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    import asyncio
     query = (update.inline_query.query or "").strip()
     user_id = update.inline_query.from_user.id
     if not is_allowed(user_id, context.bot_data):
         return
     results = []
     if not query:
-        results.append(InlineQueryResultArticle(
-            id=str(uuid.uuid4()), title="Заметки — введи текст",
-            description="Например: встреча",
-            input_message_content=InputTextMessageContent("@npostnov_notesbot + запрос")))
-        results.append(InlineQueryResultArticle(
-            id=str(uuid.uuid4()), title="Курсы валют — введи 'курс'",
-            description="USD, EUR, GBP...",
-            input_message_content=InputTextMessageContent("@npostnov_notesbot курс")))
-        results.append(InlineQueryResultArticle(
-            id=str(uuid.uuid4()), title="Погода — введи 'погода Москва'",
-            description="Погода в любом городе",
-            input_message_content=InputTextMessageContent("@npostnov_notesbot погода Москва")))
-        results.append(InlineQueryResultArticle(
-            id=str(uuid.uuid4()), title="\U0001F916 AI — введи 'gpt вопрос'",
-            description="Ответ подтянется в сообщение",
-            input_message_content=InputTextMessageContent("@npostnov_notesbot gpt ")))
-        await update.inline_query.answer(results, cache_time=10)
+        await _safe_answer(update.inline_query, _build_hint_results())
         return
     q_lower = query.lower()
-    if q_lower in ("курс", "курсы", "rate", "rates", "валюта"):
-        results = _build_rate_results()
+    if q_lower in ("?", "help", "помощь", "справка"):
+        results = _build_hint_results()
+    elif q_lower.startswith(("курс", "rate", "валют")):
+        amount, code = _parse_amount_currency(query.split()[1:])
+        if amount is not None and code:
+            try:
+                r = await asyncio.wait_for(asyncio.to_thread(
+                    _build_convert_result, amount, code), timeout=6)
+            except Exception:
+                r = None
+            results = [r] if r else []
+        else:
+            try:
+                results = await asyncio.wait_for(
+                    asyncio.to_thread(_build_rate_results), timeout=6)
+            except Exception:
+                results = []
     elif q_lower.startswith(("погода", "weather")):
         parts = query.split(maxsplit=1)
-        city = parts[1] if len(parts) > 1 else "Москва"
-        r = _build_weather_result(city)
-        if r:
-            results = [r]
+        city = (parts[1] if len(parts) > 1 else "Москва").strip()
+        if len(city) < 3:
+            results = [InlineQueryResultArticle(
+                id=str(uuid.uuid4()),
+                title="\u2600\ufe0f Погода — допишите город",
+                description="Например: погода Ногинск",
+                input_message_content=InputTextMessageContent(
+                    "\u2600\ufe0f погода <город>"))]
+        else:
+            try:
+                r = await asyncio.wait_for(
+                    asyncio.to_thread(_build_weather_result, city), timeout=6)
+            except Exception as e:
+                log.warning("inline weather timeout: %r", e)
+                r = None
+            if r:
+                results = [r]
     elif q_lower.startswith(("gpt ", "гпт ", "ai ", "аи ")):
         from telegram import InlineKeyboardMarkup, InlineKeyboardButton
         prompt = query.split(maxsplit=1)[1].strip()
@@ -294,7 +406,7 @@ async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
             id=str(uuid.uuid4()), title=f"Ничего не найдено: {query}",
             description="Попробуй другой запрос",
             input_message_content=InputTextMessageContent(f"Поиск: {query} — ничего не найдено")))
-    await update.inline_query.answer(results, cache_time=10)
+    await _safe_answer(update.inline_query, results)
 
 
 def setup(app: Application):
