@@ -199,18 +199,79 @@ async def _inline_gpt_answer(prompt: str) -> str:
     return _extract_ai_text(resp)
 
 
+# тексты будущих заметок: токен -> текст
+_NOTE_PENDING = {}
+
+
+def _add_note_sync(text, user_id):
+    """Создаёт заметку тем же способом, что и /note."""
+    from datetime import datetime
+    import notes_addon
+    notes = notes_addon._load()
+    try:
+        tags = notes_addon._extract_tags(text)
+    except Exception:
+        tags = []
+    try:
+        created = datetime.now(tz=notes_addon.TZ).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        created = datetime.now().strftime("%Y-%m-%d %H:%M")
+    note = {
+        "id": notes_addon._next_id(notes),
+        "text": text,
+        "tags": tags,
+        "pinned": False,
+        "user_id": user_id,
+        "created_at": created,
+    }
+    notes.append(note)
+    notes_addon._save(notes)
+    try:
+        from smart_search_addon import reindex_search_one
+        reindex_search_one("note", note["id"], user_id, text)
+    except Exception as e:
+        log.warning("inline note reindex failed: %r", e)
+    return note["id"]
+
+
+async def _create_note_from_inline(ch, context):
+    import asyncio
+    text = _NOTE_PENDING.pop((ch.result_id or "")[5:], None)
+    if not text:
+        return
+    note_id = None
+    try:
+        note_id = await asyncio.to_thread(_add_note_sync, text, ch.from_user.id)
+    except Exception as e:
+        log.warning("inline note create failed: %r", e)
+    if not ch.inline_message_id:
+        return
+    body = ("\u2705 Заметка #%s создана" % note_id) if note_id \
+        else "\u274c Не удалось создать заметку"
+    try:
+        await context.bot.edit_message_text(
+            inline_message_id=ch.inline_message_id,
+            text="\U0001F4DD %s\n\n%s" % (text[:900], body),
+            reply_markup=None)
+    except Exception as e:
+        log.warning("inline note edit failed: %r", e)
+
+
 async def on_chosen_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Дописывает ответ AI в уже отправленное inline-сообщение."""
     ch = getattr(update, "chosen_inline_result", None)
     if ch is None:
         return
     rid = ch.result_id or ""
-    if not rid.startswith("gpt:"):
+    if not (rid.startswith("gpt:") or rid.startswith("note:")):
         return
     try:
         if not is_allowed(ch.from_user.id, context.bot_data):
             return
     except Exception:
+        return
+    if rid.startswith("note:"):
+        await _create_note_from_inline(ch, context)
         return
     prompt = _GPT_PENDING.pop(rid[4:], None)
     # inline_message_id приходит только если у результата была клавиатура
@@ -237,6 +298,8 @@ _INLINE_HINTS = [
     ("\U0001F50D", "поиск", "<слово>", "Заметки, задачи, напоминания, чек-листы"),
     ("\U0001F4B1", "курсы", "курс", "USD, EUR, GBP, CNY, TRY, KZT"),
     ("\U0001F9EE", "конвертация", "курс 100 usd", "Перевод суммы в рубли"),
+    ("\U0001F514", "напоминания", "нап", "Ближайшие активные"),
+    ("\U0001F4DD", "заметка", "+ текст", "Создать заметку"),
     ("\u2600\ufe0f", "погода", "погода Москва", "Погода в любом городе"),
     ("\U0001F916", "AI", "gpt <вопрос>", "Ответ допишется в сообщение"),
     ("\u2753", "справка", "?", "Этот список"),
@@ -321,6 +384,59 @@ def _build_convert_result(amount, code):
         return None
 
 
+_REM_ICONS = {
+    "once": "\U0001F514", "every": "\U0001F504",
+    "weekdays": "\U0001F4C5", "geo": "\U0001F4CD",
+}
+
+
+def _build_next_reminders(user_id, limit=10):
+    """Ближайшие активные напоминания пользователя."""
+    import sqlite3
+    from datetime import datetime, timezone
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Europe/Moscow")
+    except Exception:
+        tz = timezone.utc
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    try:
+        conn = sqlite3.connect("/root/telegram_bot/Data/reminders.db")
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, text, kind, next_run_utc_ts FROM reminders "
+            "WHERE user_id=? AND enabled=1 AND next_run_utc_ts >= ? "
+            "ORDER BY next_run_utc_ts ASC LIMIT ?",
+            (user_id, now_ts, limit)).fetchall()
+        conn.close()
+    except Exception as e:
+        log.warning("inline reminders error: %r", e)
+        return []
+    out, lines = [], []
+    for r in rows:
+        dt = datetime.fromtimestamp(r["next_run_utc_ts"], tz=timezone.utc).astimezone(tz)
+        when = dt.strftime("%d.%m %H:%M")
+        icon = _REM_ICONS.get(str(r["kind"] or ""), "\U0001F514")
+        text = str(r["text"] or "").strip()
+        if not text:
+            continue
+        line = "%s %s — %s" % (icon, when, text)
+        lines.append(line)
+        out.append(InlineQueryResultArticle(
+            id=str(uuid.uuid4()),
+            title="%s %s" % (icon, text[:60]),
+            description=when,
+            input_message_content=InputTextMessageContent(line[:3900])))
+    if lines:
+        out.insert(0, InlineQueryResultArticle(
+            id=str(uuid.uuid4()),
+            title="\U0001F4CB Все ближайшие (%d)" % len(lines),
+            description="Отправить списком",
+            input_message_content=InputTextMessageContent(
+                "\U0001F514 Ближайшие напоминания:\n" + "\n".join(lines)[:3900])))
+    return out
+
+
 async def _safe_answer(inline_query, results):
     """Telegram даёт ~10с на ответ. Пока идёт запрос, пользователь
     дописывает текст — старый id протухает. Это норма, не ошибка."""
@@ -342,7 +458,16 @@ async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _safe_answer(update.inline_query, _build_hint_results())
         return
     q_lower = query.lower()
-    if q_lower in ("?", "help", "помощь", "справка"):
+    if q_lower in ("нап", "напоминания", "rem", "reminders"):
+        results = await asyncio.to_thread(_build_next_reminders, user_id)
+        if not results:
+            results = [InlineQueryResultArticle(
+                id=str(uuid.uuid4()),
+                title="\U0001F514 Ближайших напоминаний нет",
+                description="Всё выполнено",
+                input_message_content=InputTextMessageContent(
+                    "\U0001F514 Ближайших напоминаний нет"))]
+    elif q_lower in ("?", "help", "помощь", "справка"):
         results = _build_hint_results()
     elif q_lower.startswith(("курс", "rate", "валют")):
         amount, code = _parse_amount_currency(query.split()[1:])
@@ -378,6 +503,23 @@ async def on_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 r = None
             if r:
                 results = [r]
+    elif query.startswith("+"):
+        from telegram import InlineKeyboardMarkup, InlineKeyboardButton
+        note_text = query[1:].strip()
+        if note_text:
+            token = uuid.uuid4().hex[:16]
+            if len(_NOTE_PENDING) > 200:
+                _NOTE_PENDING.clear()
+            _NOTE_PENDING[token] = note_text
+            results = [InlineQueryResultArticle(
+                id="note:" + token,
+                title="\U0001F4DD Создать заметку",
+                description=note_text[:80],
+                input_message_content=InputTextMessageContent(
+                    "\U0001F4DD %s" % note_text[:900]),
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("Сохраняю\u2026",
+                                         url="https://t.me/NPostnov_bot")]]))]
     elif q_lower.startswith(("gpt ", "гпт ", "ai ", "аи ")):
         from telegram import InlineKeyboardMarkup, InlineKeyboardButton
         prompt = query.split(maxsplit=1)[1].strip()
