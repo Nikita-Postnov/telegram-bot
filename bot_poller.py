@@ -39,7 +39,7 @@ ESCALATE_MAX   = int(os.environ.get("ESCALATE_MAX", "12"))      # макс. по
 # ─────────────────────────────────────────────
 
 
-RECUR_ESCALATE_MAX = int(os.environ.get("RECUR_ESCALATE_MAX", "50"))
+RECUR_ESCALATE_MAX = int(os.environ.get("RECUR_ESCALATE_MAX", "5"))
 
 
 async def _try_escalate_recurring(db, r, ts: int) -> bool:
@@ -53,6 +53,12 @@ async def _try_escalate_recurring(db, r, ts: int) -> bool:
     except Exception:
         _ee = ESCALATE_EVERY
     if not _ee or _ee <= 0:
+        # Эскалация выключена — счётчик не должен утечь в следующий цикл.
+        if (getattr(r, "escalate_count", 0) or 0) > 0:
+            try:
+                await db.reset_escalation(r.id)
+            except Exception:
+                logging.warning("recur escalate: reset failed id=%s", r.id)
         return False
     cnt = getattr(r, "escalate_count", 0) or 0
     if RECUR_ESCALATE_MAX and cnt >= RECUR_ESCALATE_MAX:
