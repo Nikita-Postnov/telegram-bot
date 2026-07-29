@@ -202,11 +202,11 @@ async def poller(app: Application) -> None:
                     # поэтому гостевые в VK владельца не дублируются.
                     # В VK шлём только первое срабатывание: эскалацию
                     # (Повторно N) там не погасить, копится мусор.
-                    if getattr(r, "vk_peer_id", None) and (getattr(r, "escalate_count", 0) or 0) == 0:
+                    if getattr(r, "vk_peer_id", None):
                         try:
                             import asyncio as _asyncio
                             _vk_ok = await _asyncio.to_thread(
-                                send_vk_message_sync, send_text, r.vk_peer_id
+                                send_vk_message_sync, send_text, r.vk_peer_id, r.id
                             )
                             logging.info("vk dup | id=%s peer=%s ok=%s",
                                          r.id, r.vk_peer_id, _vk_ok)

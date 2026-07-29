@@ -283,6 +283,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 logging.info("dismiss cleanup | id=%s removed=%s", rid, len(_rows))
         except Exception:
             logging.debug("rem_msgs cleanup failed | id=%s", rid)
+        # Гасим и VK-дубликаты этого напоминания.
+        try:
+            import asyncio as _aio
+            from cross_notify import vk_cleanup_sync as _vkc
+            await _aio.to_thread(_vkc, rid)
+        except Exception as _ve:
+            logging.debug("vk cleanup failed | id=%s err=%r", rid, _ve)
         # For KIND_EVERY: reschedule from NOW + interval
         reminder = await db.get_by_id(rid)
         if reminder and reminder.kind == KIND_EVERY and reminder.interval_seconds:
