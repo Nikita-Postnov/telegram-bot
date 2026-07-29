@@ -260,15 +260,23 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             import sqlite3 as _sq
             _c = _sq.connect("/root/telegram_bot/Data/reminders.db")
             _rows = _c.execute(
-                "SELECT chat_id, msg_id FROM rem_msgs WHERE rem_id=?", (rid,)).fetchall()
-            _cur_mid = q.message.message_id if q.message else 0
-            for _cid, _mid in _rows:
-                if _mid == _cur_mid:
-                    continue
+                "SELECT chat_id, msg_id FROM rem_msgs WHERE rem_id=? "
+                "ORDER BY ts ASC, msg_id ASC", (rid,)).fetchall()
+            # Оставляем ОРИГИНАЛ (первое срабатывание), а не то сообщение,
+            # на котором нажали кнопку: иначе при нажатии на «Повторно (N)»
+            # исчезал именно оригинал.
+            for _i, (_cid, _mid) in enumerate(_rows):
+                _act = "unmark" if _i == 0 else "delete"
                 try:
-                    await context.bot.delete_message(chat_id=_cid, message_id=_mid)
-                except Exception:
-                    pass
+                    if _i == 0:
+                        await context.bot.edit_message_reply_markup(
+                            chat_id=_cid, message_id=_mid, reply_markup=None)
+                    else:
+                        await context.bot.delete_message(chat_id=_cid, message_id=_mid)
+                    logging.info("dismiss %s ok | id=%s mid=%s", _act, rid, _mid)
+                except Exception as _ce:
+                    logging.warning("dismiss %s FAIL | id=%s mid=%s err=%r",
+                                    _act, rid, _mid, _ce)
             _c.execute("DELETE FROM rem_msgs WHERE rem_id=?", (rid,))
             _c.commit(); _c.close()
             if _rows:
