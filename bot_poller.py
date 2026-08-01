@@ -262,6 +262,13 @@ async def poller(app: Application) -> None:
                             # (см. dismiss callback в bot_callbacks.py).
                             far_future = ts + 10 * 365 * 86400
                             await db.update_next_or_disable(r.id, next_run_utc_ts=far_future, enabled=ENABLED_ACTIVE)
+                            # Цикл завершён — счётчик не должен утечь
+                            # в следующий («Повторно (5)» на первом повторе).
+                            if (getattr(r, "escalate_count", 0) or 0) > 0:
+                                try:
+                                    await db.reset_escalation(r.id)
+                                except Exception:
+                                    logging.warning("every: reset escalation failed id=%s", r.id)
                         elif r.kind == KIND_WEEKDAYS and r.weekday_time_hhmm is not None:
                             t = parse_hhmm(r.weekday_time_hhmm)
                             nxt = next_weekday_occurrence(now_u, t)
