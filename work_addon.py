@@ -95,8 +95,8 @@ async def cmd_work(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_allowed(update.effective_user.id, context.bot_data):
         return
     raw = msg.text or ""
-    if raw.lstrip().startswith("/work"):
-        question = re.sub(r"^/work(@\w+)?\s*", "", raw, flags=re.S).strip()
+    if raw.lstrip().startswith("/pos"):
+        question = re.sub(r"^/pos(@\w+)?\s*", "", raw, flags=re.S).strip()
     elif context.args:
         question = " ".join(context.args).strip()
     else:
@@ -105,8 +105,8 @@ async def cmd_work(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         question = msg.reply_to_message.text.strip()
     if not question:
         await msg.reply_text(
-            "💳 /work — вопрос по платёжным решениям и POS-инфраструктуре.\n"
-            "Пример: /work что такое PID?\n\n"
+            "💳 /pos — вопрос по платёжным решениям и POS-инфраструктуре.\n"
+            "Пример: /pos что такое PID?\n\n"
             "Можно отвечать реплаем на мой ответ — продолжу в том же контексте."
         )
         return
@@ -258,7 +258,7 @@ async def cmd_glossary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not items:
         await msg.reply_text(
             "📚 Глоссарий пуст.\n"
-            "Задай вопрос через /work и нажми «📌 В глоссарий» под ответом — "
+            "Задай вопрос через /pos и нажми «📌 В глоссарий» под ответом — "
             "термин попадёт сюда и в поиск."
         )
         return
