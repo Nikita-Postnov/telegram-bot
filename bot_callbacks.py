@@ -295,6 +295,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if reminder and reminder.kind == KIND_EVERY and reminder.interval_seconds:
             new_ts = now_utc_ts() + reminder.interval_seconds
             await db.update_next_or_disable(rid, next_run_utc_ts=new_ts, enabled=ENABLED_ACTIVE)
+            # Задача подтверждена — счётчик предупреждений обнуляем,
+            # иначе следующий цикл стартует с «Повторно (N)».
+            try:
+                await db.reset_escalation(rid)
+            except Exception:
+                logging.debug("reset escalation failed | id=%s", rid)
             await wake_poller(context.application)
             logging.info("cb dismiss+reschedule | id=%s interval=%s", rid, reminder.interval_seconds)
         elif reminder and reminder.kind == KIND_ONCE:
@@ -324,6 +330,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 await db.update_next_or_disable(
                     rid, next_run_utc_ts=int(_next), enabled=ENABLED_ACTIVE
                 )
+                try:
+                    await db.reset_escalation(rid)
+                except Exception:
+                    logging.debug("reset escalation failed | id=%s", rid)
                 await wake_poller(context.application)
                 logging.info("cb dismiss+reschedule recur | id=%s kind=%s next=%s",
                              rid, reminder.kind, _next)
