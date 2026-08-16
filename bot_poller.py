@@ -80,6 +80,27 @@ async def _try_escalate_recurring(db, r, ts: int) -> bool:
     return True
 
 
+async def _send_with_retry(bot, r, send_text, _thread, kb, tries=(0, 2, 5, 10)):
+    """Отправка текста с ретраями при сбое прокси/сети. Возвращает message
+    при успехе; иначе пробрасывает последнее исключение в except поллера."""
+    last = None
+    for delay in tries:
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            return await bot.send_message(
+                chat_id=r.chat_id,
+                text=send_text,
+                message_thread_id=_thread,
+                disable_web_page_preview=True,
+                reply_markup=kb,
+            )
+        except Exception as e:
+            last = e
+            logging.warning("send retry | id=%s delay=%s err=%r", r.id, delay, e)
+    raise last
+
+
 async def poller(app: Application) -> None:
     db: Db = app.bot_data["db"]
     bot = app.bot
@@ -155,10 +176,8 @@ async def poller(app: Application) -> None:
                                 message_thread_id=_thread, reply_markup=kb,
                             )
                         else:
-                            _sent = await bot.send_message(
-                                chat_id=r.chat_id, text=send_text,
-                                message_thread_id=_thread,
-                                disable_web_page_preview=True, reply_markup=kb,
+                            _sent = await _send_with_retry(
+                                bot, r, send_text, _thread, kb
                             )
                             # Запоминаем id, чтобы при «Сделано» убрать все повторы разом.
                             try:
