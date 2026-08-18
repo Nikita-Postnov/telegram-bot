@@ -258,7 +258,7 @@ async def _cb_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # здесь не регистрируем, чтобы не дублировать логику.
 
 def setup(app: Application) -> None:
-    app.add_handler(CallbackQueryHandler(_cb_pick, pattern=r"^af:pick$"))
-    app.add_handler(CallbackQueryHandler(_cb_attach, pattern=r"^af:(note|todo):\d+$"))
-    app.add_handler(CallbackQueryHandler(_cb_cancel, pattern=r"^af:cancel$"))
+    app.add_handler(CallbackQueryHandler(_cb_pick, pattern=r"^af:pick$"), group=-1)
+    app.add_handler(CallbackQueryHandler(_cb_attach, pattern=r"^af:(note|todo):\d+$"), group=-1)
+    app.add_handler(CallbackQueryHandler(_cb_cancel, pattern=r"^af:cancel$"), group=-1)
     log.info("attach_file_addon | registered attach callbacks")
