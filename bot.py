@@ -414,14 +414,6 @@ def build_app(token: str) -> Application:
     app.add_handler(CommandHandler("app", cmd_app))
     from dump_addon import cmd_dump
     app.add_handler(CommandHandler("dump", cmd_dump))
-    from work_addon import cmd_work
-    app.add_handler(CommandHandler("pos", cmd_work))
-    from work_addon import cb_work_glossary, on_work_reply
-    app.add_handler(CallbackQueryHandler(cb_work_glossary, pattern=r"^work_glossary"), group=-1)
-    app.add_handler(MessageHandler(filters.REPLY & filters.TEXT & ~filters.COMMAND, on_work_reply), group=-2)
-    from work_addon import cmd_glossary, cb_gloss_page
-    app.add_handler(CommandHandler("glossary", cmd_glossary))
-    app.add_handler(CallbackQueryHandler(cb_gloss_page, pattern=r"^gloss_page:"), group=-1)
     from dl_addon import cmd_dl, cb_dl_audio
     app.add_handler(CommandHandler("dl", cmd_dl))
     app.add_handler(CallbackQueryHandler(cb_dl_audio, pattern=r"^dla:"), group=-1)
