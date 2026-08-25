@@ -208,15 +208,47 @@ def main() -> None:
         from telethon.errors import FloodWaitError as _FloodWaitError
     except Exception:
         _FloodWaitError = ()  # если telethon недоступен — не ломаем except
-    try:
-        asyncio.run(_run_combined())
-    except _FloodWaitError as e:
-        raise SystemExit(f"FloodWaitError: sleep {e.seconds} sec") from e
-    except KeyboardInterrupt:
-        logging.info("combined | interrupted by user")
-    except Exception as e:
-        logging.exception("combined | FATAL при старте: %r", e)
-        raise SystemExit(f"Старт прерван: {type(e).__name__}: {e}") from e
+    # Retry при моргании прокси на старте: если бот падает с сетевой ошибкой
+    # в первые секунды (прокси недоступен), не роняем процесс сразу в FATAL,
+    # а ждём и пробуем снова. Работающий бот (упавший после старта) не ретраим —
+    # это ловит watchdog/systemd. Различаем по времени до падения.
+    import time as _time
+    _START_GRACE = 20      # сек: падение раньше = «при старте»
+    _MAX_TRIES = 6
+    _RETRY_SLEEP = 8       # сек между попытками
+    def _is_net_err(exc) -> bool:
+        try:
+            from watchdog_addon import _is_network_error as _wn
+            if _wn(exc):
+                return True
+        except Exception:
+            pass
+        s = repr(exc).lower()
+        return any(k in s for k in ("proxyerror", "networkerror", "connecterror",
+                                    "connection refused", "timed out", "timeout",
+                                    "connection not allowed"))
+    for _attempt in range(1, _MAX_TRIES + 1):
+        _t0 = _time.monotonic()
+        try:
+            asyncio.run(_run_combined())
+            break  # штатное завершение
+        except _FloodWaitError as e:
+            raise SystemExit(f"FloodWaitError: sleep {e.seconds} sec") from e
+        except KeyboardInterrupt:
+            logging.info("combined | interrupted by user")
+            break
+        except Exception as e:
+            _elapsed = _time.monotonic() - _t0
+            _startup = _elapsed < _START_GRACE
+            if _startup and _is_net_err(e) and _attempt < _MAX_TRIES:
+                logging.warning(
+                    "combined | старт: сеть/прокси недоступны (%s), "
+                    "попытка %d/%d через %d с",
+                    type(e).__name__, _attempt, _MAX_TRIES, _RETRY_SLEEP)
+                _time.sleep(_RETRY_SLEEP)
+                continue
+            logging.exception("combined | FATAL при старте: %r", e)
+            raise SystemExit(f"Старт прерван: {type(e).__name__}: {e}") from e
 
 
 if __name__ == "__main__":
