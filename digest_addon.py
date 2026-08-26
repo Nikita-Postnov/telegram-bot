@@ -132,10 +132,11 @@ def _get_upcoming_birthdays(tz: ZoneInfo) -> list[str]:
                     age = check.year - year
                     age_str = f" — {age} лет"
 
-                result.append(f"🎂 {name}{age_str} ({when})")
+                result.append((delta, f"🎂 {name}{age_str} ({when})"))
                 break
 
-    return result
+    result.sort(key=lambda t: t[0])
+    return [s for _, s in result]
 
 
 def _get_digest_todos() -> list[str]:
