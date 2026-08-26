@@ -193,22 +193,30 @@ def _format_digest(rows: list[dict], tz: ZoneInfo, now_local: datetime, birthday
 
     if not rows:
         lines.append("📭 На сегодня напоминаний нет. Свободный день!")
-        return "\n".join(lines)
+    else:
+        lines.append(f"📋 Напоминаний на сегодня: {len(rows)}")
+        lines.append("")
+        for i, r in enumerate(rows, 1):
+            dt     = datetime.fromtimestamp(r["next_run_utc_ts"], tz=UTC).astimezone(tz)
+            time_s = dt.strftime("%H:%M")
+            source = "📱" if r.get("source") == "vk" else "💬"
+            text   = r["text"]
+            if len(text) > 60:
+                text = text[:57] + "…"
+            if (r["text"] or "").strip() in ("", time_s):
+                lines.append(f"{i}. {source} {time_s}")
+            else:
+                lines.append(f"{i}. {source} {time_s} — {text}")
 
-    lines.append(f"📋 Напоминаний на сегодня: {len(rows)}")
-    lines.append("")
+    # ── Дни рождения (ближайшие 7 дней) ──
+    if birthday_lines:
+        lines.append("")
+        lines.extend(birthday_lines)
 
-    for i, r in enumerate(rows, 1):
-        dt     = datetime.fromtimestamp(r["next_run_utc_ts"], tz=UTC).astimezone(tz)
-        time_s = dt.strftime("%H:%M")
-        source = "📱" if r.get("source") == "vk" else "💬"
-        text   = r["text"]
-        if len(text) > 60:
-            text = text[:57] + "…"
-        if (r["text"] or "").strip() in ("", time_s):
-            lines.append(f"{i}. {source} {time_s}")
-        else:
-            lines.append(f"{i}. {source} {time_s} — {text}")
+    # ── Задачи ──
+    if todo_lines:
+        lines.append("")
+        lines.extend(todo_lines)
 
     return "\n".join(lines)
 
@@ -228,7 +236,9 @@ async def _send_digest(app: Application, user_id: int, chat_id: int, user_cfg: d
         tz        = ZoneInfo(tz_key)
         now_local = datetime.now(tz=tz)
         rows      = _get_todays_reminders(user_id, tz)
-        text      = _format_digest(rows, tz, now_local)
+        birthday_lines = _get_upcoming_birthdays(tz)
+        todo_lines     = _get_digest_todos()
+        text      = _format_digest(rows, tz, now_local, birthday_lines, todo_lines)
         # Погода
         try:
             from info_addon import _get_weather
