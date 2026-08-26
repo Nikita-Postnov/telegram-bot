@@ -3,7 +3,7 @@ admin_addon.py — админ-команды (видны только для ADM
 
 /admin   — статичная панель со ссылками на дашборд/grafana через Tailscale HTTPS
 /tunnel  — динамическая: показывает текущий публичный URL (Tailscale Funnel)
-           с кнопками на Dashboard / Grafana / MiniApp / API.
+           с кнопками на Dashboard / Grafana / API.
 
 Tailscale Funnel выдаёт стабильный URL вида
     https://ultravds-bot.tail06d969.ts.net
@@ -79,7 +79,6 @@ def _tunnel_keyboard(url: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton("📈 Grafana", url=f"{url}/grafana/"),
         ],
         [
-            InlineKeyboardButton("📱 MiniApp", url=f"{url}/miniapp"),
             InlineKeyboardButton("🔌 API", url=f"{url}/api/"),
         ],
     ])
