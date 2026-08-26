@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from health_check import HealthCheck, get_health_summary
 from typing import Optional
 
@@ -72,6 +73,13 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ─────────────────────────── /tunnel ─────────────────────────────────────
+def _miniapp_ver() -> str:
+    try:
+        return str(int(os.path.getmtime("/root/dashboard/miniapp.html")))
+    except Exception:
+        return "0"
+
+
 def _tunnel_keyboard(url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
@@ -79,7 +87,7 @@ def _tunnel_keyboard(url: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton("📈 Grafana", url=f"{url}/grafana/"),
         ],
         [
-            InlineKeyboardButton("📱 MiniApp", url=f"{url}/miniapp"),
+            InlineKeyboardButton("📱 MiniApp", url=f"{url}/miniapp?v={_miniapp_ver()}"),
             InlineKeyboardButton("🔌 API", url=f"{url}/api/"),
         ],
     ])
