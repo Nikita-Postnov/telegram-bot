@@ -1147,6 +1147,22 @@ async def check_birthdays_daily(app) -> None:
     _birthday_auto_state_path.write_text(json.dumps(st))
 
 
+_DIGEST_CFG_PATH = Path("/root/telegram_bot/Data/digest_config.json")
+_OWNER_ID_STR    = "507121583"
+
+def _notify_time() -> tuple[int, int]:
+    """Время утренних уведомлений (общее с дайджестом) из digest_config.json. Дефолт 07:30."""
+    try:
+        cfg = json.loads(_DIGEST_CFG_PATH.read_text(encoding="utf-8"))
+        t   = cfg.get(_OWNER_ID_STR, {}).get("time", "07:30")
+        hh, mm = map(int, t.split(":"))
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            return hh, mm
+    except Exception:
+        pass
+    return 7, 30
+
+
 async def schedule_birthday_check(app: Application) -> None:
     """Запускает фоновую задачу проверки ДР каждый день в 07:30 MSK."""
     import asyncio
@@ -1155,7 +1171,8 @@ async def schedule_birthday_check(app: Application) -> None:
     async def _loop():
         while True:
             now = _dt.now(tz=TZ)
-            target = now.replace(hour=7, minute=30, second=0, microsecond=0)
+            _bh, _bm = _notify_time()
+            target = now.replace(hour=_bh, minute=_bm, second=0, microsecond=0)
             if now >= target:
                 target = target + __import__("datetime").timedelta(days=1)
             wait = (target - now).total_seconds()
