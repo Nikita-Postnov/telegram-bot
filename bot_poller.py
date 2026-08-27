@@ -68,16 +68,17 @@ async def _try_escalate_recurring(db, r, ts: int) -> bool:
             logging.warning("recur escalate: reset failed id=%s", r.id)
         return False
     _next = ts + _ee
-    try:
-        if is_quiet_now(r.user_id):
-            _qe = quiet_hours_end_ts(r.user_id)
-            if _qe is not None and int(_qe) > ts:
-                _next = int(_qe)
-    except Exception:
-        pass
     await db.bump_escalation(r.id, next_run_utc_ts=int(_next))
     logging.info("recur escalate | id=%s cnt=%s next=+%ss", r.id, cnt + 1, _ee)
     return True
+
+
+def _quiet_silent(user_id) -> bool:
+    """True -> слать без звука (тихий час). Fail-open: при ошибке со звуком."""
+    try:
+        return bool(is_quiet_now(user_id))
+    except Exception:
+        return False
 
 
 async def _send_with_retry(bot, r, send_text, _thread, kb, tries=(0, 2, 5, 10)):
@@ -94,6 +95,7 @@ async def _send_with_retry(bot, r, send_text, _thread, kb, tries=(0, 2, 5, 10)):
                 message_thread_id=_thread,
                 disable_web_page_preview=True,
                 reply_markup=kb,
+                disable_notification=_quiet_silent(r.user_id),
             )
         except Exception as e:
             last = e
@@ -140,13 +142,7 @@ async def poller(app: Application) -> None:
                         except Exception:
                             pass
 
-                    # Тихие часы: откладываем если сейчас запрещённый период
-                    if is_quiet_now(r.user_id):
-                        end_ts = quiet_hours_end_ts(r.user_id)
-                        delay = (end_ts - ts) if (end_ts and end_ts > ts) else 3600
-                        await db.snooze_by_id_for_user(r.chat_id, r.user_id, r.id, delay)
-                        logging.info("quiet hours | postponed id=%s delay=%ss", r.id, delay)
-                        continue
+                    # Тихие часы: шлём всегда, но без звука (disable_notification в _send_with_retry)
 
                     # Send with snooze buttons (NEW)
                     # thread_id осмыслен только для групп (chat_id < 0).
@@ -262,13 +258,6 @@ async def poller(app: Application) -> None:
                             )
                             if _can_escalate:
                                 _next = ts + _ee
-                                try:
-                                    if is_quiet_now(r.user_id):
-                                        _qe = quiet_hours_end_ts(r.user_id)
-                                        if _qe is not None and int(_qe) > ts:
-                                            _next = int(_qe)
-                                except Exception:
-                                    pass
                                 await db.bump_escalation(r.id, next_run_utc_ts=int(_next))
                             else:
                                 await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
