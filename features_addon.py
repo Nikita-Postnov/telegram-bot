@@ -73,7 +73,7 @@ async def cmd_quieton(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if len(args) < 2:
         await update.message.reply_text(
             "Использование: /quieton 23:00 08:00\n"
-            "Напоминания в этот период откладываются до конца тихих часов."
+            "Напоминания в этот период приходят без звука."
         )
         return
     start, end = args[0], args[1]
@@ -85,7 +85,7 @@ async def cmd_quieton(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     _save_quiet(data)
     await update.message.reply_text(
         f"🔕 Тихие часы установлены: {start} — {end}\n"
-        f"Напоминания в этот период будут отложены до {end}."
+        "Напоминания в этот период приходят без звука."
     )
 
 
