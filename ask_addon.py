@@ -139,7 +139,7 @@ async def _ask_ai(prompt: str) -> str:
             from groq import AsyncGroq
             client   = AsyncGroq(api_key=groq_key, timeout=45.0)
             response = await groq_call(client.chat.completions.create, 
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=[
                     {"role": "system", "content": "Ты умный помощник. Отвечай кратко и по делу на русском языке."},
                     {"role": "user",   "content": prompt},

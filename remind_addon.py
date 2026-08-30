@@ -79,7 +79,7 @@ JSON:"""
     try:
         client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip(), timeout=45.0)
         resp = await client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
             messages=[{"role": "user", "content": prompt}],
             max_tokens=150,
             temperature=0,
@@ -295,7 +295,7 @@ async def create_reminder_from_text(application, chat_id, user_id, thread_id, ra
     client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip(), timeout=45.0)
     system = _SYSTEM_PROMPT.format(now=now_local.strftime("%Y-%m-%d %H:%M %A"), tz=str(user_tz))
     response = await client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "system", "content": system}, {"role": "user", "content": raw_text}],
         max_tokens=200, temperature=0)
     raw = response.choices[0].message.content.strip()
@@ -358,7 +358,7 @@ async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip(), timeout=45.0)
         system = _SYSTEM_PROMPT.format(now=now_local.strftime("%Y-%m-%d %H:%M %A"), tz=str(user_tz))
         response = await client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
             messages=[{"role": "system", "content": system}, {"role": "user", "content": raw_text}],
             max_tokens=200, temperature=0)
         raw = response.choices[0].message.content.strip()

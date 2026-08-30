@@ -75,7 +75,7 @@ async def _run_ai(update, command, prompt, max_tokens, header):
     try:
         resp = await asyncio.wait_for(
             groq_call(client.chat.completions.create,
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=[
                     {"role": "system", "content": prompt},
                     {"role": "user", "content": body},

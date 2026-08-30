@@ -171,7 +171,7 @@ async def _ai_call_groq(system: str, user_text: str) -> dict:
     async def _do_call():
         client = AsyncGroq(api_key=_get_groq_key(), timeout=15.0)
         resp = await client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user_text},

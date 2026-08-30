@@ -67,7 +67,7 @@ async def _groq_decide_edit(query: str, reminders: list[dict]) -> Optional[dict]
     user_prompt = f"Каталог:\n{catalogue}\n\nЗапрос: «{query}»"
 
     body = {
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-120b",
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},

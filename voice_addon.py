@@ -301,7 +301,7 @@ async def _ai_response(text: str, context: ContextTypes.DEFAULT_TYPE) -> str:
 
             client = AsyncGroq(api_key=key, timeout=45.0)
             response = await client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=[
                     {"role": "system", "content": "Ты умный и лаконичный помощник. Отвечай кратко и по делу."},
                     {"role": "user", "content": text},
@@ -548,7 +548,7 @@ async def _ai_route_command(text: str):
     )
 
     body = {
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-120b",
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": text},
