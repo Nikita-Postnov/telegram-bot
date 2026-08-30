@@ -59,7 +59,7 @@ async def _classify(text: str) -> dict:
         client = AsyncGroq(api_key=key, timeout=8.0)
         resp = await asyncio.wait_for(
             groq_call(client.chat.completions.create,
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=150,
                 temperature=0.0,

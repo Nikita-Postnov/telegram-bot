@@ -58,7 +58,7 @@ async def _explain_word(word: str) -> dict:
     )
 
     response = await groq_call(client.chat.completions.create, 
-        model="llama-3.3-70b-versatile",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "user", "content": prompt}],
         max_tokens=300,
         temperature=0.3,
@@ -353,7 +353,7 @@ async def cmd_spell(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip(), timeout=45.0)
         response = await groq_call(client.chat.completions.create, 
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
             messages=[{
                 "role": "user",
                 "content": (

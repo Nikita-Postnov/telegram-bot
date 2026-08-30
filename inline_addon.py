@@ -187,7 +187,7 @@ async def _inline_gpt_answer(prompt: str) -> str:
     client = AsyncGroq(api_key=_groq_key_inline(), timeout=45.0)
     resp = await groq_call(
         client.chat.completions.create,
-        model="llama-3.3-70b-versatile",
+        model="openai/gpt-oss-120b",
         messages=[
             {"role": "system", "content": "Ты — полезный AI-ассистент. "
                                           "Отвечай кратко и по делу на русском, без Markdown."},

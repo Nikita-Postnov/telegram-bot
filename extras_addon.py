@@ -175,8 +175,8 @@ async def cmd_youtube(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 # ═══ /debate (multi-model) ═════════════════
 
 # Модели для multi-model дебатов через Groq. Меняй здесь, если каталог Groq поменялся.
-PRO_MODEL     = "llama-3.3-70b-versatile"
-CONTRA_MODEL  = "llama-3.1-8b-instant"
+PRO_MODEL     = "openai/gpt-oss-120b"
+CONTRA_MODEL  = "openai/gpt-oss-20b"
 JUDGE_MODEL   = "qwen/qwen3-32b"
 GROQ_KEY_PATH = Path("/root/telegram_bot/Data/groq_key.txt")
 

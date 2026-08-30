@@ -96,7 +96,7 @@ async def _ai_suggest_tags(text: str) -> list[str]:
         client = AsyncGroq(api_key=key, timeout=10.0)
         resp = await _asyncio.wait_for(
             client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=[
                     {
                         "role": "system",

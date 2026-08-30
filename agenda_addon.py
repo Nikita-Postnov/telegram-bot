@@ -36,7 +36,7 @@ async def answer_agenda(q, tz, db, key):
         client = AsyncGroq(api_key=key, timeout=30.0)
         resp = await groq_call(
             client.chat.completions.create,
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
             messages=[{"role": "system", "content": _SYS},
                       {"role": "user", "content": f"{q}\n\n({label}):\n{ctx}"}],
             max_tokens=800, temperature=0.3)

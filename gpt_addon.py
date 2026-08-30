@@ -32,7 +32,7 @@ _GROQ_KEY_PATH   = Path("/root/telegram_bot/Data/groq_key.txt")
 
 # Модели по умолчанию
 OPENAI_MODEL  = "gpt-4o-mini"
-GROQ_MODEL    = "llama-3.3-70b-versatile"  # бесплатная, очень сильная
+GROQ_MODEL    = "openai/gpt-oss-120b"  # бесплатная, очень сильная
 
 MAX_HISTORY   = 20
 MAX_TOKENS    = 1000
@@ -343,9 +343,9 @@ async def cmd_gpt_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             f"Доступные ключи:\n"
             f"  {groq_key} Groq\n"
             f"  {openai_key} OpenAI\n\n"
-            f"Groq модели: llama-3.3-70b-versatile, llama-3.1-8b-instant, mixtral-8x7b-32768\n"
+            f"Groq модели: openai/gpt-oss-120b, openai/gpt-oss-20b\n"
             f"OpenAI модели: gpt-4o-mini, gpt-4o\n\n"
-            f"Переключить: /gpt_model groq/llama-3.3-70b-versatile"
+            f"Переключить: /gpt_model groq/openai/gpt-oss-120b"
         )
         return
 

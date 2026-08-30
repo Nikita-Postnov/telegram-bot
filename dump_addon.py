@@ -11,7 +11,7 @@ from telegram.ext import ContextTypes, CommandHandler
 logger = logging.getLogger(__name__)
 
 _GROQ_KEY = Path("/root/telegram_bot/Data/groq_key.txt")
-_MODEL = "llama-3.3-70b-versatile"
+_MODEL = "openai/gpt-oss-120b"
 
 _SPLIT_PROMPT = (
     "Ты разбираешь поток мыслей пользователя на отдельные пункты и классифицируешь каждый.\n\n"

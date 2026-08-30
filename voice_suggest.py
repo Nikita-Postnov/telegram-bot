@@ -52,7 +52,7 @@ async def handle_suggest(update, context, text):
             client = AsyncGroq(api_key=key, timeout=20.0)
             resp = await groq_call(
                 client.chat.completions.create,
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=core.build_messages(text),
                 max_tokens=300, temperature=0.2)
             drafts = core.parse_drafts(resp.choices[0].message.content)

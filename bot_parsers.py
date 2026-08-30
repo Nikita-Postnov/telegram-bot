@@ -363,7 +363,7 @@ def _ai_parse_when_and_text(raw, user_tz):
         'Если фраза не похожа на напоминание — верни {"error": "..."}.'
     )
     body = {
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-120b",
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": raw},

@@ -133,7 +133,7 @@ async def _summarize_with_ai(text: str, filename: str, context: ContextTypes.DEF
             from groq import AsyncGroq
             client   = AsyncGroq(api_key=groq_key, timeout=45.0)
             response = await groq_call(client.chat.completions.create, 
-                model="llama-3.3-70b-versatile",
+                model="openai/gpt-oss-120b",
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=_max_tokens,
                 temperature=0.3,
