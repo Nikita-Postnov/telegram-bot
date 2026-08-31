@@ -481,7 +481,7 @@ async def cmd_note_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     note_id  = int(args[0])
     new_text = " ".join(args[1:]).strip()
     notes    = _load()
-    note     = next((n for n in notes if n["id"] == note_id), None)
+    note     = next((n for n in notes if n["id"] == note_id and _owns(n, user_id)), None)
 
     if not note:
         await update.message.reply_text(f"Заметка #{note_id} не найдена.")
@@ -551,8 +551,8 @@ async def cmd_note_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     note_id = int(args[0])
     notes   = _load()
     before  = len(notes)
-    deleted = [n for n in notes if n["id"] == note_id]
-    notes   = [n for n in notes if n["id"] != note_id]
+    deleted = [n for n in notes if n["id"] == note_id and _owns(n, user_id)]
+    notes   = [n for n in notes if not (n["id"] == note_id and _owns(n, user_id))]
 
     if len(notes) == before:
         await update.message.reply_text(f"Заметка #{note_id} не найдена.")
@@ -583,7 +583,7 @@ async def cmd_note_pin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     note_id = int(args[0])
     notes   = _load()
-    note    = next((n for n in notes if n["id"] == note_id), None)
+    note    = next((n for n in notes if n["id"] == note_id and _owns(n, user_id)), None)
 
     if not note:
         await update.message.reply_text(f"Заметка #{note_id} не найдена.")
@@ -601,7 +601,7 @@ async def cmd_note_tags(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not is_allowed(user_id, context.bot_data):
         return
 
-    notes    = _load()
+    notes    = _load_visible(user_id)
     from notes_storage import normalize_tag as _nt
     tag_count: dict[str, int] = {}
     for n in notes:
@@ -674,7 +674,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data.startswith("note_pin:"):
         note_id = int(data.split(":")[1])
         notes   = _load()
-        note    = next((n for n in notes if n["id"] == note_id), None)
+        note    = next((n for n in notes if n["id"] == note_id and _owns(n, update.effective_user.id)), None)
         if not note:
             await q.edit_message_reply_markup(reply_markup=None)
             return
@@ -689,7 +689,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     if data.startswith("note_del:"):
         note_id = int(data.split(":")[1])
-        notes   = [n for n in _load() if n["id"] != note_id]
+        _uid_cb = update.effective_user.id
+        notes   = [n for n in _load() if not (n["id"] == note_id and _owns(n, _uid_cb))]
         _save(notes)
         await q.answer(f"Заметка #{note_id} удалена.", show_alert=False)
         try:
