@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import html
 import traceback
 from order_addon import register as register_order
+import users_registry
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
@@ -183,6 +184,11 @@ def _build_menu_commands(app) -> list:
 
 
 async def post_init(app: Application) -> None:
+    # Реестр пользователей: создаём users.json при первом старте (fail-safe).
+    try:
+        users_registry.migrate_if_needed()
+    except Exception:
+        logging.exception("users_registry migrate failed (non-fatal)")
     db = Db(DB_PATH)
     await db.init()
     app.bot_data["db"] = db
