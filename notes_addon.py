@@ -338,7 +338,7 @@ async def cmd_note_show(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.message.reply_text("Формат: /note_show 5  или  /note_show <текст>")
         return
 
-    notes = _load()
+    notes = _load_visible(update.effective_user.id)
     if args[0].isdigit():
         note_id = int(args[0])
         note = next((n for n in notes if n["id"] == note_id), None)
@@ -402,7 +402,7 @@ async def cmd_note_find(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.message.reply_text("Использование: /note_find текст")
         return
 
-    notes = _load()
+    notes = _load_visible(update.effective_user.id)
     found = []
     found_ids = set()
     # Substring match
@@ -643,7 +643,7 @@ async def cmd_note_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await update.message.reply_text("ID должен быть числом.")
         return
 
-    notes = _load()
+    notes = _load_visible(update.effective_user.id)
     note  = next((n for n in notes if n["id"] == note_id), None)
     if not note:
         await update.message.reply_text(f"Заметка #{note_id} не найдена.")
@@ -706,7 +706,7 @@ PAGE_SIZE = 10
 
 async def _send_notes_page(update, context, page=0, tag_filter=None, edit=False):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-    notes = _load()
+    notes = _load_visible(update.effective_user.id)
     if tag_filter:
         from notes_storage import normalize_tag as _nt
         notes = [n for n in notes if any(_nt(t).casefold() == tag_filter for t in n.get("tags", []))]
@@ -798,7 +798,7 @@ async def cb_note_open(update, context):
     query = update.callback_query
     await query.answer()
     note_id = int(query.data.split(":")[1])
-    notes = _load()
+    notes = _load_visible(update.effective_user.id)
     note = next((n for n in notes if n["id"] == note_id), None)
     if not note:
         await query.message.reply_text(f"Заметка #{note_id} не найдена.")
