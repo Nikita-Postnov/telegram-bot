@@ -60,6 +60,40 @@ def _load() -> list[dict]:
     except Exception:
         return []
 
+# ── Изоляция заметок по владельцу (Этап 2a мультипользователя) ──────────────
+_OWNER_ID_NOTES = 507121583
+
+def _migrate_ownerless_notes() -> None:
+    """Разовая миграция: заметки без user_id получают owner. После неё
+    каждая заметка имеет владельца, «ничьих» нет — фильтр однозначен."""
+    notes = _load()
+    changed = False
+    for n in notes:
+        if n.get("user_id") is None:
+            n["user_id"] = _OWNER_ID_NOTES
+            changed = True
+    if changed:
+        _save(notes)
+
+def _owns(note: dict, uid) -> bool:
+    """Принадлежит ли заметка пользователю uid."""
+    try:
+        return int(note.get("user_id")) == int(uid)
+    except Exception:
+        return False
+
+def _load_visible(uid, show_all: bool = False) -> list[dict]:
+    """Заметки, видимые пользователю uid. show_all=True (только owner) —
+    все заметки. Fail-closed: при сбое uid возвращаем пусто."""
+    notes = _load()
+    if show_all:
+        return notes
+    try:
+        u = int(uid)
+    except Exception:
+        return []
+    return [n for n in notes if _owns(n, u)]
+
 
 def _save(notes: list[dict]) -> None:
     from notes_storage import _normalize_user_id, save_notes as _atomic_save
