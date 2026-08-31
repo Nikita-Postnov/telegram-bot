@@ -327,6 +327,24 @@ async def cmd_notes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _send_notes_page(update, context, page=0, tag_filter=tag_filter)
 
 
+async def cmd_all_notes(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/all_notes [#тег] — ВСЕ заметки всех (только owner/супер-админ)."""
+    user_id = update.effective_user.id
+    try:
+        import users_registry as _ur
+        _is_owner = _ur.is_owner(user_id)
+    except Exception:
+        _is_owner = (int(user_id) == 507121583)
+    if not _is_owner:
+        return  # молча (не owner — команды как будто нет)
+    args = context.args or []
+    tag_filter = None
+    if args and args[0].startswith("#"):
+        from notes_storage import normalize_tag as _nt
+        tag_filter = _nt(args[0][1:]).casefold()
+    await _send_notes_page(update, context, page=0, tag_filter=tag_filter, show_all=True)
+
+
 async def cmd_note_show(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/note_show ID или текст — показать заметку."""
     user_id = update.effective_user.id
@@ -705,9 +723,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 PAGE_SIZE = 10
 
-async def _send_notes_page(update, context, page=0, tag_filter=None, edit=False):
+async def _send_notes_page(update, context, page=0, tag_filter=None, edit=False, show_all=False):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-    notes = _load_visible(update.effective_user.id)
+    notes = _load_visible(update.effective_user.id, show_all=show_all)
     if tag_filter:
         from notes_storage import normalize_tag as _nt
         notes = [n for n in notes if any(_nt(t).casefold() == tag_filter for t in n.get("tags", []))]
@@ -965,6 +983,7 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_note_open, pattern=r"^note_open:"), group=-1)
     app.add_handler(CommandHandler("note",       cmd_note))
     app.add_handler(CommandHandler("notes",      cmd_notes))
+    app.add_handler(CommandHandler("all_notes",  cmd_all_notes))
     app.add_handler(CommandHandler("note_show",  cmd_note_show))
     app.add_handler(CommandHandler("note_find",  cmd_note_find))
     app.add_handler(CommandHandler("note_edit",  cmd_note_edit))
