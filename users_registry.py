@@ -24,7 +24,7 @@ _LEGACY_GUEST_ID = 993665110
 # ── ПРЕДОХРАНИТЕЛЬ изоляции ──────────────────────────────────────────────────
 # False -> is_registered_active пускает только owner + legacy guest.
 # Переключить на True ТОЛЬКО когда изоляция чтения (Этап 2) готова и протестирована.
-_ISOLATION_READY = False
+_ISOLATION_READY = True
 
 
 def _now() -> str:
