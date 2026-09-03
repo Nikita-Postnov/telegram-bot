@@ -61,18 +61,31 @@ async def _classify(text: str) -> dict:
             groq_call(client.chat.completions.create,
                 model="openai/gpt-oss-120b",
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=150,
+                max_tokens=800,
                 temperature=0.0,
             ),
             timeout=10.0,
         )
-        raw = resp.choices[0].message.content.strip()
-        # Пытаемся распарсить JSON
-        raw = raw.strip("`").strip()
-        if raw.startswith("json"):
-            raw = raw[4:].strip()
-        result = json.loads(raw)
-        if result.get("type") in ("note", "reminder", "todo"):
+        raw = (resp.choices[0].message.content or "").strip()
+        import re as _re
+        # gpt-oss (reasoning) может вернуть текст+JSON или ```json обёртку — вытаскиваем последний {...}
+        _cands = _re.findall(r"\{[^{}]*\}", raw, _re.S)
+        result = None
+        for _c in reversed(_cands):
+            try:
+                result = json.loads(_c)
+                break
+            except Exception:
+                continue
+        # запасной вариант: по ключевым словам в тексте
+        if result is None:
+            _low = raw.lower()
+            for _t in ("reminder", "todo", "note"):
+                if _t in _low:
+                    result = {"type": _t, "text": text}
+                    break
+        if result and result.get("type") in ("note", "reminder", "todo"):
+            result.setdefault("text", text)
             return result
     except Exception as e:
         logger.debug("classify error: %r", e)
