@@ -263,6 +263,15 @@ def is_allowed(user_id: int, bot_data: dict) -> bool:
     if uid == _OWNER_ID:
         return True
 
+    # Реестр: пускаем зарегистрированных активных (предохранитель _ISOLATION_READY
+    # внутри держит owner+legacy). Fallback на старый txt при сбое.
+    try:
+        import users_registry as _ur
+        if _ur.is_registered_active(uid):
+            return True
+    except Exception:
+        pass
+
     allowed = bot_data.get("gpt_allowed_user_id")
     if allowed is None:
         try:
