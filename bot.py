@@ -24,6 +24,7 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -181,6 +182,20 @@ def _build_menu_commands(app) -> list:
         _c = next((x for x in out if x.command == _name), None)
         _short.append(_c if _c is not None else BotCommand(_name, _fb))
     return _short or out
+
+
+async def _capture_chat(update, context) -> None:
+    """Автозаполнение chat_id в реестре при первом сообщении пользователя.
+    Не блокирует обработку (group=-2, только пишет chat_id мимоходом)."""
+    try:
+        u = update.effective_user
+        c = update.effective_chat
+        if u and c:
+            import users_registry as _ur
+            if _ur.is_registered(u.id) and _ur.user_chat(u.id) is None:
+                _ur.set_user_chat(u.id, c.id)
+    except Exception:
+        pass
 
 
 async def post_init(app: Application) -> None:
@@ -414,6 +429,7 @@ def build_app(token: str) -> Application:
         .get_updates_proxy(PROXY_URL)
         .build()
     )
+    app.add_handler(TypeHandler(Update, _capture_chat), group=-2)
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CallbackQueryHandler(cb_help_page, pattern=r"^help_page:"), group=-1)
