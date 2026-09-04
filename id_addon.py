@@ -35,6 +35,22 @@ async def cmd_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await msg.reply_text("\n".join(lines), parse_mode="Markdown")
     log.info("id requested by user=%s chat=%s", user.id,
              getattr(chat, "id", None))
+    # Уведомить owner (кто запросил id) — в личку с ботом.
+    _OWNER = 507121583
+    if user.id != _OWNER:
+        try:
+            _uname = f"@{user.username}" if user.username else "без username"
+            _name = " ".join(filter(None, [user.first_name, user.last_name])) or "?"
+            await context.bot.send_message(
+                chat_id=_OWNER,
+                text=(f"👤 Пользователь запросил /id:\n"
+                      f"Имя: {_name}\n"
+                      f"Username: {_uname}\n"
+                      f"ID: `{user.id}`"),
+                parse_mode="Markdown",
+            )
+        except Exception as _e:
+            log.warning("notify owner about /id failed: %r", _e)
 
 
 def register(app: Application) -> None:
