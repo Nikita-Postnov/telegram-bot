@@ -46,8 +46,7 @@ async def cmd_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 text=(f"👤 Пользователь запросил /id:\n"
                       f"Имя: {_name}\n"
                       f"Username: {_uname}\n"
-                      f"ID: `{user.id}`"),
-                parse_mode="Markdown",
+                      f"ID: {user.id}"),
             )
         except Exception as _e:
             log.warning("notify owner about /id failed: %r", _e)
