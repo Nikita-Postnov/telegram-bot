@@ -39,14 +39,16 @@ async def cmd_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     _OWNER = 507121583
     if user.id != _OWNER:
         try:
+            import html as _html
             _uname = f"@{user.username}" if user.username else "без username"
             _name = " ".join(filter(None, [user.first_name, user.last_name])) or "?"
             await context.bot.send_message(
                 chat_id=_OWNER,
                 text=(f"👤 Пользователь запросил /id:\n"
-                      f"Имя: {_name}\n"
-                      f"Username: {_uname}\n"
-                      f"ID: {user.id}"),
+                      f"Имя: {_html.escape(_name)}\n"
+                      f"Username: {_html.escape(_uname)}\n"
+                      f"ID: <code>{user.id}</code>"),
+                parse_mode="HTML",
             )
         except Exception as _e:
             log.warning("notify owner about /id failed: %r", _e)
