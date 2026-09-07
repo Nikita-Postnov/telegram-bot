@@ -282,9 +282,43 @@ async def post_init(app: Application) -> None:
                 return _aiohttp_web.json_response(
                     {"status": "error", "error": str(_e)[:200]}, status=500)
 
+        async def _doctor_fix_handler(request):
+            """Doctor из Mini App: проверка целостности + починка. Возвращает JSON-отчёт."""
+            try:
+                import doctor_addon as _doc
+                import doctor_core as _dcore
+                import time as _t
+                _db = app.bot_data.get("db")
+                if _db is None:
+                    return _aiohttp_web.json_response(
+                        {"ok": False, "error": "no_db"}, status=503)
+                try:
+                    _rows = await _db.fetch_all_reminders_raw()
+                    _fts = await _db.fetch_fts_reminder_ids()
+                    _geo = await _db.fetch_geocode_kinds()
+                except Exception as _e:
+                    _rows, _fts, _geo = [], set(), set()
+                _ids = {r.get("id") for r in _rows if r.get("id") is not None}
+                _now = int(_t.time())
+                _sections = await _asyncio_h.to_thread(
+                    _doc._run_checks_sync, _rows, _ids, _fts, _geo, _now)
+                _report = _dcore.format_report(_sections)
+                _ft = await _asyncio_h.to_thread(_doc._fix_tags_sync)
+                _fu = await _asyncio_h.to_thread(_doc._fix_notes_user_sync)
+                _fd = await _asyncio_h.to_thread(_doc._fix_todos_shape_sync)
+                return _aiohttp_web.json_response({
+                    "ok": True,
+                    "report": _report,
+                    "fixed": {"tags": _ft, "notes_user": _fu, "todos_shape": _fd},
+                })
+            except Exception as _e:
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": str(_e)[:300]}, status=500)
+
         _health_app = _aiohttp_web.Application()
         _health_app.router.add_get("/healthz", _health_handler)
         _health_app.router.add_post("/wake", _wake_handler)
+        _health_app.router.add_post("/doctor_fix", _doctor_fix_handler)
         _health_runner = _aiohttp_web.AppRunner(_health_app)
         await _health_runner.setup()
         _health_site = _aiohttp_web.TCPSite(_health_runner, "127.0.0.1", 9102)
