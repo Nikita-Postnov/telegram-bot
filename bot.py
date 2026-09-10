@@ -315,10 +315,40 @@ async def post_init(app: Application) -> None:
                 return _aiohttp_web.json_response(
                     {"ok": False, "error": str(_e)[:300]}, status=500)
 
+        async def _notify_dm_handler(request):
+            """Оповещение о входящем ЛС от userbot: пишет в топик owner."""
+            try:
+                _data = await request.json()
+            except Exception:
+                _data = {}
+            _name = str(_data.get("name", "?"))[:128]
+            _preview = str(_data.get("preview", ""))[:300]
+            import html as _html_dm
+            _txt = (
+                "\U0001F4E8 <b>Новое личное сообщение в Telegram</b>\n"
+                "\u041e\u0442: " + _html_dm.escape(_name) + "\n"
+                + _html_dm.escape(_preview)
+            )
+            try:
+                await app.bot.send_message(
+                    chat_id=-1003710661511,
+                    message_thread_id=837,
+                    text=_txt,
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
+                return _aiohttp_web.json_response({"ok": True})
+            except Exception as _e:
+                import logging as _lg_dm
+                _lg_dm.warning("notify_dm send failed: %r", _e)
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": str(_e)[:200]}, status=500)
+
         _health_app = _aiohttp_web.Application()
         _health_app.router.add_get("/healthz", _health_handler)
         _health_app.router.add_post("/wake", _wake_handler)
         _health_app.router.add_post("/doctor_fix", _doctor_fix_handler)
+        _health_app.router.add_post("/notify_dm", _notify_dm_handler)
         _health_runner = _aiohttp_web.AppRunner(_health_app)
         await _health_runner.setup()
         _health_site = _aiohttp_web.TCPSite(_health_runner, "127.0.0.1", 9102)
