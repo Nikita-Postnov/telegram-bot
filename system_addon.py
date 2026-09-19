@@ -479,6 +479,22 @@ async def cmd_timer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
     log.info("timer | id=%s user=%s minutes=%s", rid, user_id, total_minutes)
 
+def _sysnotify_backup_hm():
+    """Время автобэкапа (h, m) из Data/sysnotify_config.json.
+    FAIL-SAFE: при любой ошибке/отсутствии файла -> 03:00, чтобы бэкап не пропал."""
+    try:
+        import json as _json
+        from pathlib import Path as _Path
+        _d = _json.loads((_Path("/root/telegram_bot/Data/sysnotify_config.json")).read_text(encoding="utf-8"))
+        _b = _d.get("backup") or {}
+        _h = int(_b.get("h", 3)); _m = int(_b.get("m", 0))
+        if 0 <= _h < 24 and 0 <= _m < 60:
+            return _h, _m
+    except Exception:
+        pass
+    return 3, 0
+
+
 async def _auto_backup_loop(app) -> None:
     """Ежедневный автобэкап БД в 03:00."""
     import asyncio
@@ -493,7 +509,8 @@ async def _auto_backup_loop(app) -> None:
     while True:
         now   = datetime.now(tz=tz)
         # Следующие 03:00
-        next_run = now.replace(hour=3, minute=0, second=0, microsecond=0)
+        _bh, _bm = _sysnotify_backup_hm()
+        next_run = now.replace(hour=_bh, minute=_bm, second=0, microsecond=0)
         if next_run <= now:
             from datetime import timedelta
             next_run += timedelta(days=1)
