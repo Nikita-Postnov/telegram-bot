@@ -332,7 +332,7 @@ async def post_init(app: Application) -> None:
             try:
                 await app.bot.send_message(
                     chat_id=-1003710661511,
-                    message_thread_id=837,
+                    message_thread_id=14204,
                     text=_txt,
                     parse_mode="HTML",
                     disable_web_page_preview=True,
