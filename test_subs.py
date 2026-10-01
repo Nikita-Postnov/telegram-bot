@@ -15,7 +15,7 @@ import pytest
 
 sys.path.insert(0, "/root/telegram_bot")
 
-import subs_addon as S
+import subs_core as S
 
 
 # ── даты ──────────────────────────────────────────────────────────────
@@ -238,4 +238,26 @@ class TestCollectDue:
         assert S.collect_due(self._utc(2026, 10, 1, 12)) == []
 
     def test_dest(self):
-        assert S._dest(S.OWNER_ID) == (S.OWNER_CHAT, S.OWNER_THREAD)
+        import subs_addon as AD
+        assert AD._dest(AD.OWNER_ID) == (AD.OWNER_CHAT, AD.OWNER_THREAD)
+
+
+class TestPublic:
+    def test_to_public_fields(self, db):
+        sid = S.db_add(A, _sub(amount=1200, period="year", anchor_day=3, anchor_month=10), TODAY)
+        pub = S.to_public(S.db_get(A, sid), TODAY)
+        assert pub["days_left"] == 2 and pub["monthly"] == 100
+        assert pub["amount_label"] == "1 200 ₽" and pub["period_label"] == "в год"
+        assert "uid" not in pub and "remind_state" not in pub
+
+
+def test_core_has_no_bot_imports():
+    import ast, pathlib
+    tree = ast.parse(pathlib.Path(S.__file__).read_text(encoding="utf-8"))
+    mods = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            mods |= {a.name.split(".")[0] for a in n.names}
+        elif isinstance(n, ast.ImportFrom) and n.module:
+            mods.add(n.module.split(".")[0])
+    assert not mods & {"telegram", "config", "groq", "net_utils", "db"}, mods
