@@ -369,6 +369,38 @@ def mark_paid(uid: int, sid: int, today: date) -> Optional[date]:
     return nxt
 
 
+UPCOMING_DAYS = 30
+
+
+def upcoming(subs: list[dict], today: date, days: int = UPCOMING_DAYS) -> dict:
+    """Реальные списания в ближайшие `days` дней (без усреднения по месяцам).
+
+    Возвращает {"total": {валюта: сумма}, "count": N, "next": sub|None}.
+    next — активная подписка с самой ранней датой списания.
+    """
+    end = today + timedelta(days=days)
+    total: dict[str, float] = {}
+    count = 0
+    nxt = None
+    for s in subs:
+        if s["status"] != "active":
+            continue
+        d = date.fromisoformat(s["next_charge"])
+        if nxt is None or d < date.fromisoformat(nxt["next_charge"]):
+            nxt = s
+        guard = 0
+        while today <= d <= end and guard < 400:
+            total[s["currency"]] = total.get(s["currency"], 0.0) + s["amount"]
+            count += 1
+            d = advance(d, s["period"], s["anchor_day"], s["anchor_month"])
+            guard += 1
+    return {"total": total, "count": count, "next": nxt}
+
+
+def fmt_totals(tot: dict) -> str:
+    return " + ".join(fmt_money(v, k) for k, v in sorted(tot.items())) if tot else "0 ₽"
+
+
 def monthly_totals(subs: list[dict]) -> dict:
     tot: dict[str, float] = {}
     for s in subs:
@@ -431,9 +463,12 @@ def render_list(subs: list[dict], today: date) -> str:
         lines.append(f"{i}. {mark}<b>{_esc(s['name'])}</b> — "
                      f"{fmt_money(s['amount'], s['currency'])} {period_label(s['period'])}, "
                      f"{fmt_date(date.fromisoformat(s['next_charge']), today)}")
-    tot = monthly_totals(subs)
-    if tot:
-        lines += ["", "Итого в месяц: " + " + ".join(fmt_money(v, k) for k, v in sorted(tot.items()))]
+    up = upcoming(subs, today)
+    if up["next"]:
+        n = up["next"]
+        lines += ["", f"Ближайшее: <b>{_esc(n['name'])}</b> — {fmt_money(n['amount'], n['currency'])}, "
+                      f"{fmt_date(date.fromisoformat(n['next_charge']), today)}"]
+        lines.append(f"За {UPCOMING_DAYS} дней спишется: {fmt_totals(up['total'])}")
     return "\n".join(lines)
 
 
@@ -465,7 +500,6 @@ def to_public(s: dict, today: date) -> dict:
         "next_label": fmt_date(d, today),
         "period_label": period_label(s["period"]),
         "amount_label": fmt_money(s["amount"], s["currency"]),
-        "monthly": round(monthly_equivalent(s["amount"], s["period"]), 2),
     }
 
 

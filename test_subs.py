@@ -246,7 +246,7 @@ class TestPublic:
     def test_to_public_fields(self, db):
         sid = S.db_add(A, _sub(amount=1200, period="year", anchor_day=3, anchor_month=10), TODAY)
         pub = S.to_public(S.db_get(A, sid), TODAY)
-        assert pub["days_left"] == 2 and pub["monthly"] == 100
+        assert pub["days_left"] == 2 and "monthly" not in pub
         assert pub["amount_label"] == "1 200 ₽" and pub["period_label"] == "в год"
         assert "uid" not in pub and "remind_state" not in pub
 
@@ -315,3 +315,46 @@ class TestPaidUntil:
     def test_card_says_paid_until(self):
         d = S.parse_sub_text("icloud 1490 в год оплачено до 12.03.2028", self.T)
         assert "Оплачено до: 12 мар 2028" in S.render_card(d, self.T)
+
+
+# ── сводка без «в месяц» ─────────────────────────────────────────────
+
+class TestUpcoming:
+    T = date(2026, 10, 1)
+
+    def _s(self, **kw):
+        d = dict(name="X", amount=100.0, currency="RUB", period="month", anchor_day=1,
+                 anchor_month=None, next_charge="2026-10-05", status="active")
+        d.update(kw)
+        return d
+
+    def test_real_charges_only(self):
+        subs = [
+            self._s(name="Плюс", amount=399, next_charge="2026-10-15", anchor_day=15),
+            self._s(name="iCloud", amount=1490, period="year", next_charge="2027-03-12",
+                    anchor_day=12, anchor_month=3),          # за 30 дней не спишется
+            self._s(name="Кофе", amount=300, period="week", next_charge="2026-10-02"),
+            self._s(name="Пауза", amount=999, status="paused", next_charge="2026-10-03"),
+        ]
+        up = S.upcoming(subs, self.T)
+        # кофе: 2, 9, 16, 23, 30 окт = 5×300; плюс 399; годовая не входит
+        assert up["total"] == {"RUB": 399 + 1500}
+        assert up["count"] == 6
+        assert up["next"]["name"] == "Кофе"
+
+    def test_currencies_separate(self):
+        subs = [self._s(amount=5, currency="USD"), self._s(amount=100)]
+        assert S.upcoming(subs, self.T)["total"] == {"USD": 5, "RUB": 100}
+
+    def test_empty(self):
+        up = S.upcoming([], self.T)
+        assert up == {"total": {}, "count": 0, "next": None}
+        assert S.fmt_totals({}) == "0 ₽"
+
+    def test_bot_list_has_no_monthly(self):
+        subs = [self._s(name="iCloud", amount=1490, period="year", next_charge="2027-03-12",
+                        anchor_day=12, anchor_month=3, id=1, remind_before=2)]
+        txt = S.render_list(subs, self.T)
+        assert "в месяц" not in txt.replace("1 490 ₽ в год", "")
+        assert "Ближайшее: <b>iCloud</b> — 1 490 ₽, 12 мар 2027" in txt
+        assert "За 30 дней спишется: 0 ₽" in txt
