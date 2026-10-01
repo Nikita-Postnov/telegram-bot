@@ -349,6 +349,12 @@ async def post_init(app: Application) -> None:
         _health_app.router.add_post("/wake", _wake_handler)
         _health_app.router.add_post("/doctor_fix", _doctor_fix_handler)
         _health_app.router.add_post("/notify_dm", _notify_dm_handler)
+        try:
+            import recall_addon as _recall
+            _health_app.router.add_post("/recall", _recall.http_handler(app))
+        except Exception as _re:
+            import logging as _lg_rc
+            _lg_rc.warning("recall http route failed: %r", _re)
         _health_runner = _aiohttp_web.AppRunner(_health_app)
         await _health_runner.setup()
         _health_site = _aiohttp_web.TCPSite(_health_runner, "127.0.0.1", 9102)
@@ -638,6 +644,8 @@ def build_app(token: str) -> Application:
     shared_addon.register(app)
     import watch_addon
     watch_addon.register(app)
+    import recall_addon
+    recall_addon.register(app)
     import watchdog_addon
     watchdog_addon.register(app)
     app.add_error_handler(on_error)
