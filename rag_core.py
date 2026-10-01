@@ -127,6 +127,55 @@ def _ts_label(ts) -> str:
         return ""
 
 
+_REPEAT = {"once": "", "every": "повторяется", "weekdays": "по будням", "weekly": "каждую неделю",
+           "monthly": "каждый месяц", "yearly": "каждый год", "multi_weekly": "по дням недели",
+           "cron": "по расписанию", "geo": "по месту"}
+_WD = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+
+
+def _user_tz(c, uid):
+    from zoneinfo import ZoneInfo
+    try:
+        r = c.execute("SELECT timezone FROM user_settings WHERE user_id=?", (uid,)).fetchone()
+        return ZoneInfo(r[0]) if r and r[0] else ZoneInfo("Europe/Moscow")
+    except Exception:
+        return ZoneInfo("Europe/Moscow")
+
+
+def _every_label(sec) -> str:
+    try:
+        sec = int(sec)
+    except Exception:
+        return "повторяется"
+    if sec % 86400 == 0:
+        return f"каждые {sec // 86400} дн."
+    if sec % 3600 == 0:
+        return f"каждые {sec // 3600} ч"
+    return f"каждые {max(1, sec // 60)} мин"
+
+
+def describe_reminder(text, kind, next_ts, interval, enabled, tz) -> tuple[str, str]:
+    """→ (текст для поиска и ИИ, дата для подписи). «Когда» — по поясу пользователя."""
+    from datetime import datetime
+    when = ""
+    date = ""
+    if kind == "geo":
+        when = "по месту (геонапоминание)"
+    elif next_ts:
+        dt = datetime.fromtimestamp(int(next_ts), tz)
+        date = dt.strftime("%d.%m.%Y")
+        when = f"{date} в {dt.strftime('%H:%M')} ({_WD[dt.weekday()]})"
+    rep = _every_label(interval) if kind == "every" else _REPEAT.get(kind or "", "")
+    parts = [f"Напоминание: {text}."]
+    if when:
+        parts.append(("Следующий раз: " if rep else "Когда: ") + when + ".")
+    if rep and kind != "geo":
+        parts.append(f"Повтор: {rep}.")
+    if enabled == 2:
+        parts.append("Сейчас на паузе.")
+    return " ".join(parts), date
+
+
 def collect(uid: int) -> list[dict]:
     """[{id, kind, title, text, date}] — только записи uid."""
     uid = int(uid)
@@ -187,9 +236,14 @@ def collect(uid: int) -> list[dict]:
     try:
         with sqlite3.connect(str(DB_PATH), timeout=10) as c:
             c.execute("PRAGMA busy_timeout=10000;")
-            for rid, text, en in c.execute(
-                    "SELECT id, text, enabled FROM reminders WHERE user_id=? AND enabled IN (1,2)", (uid,)):
-                add(f"rem:{rid}", "rem", text)
+            tz = _user_tz(c, uid)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(reminders)")}
+            sel = ", ".join(x if x in cols else f"NULL AS {x}"
+                            for x in ("kind", "next_run_utc_ts", "interval_seconds"))
+            for rid, text, en, kind, nts, ivl in c.execute(
+                    f"SELECT id, text, enabled, {sel} FROM reminders WHERE user_id=? AND enabled IN (1,2)", (uid,)):
+                body, date = describe_reminder(text, kind, nts, ivl, en, tz)
+                add(f"rem:{rid}", "rem", body, title=text[:60], date=date)
             try:
                 for sid, name, amount, cur, period, nxt in c.execute(
                         "SELECT id,name,amount,currency,period,next_charge FROM subscriptions "
