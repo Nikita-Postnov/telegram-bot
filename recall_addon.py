@@ -98,10 +98,12 @@ async def answer(uid: int, question: str, ai=None) -> dict:
         text = R.clean_answer(raw, len(hits))
         if not text:
             raise ValueError("пустой ответ")
-        return {"answer": text, "sources": R.sources(hits), "ai": True, "found": len(hits)}
+        # под ответом — только то, на что ИИ сослался; без ссылок — ничего (иначе мусор)
+        return {"answer": text, "sources": R.sources(hits, R.cited(text)), "ai": True, "found": len(hits)}
     except Exception as e:
         log.warning("recall: ИИ недоступен (%s) — отдаю фрагменты", type(e).__name__)
-        return {"answer": R.fallback_text(hits), "sources": R.sources(hits), "ai": False, "found": len(hits)}
+        return {"answer": R.fallback_text(hits), "sources": R.sources(hits[:R.FALLBACK_SHOW]), "ai": False,
+                "found": len(hits)}
 
 
 def _esc(s) -> str:

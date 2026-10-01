@@ -20,11 +20,25 @@ import rag_core as R
 O, M = 507121583, 993665110
 
 
+def _snowball():
+    """Как на сервере: Snowball, если nltk есть; иначе лёгкий стеммер."""
+    try:
+        import lemma_utils as L
+        if L._get_stemmer() is not None:
+            return lambda w: L.stem_word(w.replace("ё", "е"))
+    except Exception:
+        pass
+    return R.light_stem
+
+
+_STEMMER = _snowball()
+
+
 @pytest.fixture
 def data(tmp_path, monkeypatch):
     monkeypatch.setattr(R, "DATA_DIR", tmp_path)
     monkeypatch.setattr(R, "DB_PATH", tmp_path / "reminders.db")
-    monkeypatch.setattr(R, "STEM", R.light_stem)
+    monkeypatch.setattr(R, "STEM", _STEMMER)
     (tmp_path / "notes.json").write_text(json.dumps([
         {"id": 1, "text": "AdGuard отдаёт 403 от Groq — помогла смена локации на Нидерланды", "tags": ["vps"],
          "created_at": "2026-09-27 12:00"},                                        # без user_id → владелец
@@ -325,3 +339,74 @@ def test_recall_key_matches_dashboard_formula(tmp_path, monkeypatch):
     assert A.recall_key() == hmac.new(b"123:abc", b"recall-v1", hashlib.sha256).hexdigest()
     (tmp_path / "bot_token.txt").unlink()
     assert A.recall_key() == ""            # нет токена — нет ключа, хендлер отвечает 403
+
+
+# ── качество: случай «Что купить по общим спискам?» ────────────────────
+
+@pytest.fixture
+def messy(data):
+    notes = json.loads((data / "notes.json").read_text(encoding="utf-8"))
+    notes += [
+        {"id": 20, "user_id": O, "text": ("Бэкап: что должен быть в списке — " + "расшифровать бэкап при катастрофе. " * 30)},
+        {"id": 21, "user_id": O, "text": "+7 (999) 123-45-67 <b>Текст</b> <script>alert(1)</script> ' OR '1'='1"},
+    ]
+    (data / "notes.json").write_text(json.dumps(notes, ensure_ascii=False), encoding="utf-8")
+    (data / "checklists.json").write_text(json.dumps({str(O): {"ПН/СР/ПТ": [
+        {"t": "Отжимания", "d": False}, {"t": "Подъём гантелей на бицепс", "d": False}]}}, ensure_ascii=False),
+        encoding="utf-8")
+    with sqlite3.connect(str(data / "reminders.db")) as c:
+        c.execute("INSERT INTO reminders VALUES (13, ?, ?, 'Заехать на маркетплейс', 1)", (O, O))
+    (data / "shopping.json").write_text(json.dumps([
+        {"id": 1, "text": "молоко", "done": False, "user_id": O},
+        {"id": 2, "text": "батарейки АА", "done": False},                     # ничей → владельца
+        {"id": 3, "text": "кофе", "done": True, "user_id": O},
+        {"id": 4, "text": "мамин кефир", "done": False, "user_id": M},
+    ], ensure_ascii=False), encoding="utf-8")
+    return data
+
+
+def test_shop_list_in_corpus_and_isolated(messy):
+    mine = [d for d in R.collect(O) if d["kind"] == "shop"]
+    assert len(mine) == 1 and "молоко" in mine[0]["text"] and "батарейки" in mine[0]["text"]
+    assert "Уже куплено: кофе" in mine[0]["text"] and "кефир" not in mine[0]["text"]
+    m = [d for d in R.collect(M) if d["kind"] == "shop"]
+    assert len(m) == 1 and "кефир" in m[0]["text"] and "молоко" not in m[0]["text"]
+
+
+def test_what_to_buy_finds_lists_first(messy):
+    hits = R.search(O, "Что купить по общим спискам?")
+    top = [h["src"] for h in hits[:2]]
+    assert "shop:list" in top and any(s.startswith("shared:") for s in top), top
+    shared = next(h for h in hits if h["src"].startswith("shared:"))
+    assert "что купить" in shared["text"] and "молоко" in shared["text"]
+
+
+def test_chunks_respect_words():
+    text = " ".join(f"слово{i}" for i in range(400))
+    ch = R.chunks(text)
+    assert len(ch) > 1
+    words = set(text.split())
+    for c in ch:
+        assert c.split()[0] in words and c.split()[-1] in words      # ни один кусок не режет слово
+    assert all(len(c) <= R.CHUNK for c in ch)
+
+
+def test_only_cited_sources_shown(A, messy):
+    async def ai(msgs):
+        return "Купить молоко и батарейки АА [1]."
+    res = _run(A.answer(O, "Что купить по спискам?", ai=ai))
+    assert [s["n"] for s in res["sources"]] == [1] and res["found"] > 1     # нашлось много, показан только [1]
+
+
+def test_no_citations_no_sources(A, messy):
+    async def ai(msgs):
+        return "В записях этого нет."
+    res = _run(A.answer(O, "Что купить?", ai=ai))
+    assert res["ai"] and res["sources"] == []
+
+
+def test_fallback_limited(A, messy):
+    async def ai(msgs):
+        raise TimeoutError()
+    res = _run(A.answer(O, "бэкап сервер список купить маркетплейс", ai=ai))
+    assert len(res["sources"]) <= R.FALLBACK_SHOW and res["answer"].count("\n[") <= R.FALLBACK_SHOW
