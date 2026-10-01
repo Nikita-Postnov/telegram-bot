@@ -410,3 +410,57 @@ def test_fallback_limited(A, messy):
         raise TimeoutError()
     res = _run(A.answer(O, "бэкап сервер список купить маркетплейс", ai=ai))
     assert len(res["sources"]) <= R.FALLBACK_SHOW and res["answer"].count("\n[") <= R.FALLBACK_SHOW
+
+
+# ── «когда у меня …»: время напоминаний ──────────────────────────────
+
+@pytest.fixture
+def rems(tmp_path, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    monkeypatch.setattr(R, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(R, "DB_PATH", tmp_path / "reminders.db")
+    monkeypatch.setattr(R, "STEM", _STEMMER)
+    (tmp_path / "notes.json").write_text(json.dumps([
+        {"id": 2, "user_id": O, "text": "касяня #Папа #Слово"},
+        {"id": 3, "user_id": O, "text": "Соня: орхидеи. Васильев Константин Владимирович (21.09) — папа."}],
+        ensure_ascii=False), encoding="utf-8")
+    sun19 = int(datetime(2026, 10, 4, 19, 0, tzinfo=ZoneInfo("Europe/Moscow")).timestamp())
+    with sqlite3.connect(str(tmp_path / "reminders.db")) as c:
+        c.execute("CREATE TABLE reminders (id INTEGER PRIMARY KEY, chat_id INTEGER, user_id INTEGER, text TEXT, "
+                  "kind TEXT, interval_seconds INTEGER, weekday_time_hhmm TEXT, next_run_utc_ts INTEGER, enabled INTEGER)")
+        c.execute("CREATE TABLE user_settings (user_id INTEGER PRIMARY KEY, timezone TEXT)")
+        c.execute("INSERT INTO user_settings VALUES (?, 'America/Argentina/Buenos_Aires')", (M,))
+        c.executemany("INSERT INTO reminders VALUES (?,?,?,?,?,?,?,?,?)", [
+            (1, O, O, "Созвон с папой", "weekly", None, "6|19:00", sun19, 1),
+            (2, O, O, "Собираться, автобус в 6:39", "once", None, None, sun19 + 86400 * 2 - 45060, 1),
+            (3, O, O, "Пить воду", "every", 7200, None, sun19, 2),
+            (4, M, M, "Созвон с сыном", "weekly", None, None, sun19, 1),
+        ])
+    return tmp_path
+
+
+def test_reminder_text_has_when(rems):
+    docs = {d["src"]: d for d in R.collect(O)}
+    t = docs["rem:1"]["text"]
+    assert "Созвон с папой" in t and "Следующий раз: 04.10.2026 в 19:00 (вс)" in t and "каждую неделю" in t
+    assert docs["rem:1"]["date"] == "04.10.2026" and docs["rem:1"]["title"] == "Созвон с папой"
+    assert "Когда:" in docs["rem:2"]["text"] and "Повтор" not in docs["rem:2"]["text"]
+    assert "каждые 2 ч" in docs["rem:3"]["text"] and "на паузе" in docs["rem:3"]["text"]
+
+
+def test_reminder_time_in_users_tz(rems):
+    t = {d["src"]: d for d in R.collect(M)}["rem:4"]["text"]
+    assert "04.10.2026 в 13:00" in t                  # 19:00 МСК = 13:00 в Буэнос-Айресе
+
+
+def test_when_question_finds_reminder_first(rems):
+    hits = R.search(O, "когда у меня созвон с папой?")
+    assert hits[0]["src"] == "rem:1"
+    msgs = R.build_prompt("когда у меня созвон с папой?", hits)
+    assert "04.10.2026 в 19:00" in msgs[1]["content"]
+
+
+def test_old_schema_without_kind(data):
+    t = {d["src"]: d for d in R.collect(O)}["rem:10"]["text"]
+    assert t.startswith("Напоминание: Продлить домен")       # старая схема без kind/next_run — не падает
