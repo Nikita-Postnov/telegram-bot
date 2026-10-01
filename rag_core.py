@@ -35,7 +35,10 @@ OVERLAP = 150
 MAX_CONTEXT_CHARS = 6000
 
 KIND_LABEL = {"note": "📝 Заметка", "rem": "🔔 Напоминание", "todo": "✅ Задача",
-              "check": "📋 Чек-лист", "sub": "💳 Подписка", "shared": "👥 Общий список"}
+              "check": "📋 Чек-лист", "sub": "💳 Подписка", "shared": "👥 Общий список",
+              "shop": "🛒 Покупки"}
+DENSE_MIN = 0.45          # ниже — векторный поиск тащит случайное
+FALLBACK_SHOW = 5
 
 _lock = threading.Lock()
 
@@ -88,10 +91,16 @@ def chunks(text: str) -> list[str]:
         return [text] if text else []
     out, i = [], 0
     while True:
-        out.append(text[i:i + CHUNK])
-        if i + CHUNK >= len(text):
+        end = min(len(text), i + CHUNK)
+        if end < len(text):                       # не резать слово: отступить до пробела
+            sp = text.rfind(" ", i + CHUNK // 2, end)
+            end = sp if sp > 0 else end
+        out.append(text[i:end].strip())
+        if end >= len(text):
             return out
-        i += CHUNK - OVERLAP
+        nxt = end - OVERLAP
+        sp = text.find(" ", nxt, end)             # начало следующего куска — с начала слова
+        i = sp + 1 if sp != -1 else nxt
 
 
 # ─────────────────────────────────────────────
@@ -146,6 +155,16 @@ def collect(uid: int) -> list[dict]:
         add(f"note:{n.get('id')}", "note", (n.get("text") or "") + (("\n" + tags) if tags else ""),
             date=_ts_label(n.get("created_at") or n.get("date") or n.get("ts")))
 
+    shop = [i for i in _json("shopping.json", []) if isinstance(i, dict) and i.get("text")
+            and (i.get("user_id") == uid or (i.get("user_id") is None and uid == OWNER_ID))]
+    if shop:
+        act = [i["text"] for i in shop if not i.get("done")]
+        got = [i["text"] for i in shop if i.get("done")]
+        body = "; ".join(act) or "всё куплено"
+        if got:
+            body += ". Уже куплено: " + "; ".join(got)
+        add("shop:list", "shop", f"Список покупок (списки, покупки) — что купить: {body}", title="Список покупок")
+
     todos = _json("todos.json", {})
     mine = todos.get(str(uid)) if isinstance(todos, dict) else None
     if isinstance(mine, dict):
@@ -181,12 +200,14 @@ def collect(uid: int) -> list[dict]:
                 pass
             try:
                 rows = c.execute(
-                    "SELECT l.id, l.title, GROUP_CONCAT(CASE WHEN i.done THEN '✓ ' ELSE '' END || i.text, '; ') "
+                    "SELECT l.id, l.title, l.kind, GROUP_CONCAT(CASE WHEN i.done THEN '✓ ' ELSE '' END || i.text, '; ') "
                     "FROM shared_lists l JOIN shared_members m ON m.list_id=l.id "
                     "LEFT JOIN shared_items i ON i.list_id=l.id "
                     "WHERE m.uid=? AND m.status='active' AND l.archived=0 GROUP BY l.id", (uid,)).fetchall()
-                for lid, title, body in rows:
-                    add(f"shared:{lid}", "shared", f"{title}: {body or 'пусто'}", title=title)
+                for lid, title, kind, body in rows:
+                    what = ("Общий список покупок (общие списки, покупки) — что купить" if kind == "shop"
+                            else "Общий список дел (общие списки, задачи) — что сделать")
+                    add(f"shared:{lid}", "shared", f"{what} «{title}»: {body or 'пусто'}", title=title)
             except sqlite3.OperationalError:
                 pass
     except Exception:
@@ -265,7 +286,7 @@ def dense(query: str, docs: list[dict], uid: int, embed: Callable) -> list[tuple
     m = np.vstack(vecs)
     sims = m @ q / ((np.linalg.norm(m, axis=1) * (np.linalg.norm(q) or 1)) + 1e-9)
     order = np.argsort(-sims)
-    return [(int(i), float(sims[i])) for i in order if sims[i] > 0.2]
+    return [(int(i), float(sims[i])) for i in order if sims[i] >= DENSE_MIN]
 
 
 def rrf(*rankings: list[tuple[int, float]], k: int = RRF_K) -> list[int]:
@@ -331,17 +352,22 @@ def fallback_text(hits: list[dict]) -> str:
     if not hits:
         return "В твоих записях ничего похожего не нашёл."
     lines = ["ИИ сейчас недоступен — вот что нашёл в записях:"]
-    for i, d in enumerate(hits, 1):
+    for i, d in enumerate(hits[:FALLBACK_SHOW], 1):
         snip = d["text"] if len(d["text"]) <= 220 else d["text"][:220] + "…"
         lines.append(f"[{i}] {KIND_LABEL.get(d['kind'], d['kind'])}: {snip}")
     return "\n".join(lines)
 
 
-def sources(hits: list[dict]) -> list[dict]:
+def cited(answer: str) -> set[int]:
+    return {int(n) for n in re.findall(r"\[(\d+)\]", answer or "")}
+
+
+def sources(hits: list[dict], only: Optional[set] = None) -> list[dict]:
+    """Источники для показа. only — номера, на которые сослался ответ (остальное — шум)."""
     return [{"n": i, "id": d["src"], "kind": d["kind"], "label": KIND_LABEL.get(d["kind"], d["kind"]),
              "title": d["title"], "date": d.get("date", ""),
              "snippet": d["text"] if len(d["text"]) <= 300 else d["text"][:300] + "…"}
-            for i, d in enumerate(hits, 1)]
+            for i, d in enumerate(hits, 1) if only is None or i in only]
 
 
 _SECRET_WORD = re.compile(r"(?i)(?<![а-яёa-z])(парол\w*|password|passwd|pass|pwd|токен\w*|token|ключ\w*|api[_ -]?key|key|"
