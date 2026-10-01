@@ -261,3 +261,57 @@ def test_core_has_no_bot_imports():
         elif isinstance(n, ast.ImportFrom) and n.module:
             mods.add(n.module.split(".")[0])
     assert not mods & {"telegram", "config", "groq", "net_utils", "db"}, mods
+
+
+# ── «оплачено до» ─────────────────────────────────────────────────────
+
+class TestPaidUntil:
+    T = date(2026, 10, 1)
+
+    @pytest.mark.parametrize("text,exp", [
+        ("icloud 1490 в год оплачено до 12.03.2028", "2028-03-12"),
+        ("vps 500 в месяц 5-го оплачен по 05.06.27", "2027-06-05"),
+        ("кинопоиск 299 оплачено до 15.11", "2026-11-15"),
+        ("кинопоиск 299 оплачено до 15.02", "2027-02-15"),      # без года, уже прошло → след. год
+        ("яндекс плюс 3990 в год до 2028 года", "2028-10-01"),  # только год → сегодняшние д/м
+        ("сервис 1000 в год 12.03 оплачено до 2029", "2029-03-12"),  # год + якорь
+    ])
+    def test_parse(self, text, exp):
+        d = S.parse_sub_text(text, self.T)
+        assert d and d["next_charge"] == exp, (text, d)
+        assert "до" not in d["name"].lower() and "оплач" not in d["name"].lower(), d["name"]
+
+    def test_names_and_amounts_kept(self):
+        d = S.parse_sub_text("icloud 1490 в год оплачено до 12.03.2028", self.T)
+        assert (d["name"], d["amount"], d["period"]) == ("Icloud", 1490, "year")
+        assert d["anchor_day"] is None   # якорь возьмётся из даты при сохранении
+
+    def test_past_date_ignored(self):
+        assert S.parse_sub_text("x 100 оплачено до 01.01.2020", self.T)["next_charge"] is None
+
+    def test_no_paid_until(self):
+        assert S.parse_sub_text("кинопоиск 299 руб", self.T)["next_charge"] is None
+
+    def test_db_add_uses_paid_until_and_anchor(self, db):
+        d = S.parse_sub_text("icloud 1490 в год оплачено до 12.03.2028", self.T)
+        sid = S.db_add(A, d, self.T)
+        s = S.db_get(A, sid)
+        assert s["next_charge"] == "2028-03-12"
+        assert (s["anchor_day"], s["anchor_month"]) == (12, 3)
+        # после оплаты — следующий год, тот же день
+        assert S.mark_paid(A, sid, date(2028, 3, 12)) == date(2029, 3, 12)
+
+    def test_no_reminder_until_window(self, db):
+        S.db_add(A, S.parse_sub_text("vps 500 в месяц оплачено до 10.12.2026", self.T), self.T)
+        utc = lambda y, m, d: datetime(y, m, d, 12, tzinfo=ZoneInfo("UTC"))
+        assert S.collect_due(utc(2026, 10, 15)) == []
+        assert S.collect_due(utc(2026, 11, 30)) == []
+        assert [a for _, a, _ in S.collect_due(utc(2026, 12, 8))] == ["pre"]
+
+    def test_year_shown_when_other_year(self):
+        assert S.fmt_date(date(2028, 3, 12), self.T) == "12 мар 2028"
+        assert S.fmt_date(date(2026, 11, 2), self.T) == "2 ноя"
+
+    def test_card_says_paid_until(self):
+        d = S.parse_sub_text("icloud 1490 в год оплачено до 12.03.2028", self.T)
+        assert "Оплачено до: 12 мар 2028" in S.render_card(d, self.T)

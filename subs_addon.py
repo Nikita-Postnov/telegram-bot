@@ -120,7 +120,8 @@ USAGE = ("Формат: <code>/sub название сумма [период] [�
          "Примеры:\n"
          "• <code>/sub яндекс плюс 399 каждый месяц 15-го</code>\n"
          "• <code>/sub icloud 149 в год 12.03</code>\n"
-         "• <code>/sub vps 5$ ежемесячно 3 числа за 3 дня</code>")
+         "• <code>/sub vps 5$ ежемесячно 3 числа за 3 дня</code>\n"
+         "• <code>/sub icloud 1490 в год оплачено до 12.03.2028</code>")
 
 
 async def cmd_sub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -131,7 +132,8 @@ async def cmd_sub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not text:
         await msg.reply_text(USAGE, parse_mode="HTML")
         return
-    d = parse_sub_text(text) or await _ai_parse(text)
+    today = await asyncio.to_thread(today_for, user.id)
+    d = parse_sub_text(text, today) or await _ai_parse(text)
     if not d:
         await msg.reply_text("Не понял сумму или название.\n\n" + USAGE, parse_mode="HTML")
         return
@@ -144,7 +146,7 @@ async def cmd_sub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         InlineKeyboardButton("✅ Сохранить", callback_data=f"subs:save:{token}"),
         InlineKeyboardButton("✖ Отмена", callback_data=f"subs:drop:{token}"),
     ]])
-    await msg.reply_text(render_card(d, await asyncio.to_thread(today_for, user.id)),
+    await msg.reply_text(render_card(d, today),
                          parse_mode="HTML", reply_markup=kb)
 
 

@@ -109,6 +109,10 @@ _CUR_RE = (r"(₽|руб(?:лей|ля|ль|\.)?|р\.?(?=\s|$)|rub|\$|usd|дол
 _AMOUNT_RE = re.compile(
     r"(?<![\d.])(?P<cur1>\$|€)?\s?(?P<num>\d{1,7}(?:[.,]\d{1,2})?)(?![\d.])\s?"
     r"(?P<cur2>" + _CUR_RE[1:-1] + r")?", re.I)
+# «оплачено до 12.03.2028», «оплачен по 01.02», «оплачено до 2028 года»
+_PAID_DATE_RE = re.compile(
+    r"(?:оплачен[оаы]?\s+)?(?:до|по)\s+(\d{1,2})\.(\d{1,2})(?:\.(\d{2}|\d{4}))?(?!\d)", re.I)
+_PAID_YEAR_RE = re.compile(r"(?:оплачен[оаы]?\s+)?(?:до|по)\s+(20\d{2})(?:\s*(?:года|год|г\.?))?(?!\d)", re.I)
 _DATE_RE = re.compile(r"(?<!\d)(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?(?!\d)")
 _DAY_RE = re.compile(r"(?<!\d)(\d{1,2})\s?(?:-?го|-?е|\s?числа)(?!\w)", re.I)
 _DAYS_N_RE = re.compile(r"кажды[ей]\s+(\d{1,3})\s+д(?:ень|ня|ней)", re.I)
@@ -126,12 +130,21 @@ def _cur_from(tok: Optional[str]) -> Optional[str]:
     return "RUB"
 
 
-def parse_sub_text(text: str) -> Optional[dict]:
-    """Разбирает «название сумма [валюта] [период] [день] [за N дней]».
+def _safe_date(y: int, m: int, d: int) -> Optional[date]:
+    try:
+        return _clamp_day(y, m, d) if 1 <= m <= 12 and 1 <= d <= 31 else None
+    except Exception:
+        return None
+
+
+def parse_sub_text(text: str, today: Optional[date] = None) -> Optional[dict]:
+    """Разбирает «название сумма [валюта] [период] [день] [за N дней] [оплачено до …]».
 
     Возвращает dict(name, amount, currency, period, anchor_day, anchor_month,
-    remind_before) или None, если не нашлось суммы или названия.
+    remind_before, next_charge) или None, если не нашлось суммы или названия.
+    next_charge — ISO-дата, если указано «оплачено до …», иначе None.
     """
+    today = today or date.today()
     src = " " + (text or "").strip() + " "
     low = src.lower()
     work = src
@@ -141,6 +154,25 @@ def parse_sub_text(text: str) -> Optional[dict]:
     if m:
         remind_before = min(30, int(m.group(1)))
         work = work[:m.start()] + " " + work[m.end():]
+
+    paid_until = None
+    paid_year = None
+    m = _PAID_DATE_RE.search(work)
+    if m:
+        y = m.group(3)
+        y = (2000 + int(y) if len(y) == 2 else int(y)) if y else None
+        d0 = _safe_date(y or today.year, int(m.group(2)), int(m.group(1)))
+        if d0 and not y and d0 < today:
+            d0 = _safe_date(today.year + 1, int(m.group(2)), int(m.group(1)))
+        if d0:
+            paid_until = d0
+            work = work[:m.start()] + " " + work[m.end():]
+    else:
+        m = _PAID_YEAR_RE.search(work)
+        if m:
+            paid_year = int(m.group(1))
+            work = work[:m.start()] + " " + work[m.end():]
+    low = work.lower()
 
     period = "month"
     m = _DAYS_N_RE.search(work)
@@ -186,12 +218,18 @@ def parse_sub_text(text: str) -> Optional[dict]:
     if not name:
         return None
     name = name[:1].upper() + name[1:]
+    if paid_year and not paid_until:
+        # «до 2028»: тот же день/месяц, что у якоря (или сегодняшние), в указанном году
+        paid_until = _safe_date(paid_year, anchor_month or today.month, anchor_day or today.day)
+    if paid_until and paid_until < today:
+        paid_until = None
     if period != "year":
         anchor_month = None
     return {
         "name": name[:80], "amount": round(amount, 2), "currency": currency,
         "period": period, "anchor_day": anchor_day, "anchor_month": anchor_month,
         "remind_before": remind_before,
+        "next_charge": paid_until.isoformat() if paid_until else None,
     }
 
 
@@ -240,8 +278,18 @@ def _row(r) -> dict:
     return dict(zip(_COLS, r)) if r else None
 
 
+def planned_first(d: dict, today: date) -> date:
+    """Первое списание для новой записи: «оплачено до» если задано, иначе по якорю."""
+    nc = d.get("next_charge")
+    if nc:
+        nd = date.fromisoformat(nc) if isinstance(nc, str) else nc
+        if nd >= today:
+            return nd
+    return first_charge(today, d["period"], d.get("anchor_day"), d.get("anchor_month"))
+
+
 def db_add(uid: int, d: dict, today: date) -> int:
-    nxt = first_charge(today, d["period"], d.get("anchor_day"), d.get("anchor_month"))
+    nxt = planned_first(d, today)
     anchor_day = d.get("anchor_day") or nxt.day
     anchor_month = d.get("anchor_month") or (nxt.month if d["period"] == "year" else None)
     with _lock, _connect() as c:
@@ -351,6 +399,8 @@ _RU_MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл",
 
 def fmt_date(d: date, today: Optional[date] = None) -> str:
     s = f"{d.day} {_RU_MON[d.month - 1]}"
+    if today is not None and d.year != today.year:
+        s += f" {d.year}"
     if today is not None:
         left = (d - today).days
         if left == 0:
@@ -363,10 +413,11 @@ def fmt_date(d: date, today: Optional[date] = None) -> str:
 
 
 def render_card(d: dict, today: date) -> str:
-    nxt = first_charge(today, d["period"], d.get("anchor_day"), d.get("anchor_month"))
+    nxt = planned_first(d, today)
+    head = "Оплачено до" if d.get("next_charge") else "Ближайшее списание"
     return (f"💳 <b>{_esc(d['name'])}</b>\n"
             f"Сумма: {fmt_money(d['amount'], d['currency'])} {period_label(d['period'])}\n"
-            f"Ближайшее списание: {fmt_date(nxt, today)}\n"
+            f"{head}: {fmt_date(nxt, today)}\n"
             f"Напомню за {d['remind_before']} дн. и в день списания.")
 
 
