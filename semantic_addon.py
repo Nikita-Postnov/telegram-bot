@@ -286,7 +286,16 @@ async def _reply_hits(update: Update, query: str) -> None:
     except Exception as _se:
         log.warning("semantic access check failed, denying: %r", _se)
         return
-    hits = search(query)
+    hits = search(query, top_k=50)
+    # Изоляция: sem_index общий для всех пользователей — оставляем только свои записи.
+    # Сбой фильтра = пустая выдача (fail-closed), а не чужие заметки.
+    try:
+        import rag_core as _rc
+        _mine = _rc.owned_sources(uid)
+        hits = [h for h in hits if h[0] in _mine][:TOP_K]
+    except Exception as _fe:
+        log.warning("semantic: owner filter failed, denying: %r", _fe)
+        hits = []
     if not hits:
         await update.message.reply_text(f"Ничего не нашёл по «{query}».")
         return
