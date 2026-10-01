@@ -1,0 +1,241 @@
+"""
+test_subs.py — подписки и регулярные платежи (subs_addon).
+
+Покрывает: прокрутку дат (31-е, 29 февраля), первую дату по якорю, пересчёт
+в месяц, разбор типовых фраз, изоляцию по uid, логику напоминаний pre/day,
+отметку «оплачено».
+"""
+from __future__ import annotations
+
+import sys
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+sys.path.insert(0, "/root/telegram_bot")
+
+import subs_addon as S
+
+
+# ── даты ──────────────────────────────────────────────────────────────
+
+class TestAdvance:
+    def test_month_31_does_not_drift(self):
+        d = date(2026, 1, 31)
+        d = S.advance(d, "month", 31)
+        assert d == date(2026, 2, 28)
+        d = S.advance(d, "month", 31)
+        assert d == date(2026, 3, 31)  # вернулись к 31-му, а не застряли на 28
+
+    def test_month_leap(self):
+        assert S.advance(date(2028, 1, 30), "month", 30) == date(2028, 2, 29)
+
+    def test_month_december_rollover(self):
+        assert S.advance(date(2026, 12, 15), "month", 15) == date(2027, 1, 15)
+
+    def test_year_feb29(self):
+        assert S.advance(date(2028, 2, 29), "year", 29, 2) == date(2029, 2, 28)
+        assert S.advance(date(2031, 2, 28), "year", 29, 2) == date(2032, 2, 29)
+
+    def test_week_and_days(self):
+        assert S.advance(date(2026, 10, 1), "week") == date(2026, 10, 8)
+        assert S.advance(date(2026, 10, 1), "days:30") == date(2026, 10, 31)
+
+    def test_unknown_period(self):
+        with pytest.raises(ValueError):
+            S.advance(date(2026, 1, 1), "fortnight")
+
+
+class TestFirstCharge:
+    def test_month_later_this_month(self):
+        assert S.first_charge(date(2026, 10, 1), "month", 15, None) == date(2026, 10, 15)
+
+    def test_month_today(self):
+        assert S.first_charge(date(2026, 10, 15), "month", 15, None) == date(2026, 10, 15)
+
+    def test_month_passed(self):
+        assert S.first_charge(date(2026, 10, 16), "month", 15, None) == date(2026, 11, 15)
+
+    def test_month_31_in_short_month(self):
+        assert S.first_charge(date(2026, 11, 1), "month", 31, None) == date(2026, 11, 30)
+
+    def test_year(self):
+        assert S.first_charge(date(2026, 10, 1), "year", 12, 3) == date(2027, 3, 12)
+        assert S.first_charge(date(2026, 2, 1), "year", 12, 3) == date(2026, 3, 12)
+
+    def test_no_anchor_one_period_ahead(self):
+        assert S.first_charge(date(2026, 10, 1), "month", None, None) == date(2026, 11, 1)
+
+    def test_roll_forward(self):
+        d = S.roll_forward(date(2026, 1, 15), date(2026, 4, 2), "month", 15, None)
+        assert d == date(2026, 4, 15)
+
+
+class TestMoney:
+    def test_monthly_equivalent(self):
+        assert S.monthly_equivalent(1200, "year") == 100
+        assert S.monthly_equivalent(399, "month") == 399
+        assert S.monthly_equivalent(120, "week") == pytest.approx(520)
+
+    def test_totals_by_currency_skip_paused(self):
+        subs = [
+            {"amount": 399, "period": "month", "currency": "RUB", "status": "active"},
+            {"amount": 1200, "period": "year", "currency": "RUB", "status": "active"},
+            {"amount": 5, "period": "month", "currency": "USD", "status": "active"},
+            {"amount": 999, "period": "month", "currency": "RUB", "status": "paused"},
+        ]
+        assert S.monthly_totals(subs) == {"RUB": 499, "USD": 5}
+
+    def test_fmt_money(self):
+        assert S.fmt_money(1248, "RUB") == "1 248 ₽"
+        assert S.fmt_money(9.99, "USD") == "9.99 $"
+
+
+# ── разбор фраз ───────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text,exp", [
+    ("яндекс плюс 399 каждый месяц 15-го",
+     dict(name="Яндекс плюс", amount=399, currency="RUB", period="month", anchor_day=15)),
+    ("icloud 149 в год 12.03",
+     dict(name="Icloud", amount=149, period="year", anchor_day=12, anchor_month=3)),
+    ("vps 5$ ежемесячно 3 числа за 3 дня",
+     dict(name="Vps", amount=5, currency="USD", anchor_day=3, remind_before=3)),
+    ("Spotify 9.99 usd в месяц",
+     dict(name="Spotify", amount=9.99, currency="USD", period="month")),
+    ("кинопоиск 299 руб",
+     dict(name="Кинопоиск", amount=299, currency="RUB", period="month", anchor_day=None)),
+    ("Яндекс 360 299 в месяц 1-го",
+     dict(name="Яндекс 360", amount=299, anchor_day=1)),
+    ("аренда гаража 3000 каждую неделю",
+     dict(name="Аренда гаража", amount=3000, period="week")),
+    ("уборка 2500 каждые 14 дней",
+     dict(name="Уборка", amount=2500, period="days:14")),
+    ("chatgpt 20 € ежемесячно",
+     dict(name="Chatgpt", amount=20, currency="EUR")),
+    ("интернет 650,50 р 25 числа",
+     dict(name="Интернет", amount=650.5, anchor_day=25)),
+])
+def test_parse(text, exp):
+    d = S.parse_sub_text(text)
+    assert d is not None, text
+    for k, v in exp.items():
+        assert d[k] == v, (text, k, d)
+
+
+@pytest.mark.parametrize("text", ["", "просто текст", "15-го", "399"])
+def test_parse_rejects(text):
+    assert S.parse_sub_text(text) is None
+
+
+def test_year_month_dropped_for_month_period():
+    d = S.parse_sub_text("сервис 100 в месяц 12.03")
+    assert d["anchor_month"] is None and d["anchor_day"] == 12
+
+
+# ── хранилище и изоляция ──────────────────────────────────────────────
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "DB_PATH", tmp_path / "t.db")
+    S.init_db()
+    with S._connect() as c:
+        c.execute("CREATE TABLE user_settings (user_id INTEGER PRIMARY KEY, timezone TEXT)")
+        c.execute("INSERT INTO user_settings VALUES (2, 'America/Argentina/Buenos_Aires')")
+    return tmp_path
+
+
+A, B = 1, 2
+TODAY = date(2026, 10, 1)
+
+
+def _sub(**kw):
+    d = dict(name="Тест", amount=100, currency="RUB", period="month",
+             anchor_day=15, anchor_month=None, remind_before=2)
+    d.update(kw)
+    return d
+
+
+class TestIsolation:
+    def test_other_user_cannot_see_or_touch(self, db):
+        sid = S.db_add(A, _sub(), TODAY)
+        assert [s["id"] for s in S.db_list(A)] == [sid]
+        assert S.db_list(B) == []
+        assert S.db_get(B, sid) is None
+        assert S.db_update(B, sid, status="paused") is False
+        assert S.db_delete(B, sid) is False
+        assert S.mark_paid(B, sid, TODAY) is None
+        assert S.db_get(A, sid)["status"] == "active"
+
+    def test_update_whitelist(self, db):
+        sid = S.db_add(A, _sub(), TODAY)
+        assert S.db_update(A, sid, created_at="x", period="year") is False
+        assert S.db_get(A, sid)["period"] == "month"
+
+    def test_cancelled_hidden_from_list(self, db):
+        sid = S.db_add(A, _sub(), TODAY)
+        S.db_update(A, sid, status="cancelled")
+        assert S.db_list(A) == []
+        assert len(S.db_list(A, include_cancelled=True)) == 1
+
+    def test_user_tz(self, db):
+        assert S.user_tz(B).key == "America/Argentina/Buenos_Aires"
+        assert S.user_tz(A).key == "Europe/Moscow"
+
+
+class TestPaid:
+    def test_paid_advances_and_resets(self, db):
+        sid = S.db_add(A, _sub(), TODAY)
+        S.db_update(A, sid, remind_state="pre:2026-10-15")
+        nxt = S.mark_paid(A, sid, TODAY)
+        assert nxt == date(2026, 11, 15)
+        s = S.db_get(A, sid)
+        assert s["next_charge"] == "2026-11-15" and s["remind_state"] == ""
+
+
+# ── напоминания ──────────────────────────────────────────────────────
+
+class TestDueAction:
+    def test_pre_window(self):
+        s = {"next_charge": "2026-10-03", "remind_before": 2, "remind_state": ""}
+        assert S.due_action(s, TODAY) == "pre"
+        assert S.due_action(dict(s, remind_state="pre:2026-10-03"), TODAY) is None
+
+    def test_too_early(self):
+        s = {"next_charge": "2026-10-05", "remind_before": 2, "remind_state": ""}
+        assert S.due_action(s, TODAY) is None
+
+    def test_day_after_pre(self):
+        s = {"next_charge": "2026-10-01", "remind_before": 2, "remind_state": "pre:2026-10-01"}
+        assert S.due_action(s, TODAY) == "day"
+        assert S.due_action(dict(s, remind_state="day:2026-10-01"), TODAY) is None
+
+    def test_zero_remind_before_only_day(self):
+        s = {"next_charge": "2026-10-02", "remind_before": 0, "remind_state": ""}
+        assert S.due_action(s, TODAY) is None
+
+
+class TestCollectDue:
+    def _utc(self, y, mo, d, h):
+        return datetime(y, mo, d, h, 0, tzinfo=ZoneInfo("UTC"))
+
+    def test_respects_remind_hour_in_user_tz(self, db):
+        S.db_add(A, _sub(anchor_day=2), TODAY)          # Москва, UTC+3
+        # 06:00 UTC = 09:00 МСК → ещё рано
+        assert S.collect_due(self._utc(2026, 10, 1, 6)) == []
+        # 08:00 UTC = 11:00 МСК → пора
+        due = S.collect_due(self._utc(2026, 10, 1, 8))
+        assert [a for _, a, _ in due] == ["pre"]
+
+    def test_rolls_past_dates(self, db):
+        sid = S.db_add(A, _sub(anchor_day=15), TODAY)   # 2026-10-15
+        S.collect_due(self._utc(2026, 12, 20, 12))
+        assert S.db_get(A, sid)["next_charge"] == "2027-01-15"
+
+    def test_paused_ignored(self, db):
+        sid = S.db_add(A, _sub(anchor_day=1), TODAY)    # сегодня
+        S.db_update(A, sid, status="paused")
+        assert S.collect_due(self._utc(2026, 10, 1, 12)) == []
+
+    def test_dest(self):
+        assert S._dest(S.OWNER_ID) == (S.OWNER_CHAT, S.OWNER_THREAD)
