@@ -636,6 +636,8 @@ def build_app(token: str) -> Application:
     subs_addon.register(app)
     import shared_addon
     shared_addon.register(app)
+    import watch_addon
+    watch_addon.register(app)
     import watchdog_addon
     watchdog_addon.register(app)
     app.add_error_handler(on_error)
