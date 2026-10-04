@@ -440,13 +440,31 @@ def short_diff(old: str, new: str, limit: int = 4) -> str:
 #  Снимок страницы
 # ─────────────────────────────────────────────
 
+# Магазины, где на странице без цены товара полно чужих цен (похожие товары, реклама), а подборки
+# меняются постоянно: слежение за текстом там даёт ложные «изменилось». Берём только цену товара
+# из JSON-LD (Product → Offer), а без неё — понятная ошибка.
+_PRICE_ONLY_HOSTS = ("market.yandex.ru",)
+NO_OFFER_MSG = ("у товара сейчас нет предложений — открой карточку у продавца (где есть «В корзину») "
+                "и вставь ссылку оттуда")
+
+
+def _price_only(host: str) -> bool:
+    host = (host or "").lower()
+    return any(host == d or host.endswith("." + d) for d in _PRICE_ONLY_HOSTS)
+
+
 def snapshot(url: str, mode: str = "auto", selector: str = "") -> dict:
     """Скачать и разобрать. mode=auto: есть цена → price, иначе selector/page."""
     final, html = fetch(url)
     tree = parse(html)
     title = " ".join(_html.unescape(tree.title).split())[:120] or urlsplit(final).hostname
+    strict = _price_only(urlsplit(final).hostname) and not selector
     if mode in ("auto", "price"):
         v, cur, src = extract_price(tree, selector)
+        if strict and src != "JSON-LD":
+            v = None                                  # meta/microdata там бывают от соседних товаров
+        if v is None and strict:
+            raise FetchError(NO_OFFER_MSG)
         if v is not None:
             return {"mode": "price", "title": title, "value": _fmt_num(v), "num": v,
                     "currency": cur, "source": src, "hash": _h(str(v))}
