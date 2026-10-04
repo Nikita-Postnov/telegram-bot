@@ -273,6 +273,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         try:
             new_data = await _explain_word(word)
             existing.update(new_data)
+            existing.pop("own", None)   # своё определение (из MiniApp) заменено ответом ИИ
             existing["added"] = __import__("datetime").datetime.now(tz=TZ).strftime("%Y-%m-%d")
             _save(words)
             await q.edit_message_text(
