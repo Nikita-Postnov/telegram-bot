@@ -499,6 +499,8 @@ def build_app(token: str) -> Application:
         .get_updates_proxy(PROXY_URL)
         .build()
     )
+    import access_gate
+    access_gate.register(app)   # группа -50: посторонних и служебное — до всех обработчиков
     app.add_handler(TypeHandler(Update, _capture_chat), group=-2)
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(CommandHandler("help", cmd_help))

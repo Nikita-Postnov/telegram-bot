@@ -82,7 +82,7 @@ def _fmt_reminder_line(r: dict, tz: ZoneInfo) -> str:
 
 # ── /today_plan ───────────────────────────────────────────────────────────────
 
-def _get_active_todos(max_items: int = 10) -> list[str]:
+def _get_active_todos(user_id, max_items: int = 10) -> list[str]:
     """Возвращает список активных задач из /todo."""
     import json
     from pathlib import Path
@@ -110,12 +110,15 @@ def _get_active_todos(max_items: int = 10) -> list[str]:
                 text = _txt[:50] + "…" if len(_txt) > 50 else _txt
                 lines.append(f"  {icon} {text}")
 
-    for key, value in data.items():
-        if isinstance(value, dict):  # per-user: {user_id: {list_name: [tasks]}}
-            for list_name, tasks in value.items():
-                _emit(list_name, tasks)
-        else:  # flat legacy: {list_name: [tasks]}
-            _emit(key, value)
+    # только задачи этого пользователя (раньше — всех пользователей файла)
+    mine = data.get(str(user_id))
+    if isinstance(mine, dict):
+        for list_name, tasks in mine.items():
+            _emit(list_name, tasks)
+    if str(user_id) == "507121583":  # старый плоский формат — это задачи владельца
+        for key, value in data.items():
+            if isinstance(value, list):
+                _emit(key, value)
 
     return lines
 
@@ -164,7 +167,7 @@ async def cmd_today_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         lines.append(f"Всего: {len(rows)} напоминаний")
 
     # Добавляем активные задачи из /todo
-    todo_lines = _get_active_todos()
+    todo_lines = _get_active_todos(user_id)
     if todo_lines:
         lines.append("")
         lines.append("━━━ Активные задачи ━━━")
@@ -368,6 +371,7 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     allowed, error_msg = check_rate_limit(user_id)
     if not allowed:
+        from bot_helpers import send_to_context  # раньше не импортировалось → падение при лимите
         await send_to_context(update, context, error_msg)
         return
     if not is_allowed(user_id, context.bot_data):

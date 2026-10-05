@@ -52,19 +52,26 @@ def _write_json(path: str, data) -> None:
 
 
 # ── Записи: последние N ──────────────────────────────────────────────
-def _recent_notes(n=5):
+def _owner_of(rec) -> int:
+    try:
+        return int(rec.get("user_id")) if rec.get("user_id") is not None else int(_ADMIN_TODO_UID)
+    except Exception:
+        return -1
+
+
+def _recent_notes(n=5, uid=None):
     notes = _read_json(_NOTES_PATH, [])
     if not isinstance(notes, list):
         return []
     # сортируем по id убыв. (новые сверху)
-    items = [x for x in notes if isinstance(x, dict) and "id" in x]
+    items = [x for x in notes if isinstance(x, dict) and "id" in x and _owner_of(x) == int(uid)]
     items.sort(key=lambda x: x.get("id", 0), reverse=True)
     return items[:n]
 
 
-def _recent_todos(n=5):
+def _recent_todos(n=5, uid=None):
     todos = _read_json(_TODOS_PATH, {})
-    user = todos.get(_ADMIN_TODO_UID) if isinstance(todos, dict) else None
+    user = todos.get(str(int(uid))) if isinstance(todos, dict) else None
     if not isinstance(user, dict):
         return []
     flat = []
@@ -82,7 +89,7 @@ def _attach_dir(kind: str, rec_id: int) -> str:
     return os.path.join(_ATTACH_DIR, f"{kind}_{int(rec_id)}")
 
 
-def _save_attachment(kind: str, rec_id: int, raw: bytes, filename: str, mime: str):
+def _save_attachment(kind: str, rec_id: int, raw: bytes, filename: str, mime: str, uid=None):
     """Пишет файл на диск + метаданные в запись. Возвращает meta или None."""
     orig = _safe_filename(filename)
     att_id = _uuid.uuid4().hex[:12]
@@ -98,7 +105,8 @@ def _save_attachment(kind: str, rec_id: int, raw: bytes, filename: str, mime: st
     }
     if kind == "note":
         notes = _read_json(_NOTES_PATH, [])
-        rec = next((x for x in notes if isinstance(x, dict) and x.get("id") == rec_id), None)
+        rec = next((x for x in notes if isinstance(x, dict) and x.get("id") == rec_id
+                    and _owner_of(x) == int(uid)), None)
         if rec is None:
             return None
         rec.setdefault("attachments", [])
@@ -108,7 +116,7 @@ def _save_attachment(kind: str, rec_id: int, raw: bytes, filename: str, mime: st
         _write_json(_NOTES_PATH, notes)
     else:  # todo
         todos = _read_json(_TODOS_PATH, {})
-        user = todos.get(_ADMIN_TODO_UID)
+        user = todos.get(str(int(uid)))
         rec = None
         if isinstance(user, dict):
             for lst in user.values():
@@ -175,11 +183,11 @@ async def start_attach_for_photo(update: Update, context: ContextTypes.DEFAULT_T
     }
     q = update.callback_query
     rows = []
-    for nt in _recent_notes(5):
+    for nt in _recent_notes(5, update.effective_user.id):
         rows.append([InlineKeyboardButton(
             "\U0001F4DD " + _short(nt.get("text", "")),
             callback_data="af:note:" + str(nt["id"]))])
-    for td in _recent_todos(5):
+    for td in _recent_todos(5, update.effective_user.id):
         rows.append([InlineKeyboardButton(
             "\u2705 " + _short(td.get("text", "")),
             callback_data="af:todo:" + str(td["id"]))])
@@ -198,11 +206,11 @@ async def _cb_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await q.edit_message_text("⚠️ Файл не найден, пришлите заново.")
         return
     rows = []
-    for nt in _recent_notes(5):
+    for nt in _recent_notes(5, update.effective_user.id):
         rows.append([InlineKeyboardButton(
             "📝 " + _short(nt.get("text", "")),
             callback_data=f"af:note:{nt['id']}")])
-    for td in _recent_todos(5):
+    for td in _recent_todos(5, update.effective_user.id):
         rows.append([InlineKeyboardButton(
             "✅ " + _short(td.get("text", "")),
             callback_data=f"af:todo:{td['id']}")])
@@ -237,7 +245,7 @@ async def _cb_attach(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if len(raw) > _ATTACH_MAX_BYTES:
         await q.edit_message_text("❌ Файл больше 20 МБ.")
         return
-    meta = _save_attachment(kind, rec_id, raw, finfo["name"], finfo["mime"])
+    meta = _save_attachment(kind, rec_id, raw, finfo["name"], finfo["mime"], update.effective_user.id)
     context.user_data.pop("af_file", None)
     if meta is None:
         await q.edit_message_text("❌ Запись не найдена.")

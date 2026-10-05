@@ -533,7 +533,7 @@ async def cmd_note_upgrade(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await update.message.reply_text("Пустой текст для добавления")
         return
     notes = _load()
-    note = next((n for n in notes if n.get("id") == note_id), None)
+    note = next((n for n in notes if n.get("id") == note_id and _owns(n, update.effective_user.id)), None)
     if not note:
         await update.message.reply_text(f"❌ Заметка #{note_id} не найдена")
         return
@@ -897,24 +897,13 @@ async def cmd_tag_merge(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def cmd_notes_renumber(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    _eu = getattr(update, "effective_user", None)
-    user_id = _eu.id if _eu else None
-    notes = _load()
-    # Filter by user_id (if notes are tagged; untagged notes are shared)
-    if user_id is not None and any("user_id" in n for n in notes):
-        notes = [n for n in notes if n.get("user_id") in (user_id, None)]
-    if not notes:
-        await update.message.reply_text("📝 Заметок нет — нечего перенумеровывать.")
-        return
-    notes.sort(key=lambda n: n.get("id", 0))
-    for i, n in enumerate(notes, 1):
-        n["id"] = i
-    _save(notes)
+    """Отключено. Номера заметок общие для всех пользователей, к ним привязаны
+    вложения (папки по номеру) и ссылки из напоминаний. Старая версия ещё и
+    сохраняла только заметки вызвавшего — остальные пропадали."""
     await update.message.reply_text(
-        f"✅ Заметки перенумерованы: 1..{len(notes)} (дыры убраны).\n"
-        f"Поиск переиндексируется автоматически (~10 мин)."
+        "ℹ️ Перенумерация отключена: номера заметок общие для всех пользователей "
+        "и к ним привязаны вложения. Пропуски в номерах ничему не мешают."
     )
-
 
 
 async def cmd_note_archive(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -933,7 +922,7 @@ async def cmd_note_archive(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     
     notes = _load()
-    note = next((n for n in notes if n["id"] == note_id), None)
+    note = next((n for n in notes if n["id"] == note_id and _owns(n, user_id)), None)
     
     if not note:
         await update.message.reply_text(f"❌ Заметка #{note_id} не найдена")
@@ -965,7 +954,7 @@ async def cmd_note_restore(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     
     notes = _load()
-    note = next((n for n in notes if n["id"] == note_id), None)
+    note = next((n for n in notes if n["id"] == note_id and _owns(n, user_id)), None)
     
     if not note:
         await update.message.reply_text(f"❌ Заметка #{note_id} не найдена")
@@ -980,6 +969,10 @@ async def cmd_note_restore(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     await update.message.reply_text(f"📂 Заметка #{note_id} восстановлена")
 
 def setup(app: Application) -> None:
+    try:
+        _migrate_ownerless_notes()   # «ничьи» заметки (старые/с компьютера) — владельцу
+    except Exception as _me:
+        logging.getLogger(__name__).warning("notes owner migration: %r", _me)
     app.add_handler(CallbackQueryHandler(cb_note_open, pattern=r"^note_open:"), group=-1)
     app.add_handler(CommandHandler("note",       cmd_note))
     app.add_handler(CommandHandler("notes",      cmd_notes))
