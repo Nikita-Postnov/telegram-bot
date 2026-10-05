@@ -20,7 +20,7 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-from config import TZ, is_allowed
+from config import _OWNER_ID, TZ, is_allowed
 
 log = logging.getLogger("shopping_addon")
 
@@ -43,6 +43,14 @@ def _save(items: list) -> None:
 
 def _next_id(items: list) -> int:
     return max((i.get("id", 0) for i in items if isinstance(i, dict)), default=0) + 1
+
+
+def _mine(i, uid) -> bool:
+    """Как в MiniApp: свой пункт; «ничьи» (старые, без user_id) — владельца."""
+    if not isinstance(i, dict):
+        return False
+    ou = i.get("user_id")
+    return int(ou) == int(uid) if ou is not None else int(uid) == _OWNER_ID
 
 
 def _now() -> str:
@@ -70,6 +78,7 @@ async def cmd_buy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "text": text,
             "done": False,
             "created_at": _now(),
+            "user_id": int(update.effective_user.id),
         })
         added.append(text)
 
@@ -78,7 +87,7 @@ async def cmd_buy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     _save(items)
-    active = sum(1 for i in items if not i.get("done"))
+    active = sum(1 for i in items if _mine(i, update.effective_user.id) and not i.get("done"))
     lines = "\n".join("\u2022 " + t for t in added)
     await update.message.reply_text(
         "\U0001f6d2 Добавлено:\n" + lines + f"\n\nВсего в списке: {active}"
@@ -89,7 +98,7 @@ async def cmd_shop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/shop — показать список покупок."""
     if not is_allowed(update.effective_user.id, context.bot_data):
         return
-    items = _load()
+    items = [i for i in _load() if _mine(i, update.effective_user.id)]
     active = [i for i in items if not i.get("done")]
     done = [i for i in items if i.get("done")]
 
@@ -133,7 +142,7 @@ async def cmd_bought(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     items = _load()
     marked = []
     for i in items:
-        if isinstance(i, dict) and i.get("id") in ids and not i.get("done"):
+        if _mine(i, update.effective_user.id) and i.get("id") in ids and not i.get("done"):
             i["done"] = True
             i["done_at"] = _now()
             marked.append(i["text"])
@@ -143,7 +152,7 @@ async def cmd_bought(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     _save(items)
-    left = sum(1 for i in items if not i.get("done"))
+    left = sum(1 for i in items if _mine(i, update.effective_user.id) and not i.get("done"))
     await update.message.reply_text(
         "\u2705 Куплено: " + ", ".join(marked) + f"\n\nОсталось: {left}"
     )
@@ -154,15 +163,16 @@ async def cmd_shop_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not is_allowed(update.effective_user.id, context.bot_data):
         return
     items = _load()
-    done = [i for i in items if isinstance(i, dict) and i.get("done")]
+    uid = update.effective_user.id
+    done = [i for i in items if _mine(i, uid) and i.get("done")]
     if not done:
         await update.message.reply_text("Нечего убирать — купленного нет.")
         return
 
-    left = [i for i in items if not (isinstance(i, dict) and i.get("done"))]
+    left = [i for i in items if not (_mine(i, uid) and i.get("done"))]   # чужие не трогаем
     _save(left)
     await update.message.reply_text(
-        f"\U0001f9f9 Убрано купленных: {len(done)}\nОсталось в списке: {len(left)}"
+        f"\U0001f9f9 Убрано купленных: {len(done)}\nОсталось в списке: {sum(1 for i in left if _mine(i, uid))}"
     )
 
 

@@ -680,7 +680,13 @@ async def _resolve_options(user_id: int, name: str, context=None) -> tuple[list[
             log.info("pelias hit for address %r: %d opts", name, len(pelias_opts))
             return pelias_opts, True
     # 2. Алиас → расширенный запрос для Photon
-    expanded, alias_used = _apply_alias(name)
+    # псевдонимы (route_aliases.json) — общие адреса владельца, гостям не подставляем
+    try:
+        from config import _OWNER_ID as _RO
+        _own = int(user_id) == _RO
+    except Exception:
+        _own = False
+    expanded, alias_used = _apply_alias(name) if _own else (name, False)
     if alias_used:
         log.info("route alias: %r -> %r", name, expanded)
     # 3. Photon (+ фолбэк на оригинал, если алиас дал пусто)

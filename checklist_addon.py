@@ -133,6 +133,15 @@ async def cmd_rem_check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await try_delete_user_command(update, context)
 
 
+def _mine(r, update) -> bool:
+    """Номер в кнопке можно подделать: свой чек-лист или тот, что в этом же чате."""
+    try:
+        return (int(r.user_id) == int(update.effective_user.id)
+                or int(r.chat_id) == int(update.effective_chat.id))
+    except Exception:
+        return False
+
+
 async def cb_checklist_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     try:
@@ -143,6 +152,8 @@ async def cb_checklist_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE
         raise ApplicationHandlerStop
     db = context.application.bot_data["db"]
     r = await db.get_by_id(rid)
+    if r is not None and not _mine(r, update):
+        r = None
     if not r or not getattr(r, "checklist", None):
         await q.answer("Чек-лист не найден")
         raise ApplicationHandlerStop
@@ -168,6 +179,9 @@ async def cb_checklist_done(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         raise ApplicationHandlerStop
     db = context.application.bot_data["db"]
     r = await db.get_by_id(rid)
+    if r is not None and not _mine(r, update):
+        await q.answer("Чек-лист не найден")
+        raise ApplicationHandlerStop
     items = json.loads(r.checklist) if (r and getattr(r, "checklist", None)) else []
     title = r.text if r else ""
     done = sum(1 for it in items if it.get("d"))

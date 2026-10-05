@@ -210,6 +210,19 @@ async def _refresh_list_in_message(
 # ─── Callback query handler ──────────────────
 
 
+async def _rem_accessible(db, rid: int, user_id: int, chat_id: int) -> bool:
+    """Кнопка несёт номер напоминания — его можно подделать. Пускаем автора
+    или того, кто нажал в том же чате, где напоминание живёт (группа).
+    Удалённое напоминание — ок: чистка сообщений ограничена текущим чатом."""
+    try:
+        r = await db.get_by_id(int(rid))
+    except Exception:
+        return False
+    if r is None:
+        return True
+    return int(r.user_id) == int(user_id) or int(r.chat_id) == int(chat_id)
+
+
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     chat = update.effective_chat
@@ -254,14 +267,17 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     m_dismiss = re.match(r"^dismiss:(\d+)$", data)
     if m_dismiss:
         rid = int(m_dismiss.group(1))
+        if not await _rem_accessible(db, rid, user_id, chat_id):
+            await _safe_answer(q, "🔒 Нет доступа")
+            return
         # Убираем все накопившиеся сообщения-повторы этого напоминания,
         # чтобы не жать «Сделано» на каждом из них по отдельности.
         try:
             import sqlite3 as _sq
             _c = _sq.connect("/root/telegram_bot/Data/reminders.db")
             _rows = _c.execute(
-                "SELECT chat_id, msg_id FROM rem_msgs WHERE rem_id=? "
-                "ORDER BY ts ASC, msg_id ASC", (rid,)).fetchall()
+                "SELECT chat_id, msg_id FROM rem_msgs WHERE rem_id=? AND chat_id=? "
+                "ORDER BY ts ASC, msg_id ASC", (rid, chat_id)).fetchall()
             # Оставляем ОРИГИНАЛ (первое срабатывание), а не то сообщение,
             # на котором нажали кнопку: иначе при нажатии на «Повторно (N)»
             # исчезал именно оригинал.
@@ -277,7 +293,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 except Exception as _ce:
                     logging.warning("dismiss %s FAIL | id=%s mid=%s err=%r",
                                     _act, rid, _mid, _ce)
-            _c.execute("DELETE FROM rem_msgs WHERE rem_id=?", (rid,))
+            _c.execute("DELETE FROM rem_msgs WHERE rem_id=? AND chat_id=?", (rid, chat_id))
             _c.commit(); _c.close()
             if _rows:
                 logging.info("dismiss cleanup | id=%s removed=%s", rid, len(_rows))
@@ -381,6 +397,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     m_edit = re.match(r"^edit:(\d+)$", data)
     if m_edit:
         rid = int(m_edit.group(1))
+        if not await _rem_accessible(db, rid, user_id, chat_id):
+            await _safe_answer(q, "🔒 Нет доступа")
+            return
         context.user_data["pending_edit_id"] = rid
         context.user_data["pending_edit_at"] = now_utc_ts()
         context.user_data["pending_edit_chat_id"] = chat_id

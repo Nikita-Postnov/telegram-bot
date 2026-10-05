@@ -56,7 +56,8 @@ def _search_notes(query, max_results=5, user_id=None):
             all_notes.extend(bot_notes)
     except Exception:
         pass
-    all_notes.extend(_load_desktop_notes())
+    if user_id is not None and int(user_id) == 507121583:
+        all_notes.extend(_load_desktop_notes())   # заметки с компьютера — владельца
 
     if not query:
         return all_notes[:max_results]
@@ -442,7 +443,7 @@ async def _safe_answer(inline_query, results):
     дописывает текст — старый id протухает. Это норма, не ошибка."""
     from telegram.error import BadRequest
     try:
-        await inline_query.answer(results, cache_time=10)
+        await inline_query.answer(results, cache_time=10, is_personal=True)  # без is_personal Telegram отдаёт кеш другим
     except BadRequest as e:
         log.debug("inline answer skipped: %s", e)
 

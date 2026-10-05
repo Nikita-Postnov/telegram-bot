@@ -99,7 +99,7 @@ def _get_todays_reminders(user_id: int, tz: ZoneInfo) -> list[dict]:
         return []
 
 
-def _get_upcoming_birthdays(tz: ZoneInfo) -> list[str]:
+def _get_upcoming_birthdays(tz: ZoneInfo, user_id) -> list[str]:
     """Дни рождения на ближайшие 7 дней."""
     import json
     from pathlib import Path
@@ -112,6 +112,8 @@ def _get_upcoming_birthdays(tz: ZoneInfo) -> list[str]:
     result    = []
 
     for b in data:
+        if b.get("user_id") != int(user_id):   # только свои ДР (раньше — все в файле)
+            continue
         day   = b["day"]
         month = b["month"]
         name  = b["name"]
@@ -139,7 +141,7 @@ def _get_upcoming_birthdays(tz: ZoneInfo) -> list[str]:
     return [s for _, s in result]
 
 
-def _get_digest_todos() -> list[str]:
+def _get_digest_todos(user_id) -> list[str]:
     """Активные задачи для дайджеста."""
     import json
     from pathlib import Path
@@ -164,12 +166,15 @@ def _get_digest_todos() -> list[str]:
                 _txt = t.get("text", "")
                 text = _txt[:50] + "…" if len(_txt) > 50 else _txt
                 lines.append(f"  {icon} {text}")
-    for key, value in data.items():
-        if isinstance(value, dict):  # per-user: {user_id: {list_name: [tasks]}}
-            for list_name, tasks in value.items():
-                _emit_todo_list(list_name, tasks)
-        else:  # flat legacy: {list_name: [tasks]}
-            _emit_todo_list(key, value)
+    # только задачи этого пользователя (раньше — всех пользователей файла)
+    mine = data.get(str(user_id))
+    if isinstance(mine, dict):
+        for list_name, tasks in mine.items():
+            _emit_todo_list(list_name, tasks)
+    if str(user_id) == "507121583":  # старый плоский формат — это задачи владельца
+        for key, value in data.items():
+            if isinstance(value, list):
+                _emit_todo_list(key, value)
     return lines
 
 
@@ -237,8 +242,8 @@ async def _send_digest(app: Application, user_id: int, chat_id: int, user_cfg: d
         tz        = ZoneInfo(tz_key)
         now_local = datetime.now(tz=tz)
         rows      = _get_todays_reminders(user_id, tz)
-        birthday_lines = _get_upcoming_birthdays(tz)
-        todo_lines     = _get_digest_todos()
+        birthday_lines = _get_upcoming_birthdays(tz, user_id)
+        todo_lines     = _get_digest_todos(user_id)
         text      = _format_digest(rows, tz, now_local, birthday_lines, todo_lines)
         # Погода
         try:
@@ -334,8 +339,8 @@ async def cmd_digest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     rows      = _get_todays_reminders(user_id, tz)
 
     # Добавляем дни рождения на ближайшие 7 дней
-    birthday_lines = _get_upcoming_birthdays(tz)
-    todo_lines     = _get_digest_todos()
+    birthday_lines = _get_upcoming_birthdays(tz, user_id)
+    todo_lines     = _get_digest_todos(user_id)
     text           = _format_digest(rows, tz, now_local, birthday_lines, todo_lines)
     # Погода
     try:

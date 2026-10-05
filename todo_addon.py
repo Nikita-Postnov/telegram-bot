@@ -233,13 +233,14 @@ async def cmd_todo_lists(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not is_allowed(user_id, context.bot_data):
         return
 
-    data = _load()
-    if not data:
+    mine = _load().get(str(user_id))
+    mine = {k: v for k, v in mine.items() if isinstance(v, list)} if isinstance(mine, dict) else {}
+    if not mine:
         await update.message.reply_text("Списков нет. Создай: /todo_add текст")
         return
 
     lines = ["📋 Все списки:", ""]
-    for name, tasks in data.items():
+    for name, tasks in mine.items():
         active = sum(1 for t in tasks if not t.get("done"))
         done   = sum(1 for t in tasks if t.get("done"))
         lines.append(f"• {name}: {active} активных, {done} выполнено")
@@ -292,9 +293,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         tasks   = _get_list(data, user_id, list_name)
         before  = len(tasks)
         deleted = [t for t in tasks if t["id"] == task_id]
-        data[list_name] = [t for t in tasks if t["id"] != task_id]
+        tasks[:] = [t for t in tasks if t["id"] != task_id]   # в разделе пользователя, не в корне файла
         _save(data)
-        if len(data[list_name]) < before:
+        if len(tasks) < before:
             import undo_addon
             if deleted:
                 undo_addon.record(user_id, "todo_delete", {"id": task_id, "list": list_name, "todo": deleted[0]}, f"Задача #{task_id}")
@@ -308,8 +309,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         data      = _load()
         tasks     = _get_list(data, user_id, list_name)
         before    = len(tasks)
-        data[list_name] = [t for t in tasks if not t.get("done")]
-        cleared   = before - len(data[list_name])
+        tasks[:]  = [t for t in tasks if not t.get("done")]
+        cleared   = before - len(tasks)
         _save(data)
         await q.answer(f"Очищено {cleared} задач 🧹")
         await q.edit_message_reply_markup(reply_markup=None)
@@ -319,8 +320,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data_str.startswith("todo_clearall:"):
         list_name = data_str[14:]
         data      = _load()
-        count     = len(data.get(list_name, []))
-        data[list_name] = []
+        tasks     = _get_list(data, user_id, list_name)   # только свои (раньше — корень файла / чужой uid)
+        count     = len(tasks)
+        tasks.clear()
         _save(data)
         await q.answer(f"Список «{list_name}» очищен ({count} задач) 🗑")
         await q.edit_message_reply_markup(reply_markup=None)
@@ -330,23 +332,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 # ── Регистрация ───────────────────────────────────────────────────────────────
 
 async def cmd_todos_renumber(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    data = _load()
-    if not data:
-        await update.message.reply_text("📋 Списков задач нет.")
-        return
-    total = 0
-    lists_done = 0
-    for list_name, tasks in data.items():
-        if not isinstance(tasks, list) or not tasks:
-            continue
-        tasks.sort(key=lambda x: x.get("id", 0))
-        for i, x in enumerate(tasks, 1):
-            x["id"] = i
-        total += len(tasks)
-        lists_done += 1
-    _save(data)
+    """Отключено: к номеру задачи привязаны вложения (папка todo_<номер>),
+    перенумерация перепутала бы файлы. Старая версия к тому же работала
+    только со старым общим форматом файла."""
     await update.message.reply_text(
-        f"✅ Задачи перенумерованы: {lists_done} списков, {total} задач. Каждый список — 1..N."
+        "ℹ️ Перенумерация задач отключена: к номерам привязаны вложения. "
+        "Пропуски в номерах ничему не мешают."
     )
 
 
@@ -367,7 +358,8 @@ async def cmd_todo_deadline(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     
     data = _load()
     found = False
-    for list_name, tasks in data.items():
+    mine = data.get(str(user_id)) if isinstance(data.get(str(user_id)), dict) else {}
+    for list_name, tasks in mine.items():
         if not isinstance(tasks, list):
             continue
         for task in tasks:
@@ -377,9 +369,15 @@ async def cmd_todo_deadline(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                     msg = f"📅 Дедлайн: {deadline}" if deadline else f"📅 #{task_id}: нет дедлайна"
                     await update.message.reply_text(msg)
                 else:
-                    from utils import _parse_reminder_time
-                    time_str = " ".join(args[1:])
-                    dt_local = _parse_reminder_time(time_str, _user_tz(user_id, context))
+                    # раньше звалась несуществующая utils._parse_reminder_time — команда падала
+                    from bot_parsers import parse_natural_when_and_text
+                    from config import _user_tz as _cfg_tz
+                    try:
+                        dt_local, _ = parse_natural_when_and_text(
+                            list(args[1:]), default_text="дедлайн", require_text=False,
+                            user_tz=_cfg_tz(context.bot_data, user_id))
+                    except Exception:
+                        dt_local = None
                     if dt_local and dt_local > datetime.now(tz=TZ):
                         task["deadline_at"] = dt_local.isoformat()
                         _save(data)

@@ -69,6 +69,8 @@ def _collect_structured_data(user_id: int, tz: ZoneInfo) -> dict[str, list[dict]
         if notes:
             items = []
             for n in notes:
+                if (n.get("user_id") if n.get("user_id") is not None else 507121583) != int(user_id):
+                    continue   # только свои заметки
                 tags = " ".join(f"#{t}" for t in n.get("tags", []))
                 tag_text = f" {tags}" if tags else ""
                 items.append({
@@ -114,6 +116,8 @@ def _collect_structured_data(user_id: int, tz: ZoneInfo) -> dict[str, list[dict]
         if birthdays:
             items = []
             for b in birthdays:
+                if b.get("user_id") != int(user_id):
+                    continue   # только свои ДР
                 year_str = f" ({b['birth_year']} г.р.)" if b.get("birth_year") else ""
                 items.append({
                     "id": b["name"],
@@ -129,6 +133,8 @@ def _collect_structured_data(user_id: int, tz: ZoneInfo) -> dict[str, list[dict]
     try:
         upd_path = Path("/root/telegram_bot/Data/upd_values.json")
         upd = json.loads(upd_path.read_text(encoding="utf-8"))
+        if int(user_id) != 507121583:
+            upd = {}   # шаблоны /upd общие и служебные — только владельцу
         if any(upd.values()):
             items = []
             for field, values in upd.items():
@@ -477,7 +483,7 @@ def rebuild_search_index() -> tuple[int, int, int]:
             txt = n.get("text", "") + " " + " ".join(n.get("tags", []))
             cur.execute(
                 "INSERT INTO search_index (kind, ref_id, user_id, text, roots) VALUES (?, ?, ?, ?, ?)",
-                ("note", n["id"], 507121583, txt, _roots(txt)),
+                ("note", n["id"], int(n.get("user_id") or 507121583), txt, _roots(txt)),
             )
             notes_count += 1
     except Exception:

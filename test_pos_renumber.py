@@ -55,20 +55,17 @@ class TestResolveRid:
 
 
 class TestNotesRenumber:
-    def test_renumber_sorts_and_compacts(self, monkeypatch):
+    """Перенумерация отключена: номера общие для всех пользователей и к ним
+    привязаны вложения. Старая версия сохраняла только заметки вызвавшего."""
+    def test_renumber_disabled_keeps_data(self, monkeypatch):
         import notes_addon as na
-        saved = {}
-        fixture = [
-            {"id": 5, "text": "a", "tags": []},
-            {"id": 2, "text": "b", "tags": []},
-            {"id": 9, "text": "c", "tags": []},
-        ]
-        monkeypatch.setattr(na, "_load", lambda: [dict(n) for n in fixture])
-        monkeypatch.setattr(na, "_save", lambda notes: saved.update(notes=notes))
+        called = {"saved": False}
+        monkeypatch.setattr(na, "_load", lambda: [{"id": 5, "text": "a", "user_id": 1}, {"id": 2, "text": "b", "user_id": 2}])
+        monkeypatch.setattr(na, "_save", lambda notes: called.update(saved=True))
         update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
         asyncio.run(na.cmd_notes_renumber(update, SimpleNamespace()))
-        assert [n["id"] for n in saved["notes"]] == [1, 2, 3]
-        assert [n["text"] for n in saved["notes"]] == ["b", "a", "c"]
+        assert called["saved"] is False
+        assert "отключена" in update.message.reply_text.call_args[0][0]
 
     def test_empty_does_not_save(self, monkeypatch):
         import notes_addon as na
@@ -81,17 +78,12 @@ class TestNotesRenumber:
 
 
 class TestTodosRenumber:
-    def test_per_list_compact(self, monkeypatch):
+    def test_renumber_disabled_keeps_data(self, monkeypatch):
         import todo_addon as ta
-        saved = {}
-        fixture = {
-            "main": [{"id": 3, "text": "x"}, {"id": 1, "text": "y"}],
-            "work": [{"id": 7, "text": "z"}],
-        }
-        monkeypatch.setattr(ta, "_load", lambda: {k: [dict(t) for t in v] for k, v in fixture.items()})
-        monkeypatch.setattr(ta, "_save", lambda data: saved.update(data=data))
+        called = {"saved": False}
+        monkeypatch.setattr(ta, "_load", lambda: {"1": {"main": [{"id": 3, "text": "x"}]}})
+        monkeypatch.setattr(ta, "_save", lambda data: called.update(saved=True))
         update = SimpleNamespace(message=SimpleNamespace(reply_text=AsyncMock()))
         asyncio.run(ta.cmd_todos_renumber(update, SimpleNamespace()))
-        assert [t["id"] for t in saved["data"]["main"]] == [1, 2]
-        assert [t["text"] for t in saved["data"]["main"]] == ["y", "x"]
-        assert [t["id"] for t in saved["data"]["work"]] == [1]
+        assert called["saved"] is False
+        assert "отключена" in update.message.reply_text.call_args[0][0]
