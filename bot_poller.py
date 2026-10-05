@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 from croniter import croniter
 from zoneinfo import ZoneInfo
-from telegram.ext import Application
+from telegram.ext import Application, ContextTypes
 
 from config import (
     TZ, UTC, DEFAULT_TZ_KEY,

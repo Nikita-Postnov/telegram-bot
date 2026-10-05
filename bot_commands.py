@@ -1191,8 +1191,9 @@ async def cmd_add_cron(update, context) -> None:
     chat_id = update.effective_chat.id
     thread_id = msg.message_thread_id
 
-    # Resolve user TZ (best-effort)
+    # Resolve user TZ (best-effort). Раньше db не был определён → всегда Москва
     try:
+        db = context.application.bot_data["db"]
         tz_key = await db.get_user_tz(user_id)
     except Exception:
         tz_key = "Europe/Moscow"
