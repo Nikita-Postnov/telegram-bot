@@ -391,20 +391,15 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 next_run_utc_ts=next_utc, created_at_utc_ts=created,
                 attachment_file_id=_attachment_file_id, attachment_type=_attachment_type,
             )
+            await wake_poller(context.application)
+            # раньше: сообщение падало на неопределённом wd_str и дублировалось
+            wd_str = ",".join((RU_WD_NAMES[w] if 0 <= w < len(RU_WD_NAMES) else str(w)) for w in weekdays)
             await send_to_context(
                 update,
                 context,
                 f"Создано напоминание по дням ({wd_str} в {t.strftime('%H:%M')}). "
                 f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, mw_text, rid),
                 reply_markup=reminder_actions_kb(rid, mw_text, include_hide=True),
-            )
-            await wake_poller(context.application)
-            wd_str = ",".join(RU_WD_NAMES[w] for w in weekdays)
-            await send_to_context(
-                update, context,
-                f"Создано напоминание по дням ({wd_str} в {t.strftime('%H:%M')}). "
-                f"Ближайшее: {next_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})." + await _dup_suffix(db, ctx.user_id, yearly_text, rid),
-                reply_markup=reminder_actions_kb(rid, yearly_text, include_hide=True),
             )
             await try_delete_user_command(update, context)
             return

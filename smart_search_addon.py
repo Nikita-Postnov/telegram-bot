@@ -531,35 +531,73 @@ async def _fts5_rebuild_loop():
             log.warning("FTS5 reindex error: %r", e)
 
 
+_FUZZY_ICONS = {"rem": "🔔", "note": "📝", "todo": "✅", "birthday": "🎂", "upd": "📄"}
+
+
+def _search_and_combine(query: str, user_id: int, tz: ZoneInfo = TZ) -> list[dict]:
+    """Поиск с опечатками по СВОИМ данным (напоминания, заметки, задачи, ДР).
+    Оценка — по лучшему совпадению каждого слова запроса со словами записи,
+    а не по всему тексту целиком (иначе опечатка в длинной заметке не находится)."""
+    import difflib
+    q_words = [w for w in re.findall(r"\w+", query.lower()) if len(w) >= 2]
+    if not q_words:
+        return []
+    out = []
+    for kind, items in _collect_structured_data(user_id, tz).items():
+        for it in items:
+            st = it.get("search_text") or (it.get("text") or "").lower()
+            words = re.findall(r"\w+", st)
+            if not words:
+                continue
+            per = []
+            for qw in q_words:
+                if qw in st:
+                    per.append(1.0)
+                    continue
+                cand = [w for w in words if len(w) >= 3 and abs(len(w) - len(qw)) <= 2]
+                best = max((difflib.SequenceMatcher(None, qw, w).ratio() for w in cand), default=0.0)
+                per.append(best)
+            score = sum(per) / len(per)
+            if score >= 0.65:
+                out.append({"kind": kind, "text": it.get("display") or it.get("text", ""),
+                            "relevance_score": int(round(score * 100))})
+    out.sort(key=lambda r: r["relevance_score"], reverse=True)
+    return out
+
+
 async def cmd_search_fuzzy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Fuzzy search with typo tolerance"""
-    query = " ".join(context.args or [])
-    if not query:
-        await send_to_context(update, context, "Use: /search_fuzzy <query>")
-        return
-    
+    """/search_fuzzy запрос — поиск с опечатками по своим записям."""
+    from bot_helpers import send_to_context
     user_id = update.effective_user.id
-    improver = SearchImprover()
-    
+    if not is_allowed(user_id, context.bot_data):
+        return
+    query = " ".join(context.args or []).strip()
+    if not query:
+        await send_to_context(update, context, "Использование: /search_fuzzy запрос\nНаходит и с опечатками: /search_fuzzy малако")
+        return
     try:
-        all_results = _search_and_combine(query, user_id)
-        if not all_results:
-            await send_to_context(update, context, "No results found")
+        from config import _user_tz
+        tz = _user_tz(context.bot_data, user_id)
+    except Exception:
+        tz = TZ
+    try:
+        ranked = _search_and_combine(query, user_id, tz)
+        if not ranked:
+            await send_to_context(update, context, f"🔍 «{query}»: ничего похожего не нашёл.")
             return
-        
-        ranked = improver.rank_results(all_results, query)
-        improver.cache_search_result(query, user_id, ranked)
-        
-        lines = [f"Search: {query}"]
+        try:
+            SearchImprover.cache_search_result(query, user_id, ranked)
+        except Exception:
+            pass
+        lines = [f"🔍 Похожее на «{query}»:"]
         for i, r in enumerate(ranked[:10], 1):
-            text = r.get("text", "")[:50]
-            score = int(r.get("relevance_score", 0))
-            lines.append(f"{i}. {text} ({score}%)")
-        
-        msg = "\n".join(lines)
-        await send_to_context(update, context, msg[:3000])
+            text = r["text"].replace("\n", " ")
+            text = text[:60] + ("…" if len(text) > 60 else "")
+            lines.append(f"{i}. {_FUZZY_ICONS.get(r['kind'], '•')} {text} ({r['relevance_score']}%)")
+        await send_to_context(update, context, "\n".join(lines)[:3000])
     except Exception as e:
-        await send_to_context(update, context, f"Error: {e}")
+        log.warning("search_fuzzy failed: %r", e)
+        await send_to_context(update, context, "❌ Поиск не удался, попробуй /search")
 
 
 def setup(app: Application) -> None:

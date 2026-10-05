@@ -100,8 +100,6 @@ async def cmd_quietoff(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     else:
         await update.message.reply_text("Тихие часы не были установлены.")
 
-        await update.message.reply_text(f"Ошибка: {e}")
-
 
 # ─── /stats ───────────────────────────────────────────────────────────────────
 
