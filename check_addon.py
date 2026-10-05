@@ -321,6 +321,13 @@ async def _cb_check_fired(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     db = context.application.bot_data["db"]
     rem = await db.get_by_id(rid)
+    # номер в кнопке можно подделать: только своё или из этого же чата
+    try:
+        if rem is not None and int(rem.user_id) != int(update.effective_user.id) \
+                and int(rem.chat_id) != int(update.effective_chat.id):
+            return
+    except Exception:
+        return
     name = None
     if rem is not None and getattr(rem, "checklist", None):
         try:

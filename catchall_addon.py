@@ -178,6 +178,9 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # === Если пользователь редактирует/создаёт макрос — перехват ===
     try:
+        from config import _OWNER_ID as _MO
+        if update.effective_user.id != _MO:
+            raise LookupError  # макросы — общие, только владельцу
         from macros_addon import on_macro_input
         if await on_macro_input(update, context):
             return
@@ -186,6 +189,9 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # === Проверка макросов (до сохранения в notes) ===
     try:
+        from config import _OWNER_ID as _MO
+        if update.effective_user.id != _MO:
+            raise LookupError  # макросы — общие, только владельцу
         from macros_addon import try_execute_macro
         if await try_execute_macro(update, context, text):
             return
@@ -225,7 +231,7 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             note_id = _pending_edit["note_id"]
             context.user_data.pop("pending_catchall_edit", None)
             notes = load_notes()
-            note = next((n for n in notes if n.get("id") == note_id), None)
+            note = next((n for n in notes if n.get("id") == note_id and _mine(n, update.effective_user.id)), None)
             if not note:
                 await safe_send(update.message, f"❌ Заметка #{note_id} не найдена (удалена?)")
                 return
@@ -271,6 +277,14 @@ async def catchall_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _save_as_note(update, context, text)
 
 
+def _mine(note: dict, uid) -> bool:
+    """Заметка принадлежит пользователю (кнопки несут номер — его можно подделать)."""
+    try:
+        return int(note.get("user_id")) == int(uid)
+    except Exception:
+        return False
+
+
 async def catchall_del_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     try:
@@ -288,7 +302,7 @@ async def catchall_del_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.edit_message_text("❌ Ошибка: неверный индекс.")
         return
     notes = load_notes()
-    note = next((n for n in notes if n.get("id") == note_id), None)
+    note = next((n for n in notes if n.get("id") == note_id and _mine(n, update.effective_user.id)), None)
     if note:
         notes.remove(note)
         save_notes(notes)
@@ -324,7 +338,7 @@ async def catchall_edit_callback(update: Update, context: ContextTypes.DEFAULT_T
     except (ValueError, IndexError):
         return
     notes = load_notes()
-    note = next((n for n in notes if n.get("id") == note_id), None)
+    note = next((n for n in notes if n.get("id") == note_id and _mine(n, update.effective_user.id)), None)
     if not note:
         try:
             await query.edit_message_text("❌ Заметка не найдена")

@@ -275,7 +275,7 @@ async def on_photo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "tags": [],
             "pinned": False,
             "source": "photo",
-            "user_id": 507121583,
+            "user_id": int(update.effective_user.id),
         }
         notes.append(note)
         save_notes(notes)
@@ -393,7 +393,7 @@ async def on_photo_savevision_cb(update: Update, context: ContextTypes.DEFAULT_T
         "tags": ["vision"],
         "pinned": False,
         "source": "photo_vision",
-        "user_id": 507121583,
+        "user_id": int(update.effective_user.id),
     }
     notes.append(note)
     save_notes(notes)
@@ -404,7 +404,7 @@ async def on_photo_savevision_cb(update: Update, context: ContextTypes.DEFAULT_T
         pass
 
 
-def _save_ocr_note(text: str, file_id: str) -> int:
+def _save_ocr_note(text: str, file_id: str, uid: int) -> int:
     notes = load_notes()
     nid = next_note_id(notes)
     notes.append({
@@ -415,7 +415,7 @@ def _save_ocr_note(text: str, file_id: str) -> int:
         "tags": [],
         "pinned": False,
         "source": "photo_ocr",
-        "user_id": 507121583,
+        "user_id": int(uid),
     })
     save_notes(notes)
     return nid
@@ -447,7 +447,7 @@ async def on_photo_ocr_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if action == "ocrtodo":
         import todo_addon as _t
         _data = _t._load()
-        _tasks = _t._get_list(_data, _t.DEFAULT_LIST)
+        _tasks = _t._get_list(_data, update.effective_user.id, _t.DEFAULT_LIST)  # раньше падало: не хватало аргумента
         _pr, _txt = _t._parse_priority(prev["text"])
         _task = {
             "id": _t._next_id(_tasks),
@@ -498,7 +498,7 @@ async def on_photo_ocr_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             pass
         return
     if action == "ocrsave":
-        nid = _save_ocr_note(prev["text"], prev["file_id"])
+        nid = _save_ocr_note(prev["text"], prev["file_id"], update.effective_user.id)
         context.user_data.pop("photo_ocr_preview", None)
         try:
             await query.edit_message_text(f"\U0001f4dd Заметка #{nid} сохранена:\n\n{prev['text'][:600]}")
@@ -540,7 +540,7 @@ async def on_photo_ocr_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
     new_text = msg.text.strip()
     context.user_data.pop("photo_ocr_edit", None)
-    nid = _save_ocr_note(new_text, ed["file_id"])
+    nid = _save_ocr_note(new_text, ed["file_id"], update.effective_user.id)
     try:
         await msg.reply_text(f"\U0001f4dd Заметка #{nid} сохранена с исправленным текстом:\n\n{new_text[:600]}")
     except Exception:
