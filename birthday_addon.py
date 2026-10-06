@@ -1012,7 +1012,7 @@ async def cmd_birthday_test(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             for b in hits:
                 yr = b.get("birth_year")
                 age = f" ({d.year - yr})" if yr else ""
-                out.append(f"  🎂 {b.get('name','?')}{age}")
+                out.append(f"  🎂 {b.get('name','?')}{age}" + _gift_lines(b))
     if not found:
         out.append("Нет ДР в ближайшие 4 дня.")
 
@@ -1049,6 +1049,23 @@ def setup(app: Application) -> None:
 # ═══ Ежедневная автопроверка ДР ═══
 
 _birthday_auto_state_path = __import__("pathlib").Path("/root/telegram_bot/Data/birthday_auto.json")
+
+def _gifts_of(b) -> list[str]:
+    """BDAYGIFT v1: идеи подарков, записанные в MiniApp (поле gifts)."""
+    g = b.get("gifts") if isinstance(b, dict) else None
+    if not isinstance(g, list):
+        return []
+    return [" ".join(str(x).split())[:200] for x in g if isinstance(x, str) and x.strip()][:20]
+
+
+def _gift_lines(b) -> str:
+    import html as _h
+    g = _gifts_of(b)
+    if not g:
+        return ""
+    more = f" …и ещё {len(g) - 5}" if len(g) > 5 else ""
+    return "\n    \U0001f381 " + "; ".join(_h.escape(x) for x in g[:5]) + more
+
 
 async def check_birthdays_daily(app) -> None:
     """Автопроверка ДР — вызывается job_queue ежедневно в 07:30."""
@@ -1088,7 +1105,7 @@ async def check_birthdays_daily(app) -> None:
         name = b.get("name", "?")
         year = b.get("birth_year")
         age_str = f" ({target_year - year} лет)" if year else ""
-        return f"\U0001f382 {name}{age_str}"
+        return f"\U0001f382 {name}{age_str}" + _gift_lines(b)
 
     d0 = now.date()
     DELTA_LABELS = {
@@ -1097,16 +1114,21 @@ async def check_birthdays_daily(app) -> None:
         2: "\U0001f4c5 <b>Послезавтра день рождения:</b>",
         3: "\U0001f4c5 <b>Через 3 дня день рождения:</b>",
         4: "\U0001f4c5 <b>Через 4 дня день рождения:</b>",
+        7: "\U0001f381 <b>Через неделю день рождения — время выбрать подарок:</b>",
     }
+    # BDAYGIFT v1: за неделю — только тем, у кого записаны идеи подарков
+    DELTAS = (0, 1, 2, 3, 4, 7)
     # Группируем ДР по чату-владельцу: в каждый чат уходят ТОЛЬКО его записи,
     # чтобы ДР одного пользователя не утекали в чат другого.
     any_hits = False
     # chat_id -> {"tid": thread_id, "bds": [(b, target_year), ...]}
     per_chat: dict = {}
-    for delta in range(5):
+    for delta in DELTAS:
         d = d0 + timedelta(days=delta)
         for b in bdays:
             if not _match(b, d):
+                continue
+            if delta == 7 and not _gifts_of(b):
                 continue
             cid = b.get("chat_id")
             if not cid:
@@ -1123,7 +1145,7 @@ async def check_birthdays_daily(app) -> None:
 
     for cid, slot in per_chat.items():
         lines_out = []
-        for delta in range(5):
+        for delta in DELTAS:
             if delta not in slot["by_delta"]:
                 continue
             yr, bds = slot["by_delta"][delta]
