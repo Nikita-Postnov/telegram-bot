@@ -73,7 +73,15 @@ def test_create_by_plain_text(env):
     assert _local(new[0]["next_run_utc_ts"]).hour == 10
 
 
-def test_bad_input_creates_nothing(env):
+def test_bad_input_creates_nothing(env, monkeypatch):
+    # ИИ не разобрал ввод — бот ничего не создаёт и подсказывает. (Без подмены итог зависел от часов:
+    # по инструкции ИИ «нет времени → 09:00», а это в будущем только до 9 утра.)
+    import rem_handlers
+
+    async def ai_fail(*a, **k):
+        raise ValueError("не понял")
+    monkeypatch.setattr(rem_handlers, "_ai_parse_reminder", ai_fail)
+    monkeypatch.setattr(rem_handlers, "_ai_parse_recurring", ai_fail)
     for cmd in ("/rem", "/rem абракадабра без времени", "/rem_every", "/rem_every 0 minutes x", "/rem_cron 99 99 * * * x",
                 "/rem_weekdays 25:99 x"):
         new, sent = _new(env, cmd)
@@ -107,3 +115,16 @@ def test_timezone_change_affects_new_reminders(env):
     d = datetime.fromtimestamp(new[0]["next_run_utc_ts"], ZoneInfo("Asia/Yekaterinburg"))
     assert d.hour == 9, d
     env.run(K.O, "/tz Europe/Moscow")
+
+
+def test_empty_rem_never_goes_to_ai(env, monkeypatch):
+    """Пустая /rem — подсказка, без ИИ (раньше после полуночи ИИ «придумывал» 09:00 и создавал напоминание)."""
+    import rem_handlers
+    called = []
+
+    async def ai(*a, **k):
+        called.append(a)
+        raise AssertionError("ИИ не должен вызываться")
+    monkeypatch.setattr(rem_handlers, "_ai_parse_reminder", ai)
+    new, sent = _new(env, "/rem")
+    assert new == [] and called == [] and "Распознаю" not in K.sent_texts(sent) and sent

@@ -42,31 +42,77 @@ def _save(data: list[dict]) -> None:
     _WORDS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-# ── AI объяснение ─────────────────────────────────────────────────────────────
+# ── Значение слова: RUDICT v1 — из Викисловаря; ИИ только если в словаре нет ────
 
-async def _explain_word(word: str) -> dict:
-    """Получает объяснение слова через Groq."""
-    
+# поля, которые приходят из словаря/ИИ целиком — при обновлении старые значения убираем
+_ENTRY_FIELDS = ("definition", "example", "example_src", "synonyms", "senses", "source", "url", "ai")
+
+
+async def _explain_word_ai(word: str) -> dict:
+    """Запасной путь: слова нет в словаре. Строгий промпт; несуществующее слово — ValueError с подсказкой."""
     client = AsyncGroq(api_key=_GROQ_KEY_PATH.read_text(encoding="utf-8").strip(), timeout=45.0)
-
     prompt = (
-        f"Объясни слово «{word}» по следующей схеме строго в JSON формате без markdown:\n"
-        f'{{"definition": "краткое определение", '
-        f'"example": "пример использования в предложении", '
-        f'"synonyms": ["синоним1", "синоним2", "синоним3"]}}\n'
-        f"Отвечай только JSON, без пояснений."
+        f"Слово или выражение: «{word}».\n"
+        "Ты — составитель толкового словаря русского языка (как Ожегов, Ефремова). "
+        "Если такого слова в русском языке нет или оно написано с ошибкой — ответь "
+        '{"exists": false, "suggest": "правильное написание или пустая строка"}. '
+        "Иначе дай точное словарное толкование: все основные значения, нумеруя «1) … 2) …», с пометами "
+        "(разг., книжн., устар., перен., спец.), без выдумок; не расширяй и не сужай значение. "
+        "Пример — короткое естественное предложение. Синонимы — только точные. Формат строго JSON без markdown:\n"
+        '{"exists": true, "definition": "…", "example": "…", "synonyms": ["…"]}'
     )
-
-    response = await groq_call(client.chat.completions.create, 
+    response = await groq_call(client.chat.completions.create,
         model="openai/gpt-oss-120b",
         messages=[{"role": "user", "content": prompt}],
-        max_tokens=300,
-        temperature=0.3,
+        max_tokens=700,
+        temperature=0,
     )
-    text = response.choices[0].message.content.strip()
-    # Убираем markdown если есть
-    text = text.replace("```json", "").replace("```", "").strip()
-    return json.loads(text)
+    text = (response.choices[0].message.content or "").replace("```json", "").replace("```", "").strip()
+    import re as _re
+    data = None
+    for cand in reversed(_re.findall(r"\{.*\}", text, _re.S)):
+        try:
+            data = json.loads(cand)
+            break
+        except Exception:
+            continue
+    if not isinstance(data, dict):
+        raise ValueError("не понял ответ ИИ")
+    if data.get("exists") is False:
+        sug = str(data.get("suggest") or "").strip()
+        raise ValueError("такого слова нет" + (f" — может, «{sug}»?" if sug else ""))
+    syn = data.get("synonyms") or []
+    return {"definition": str(data.get("definition") or "").strip(), "example": str(data.get("example") or "").strip(),
+            "synonyms": [str(x).strip() for x in syn if str(x).strip()][:8] if isinstance(syn, list) else []}
+
+
+async def _explain_word(word: str) -> dict:
+    """Значение слова: сначала Викисловарь (дословно, с пометами и источником), иначе ИИ с пометкой ai=True.
+    → поля записи + word (как в словаре, с исправленной опечаткой) и corrected_from."""
+    import asyncio
+    import ru_dict
+    try:
+        res = await asyncio.to_thread(ru_dict.lookup, word)
+    except Exception as e:                                   # словарь недоступен — не молчим, идём к ИИ
+        log.warning("ru_dict lookup failed: %r", e)
+        res = {"found": False, "suggestions": [], "error": type(e).__name__}
+    if res.get("found"):
+        f = ru_dict.entry_fields(res)
+        f.update({"ai": False, "word": res["word"], "corrected_from": res["query"] if res.get("corrected") else ""})
+        return f
+    sugg = res.get("suggestions") or []
+    data = await _explain_word_ai(sugg[0] if sugg else word)
+    data.update({"ai": True, "source": "", "url": "", "senses": [], "example_src": "",
+                 "word": sugg[0] if sugg else word, "corrected_from": word if sugg else ""})
+    return data
+
+
+def _apply(entry: dict, data: dict) -> dict:
+    for k in _ENTRY_FIELDS:
+        entry.pop(k, None)
+    entry.update({k: data[k] for k in _ENTRY_FIELDS if k in data})
+    entry.pop("own", None)
+    return entry
 
 
 def _key(word: str) -> str:
@@ -83,20 +129,29 @@ def _by_payload(words: list, payload: str):
 
 
 def _fmt_word(entry: dict) -> str:
-    """Форматирует запись из словаря."""
+    """Форматирует запись из словаря: значения, пример, синонимы и откуда значение."""
     word       = entry["word"]
     definition = entry.get("definition", "")
     example    = entry.get("example", "")
     synonyms   = ", ".join(entry.get("synonyms", []))
     added      = entry.get("added", "")[:10]
 
+    if len(definition) > 2500:
+        definition = definition[:2500].rsplit("\n", 1)[0] + "\n…"
     lines = [f"📖 <b>{h(word)}</b>"]
     if definition:
         lines.append(f"<i>{h(definition)}</i>")
     if example:
-        lines.append(f"\n💬 {h(example)}")
+        src = entry.get("example_src") or ""
+        lines.append(f"\n💬 {h(example[:600])}" + (f" <i>— {h(src)}</i>" if src else ""))
     if synonyms:
         lines.append(f"\n🔗 Синонимы: {h(synonyms)}")
+    if entry.get("url"):
+        lines.append(f'\n📚 <a href="{h(entry["url"])}">{h(entry.get("source") or "Викисловарь")}</a>')
+    elif entry.get("ai"):
+        lines.append("\n🤖 Значение от ИИ — в словаре не нашёл, проверь")
+    elif entry.get("own"):
+        lines.append("\n✍️ Своё определение")
     if added:
         lines.append(f"\n📅 Добавлено: {h(added)}")
     return "\n".join(lines)
@@ -124,16 +179,24 @@ async def cmd_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = await update.message.reply_text("🔍 Проверяю слово...")
     await safe_edit(msg, f"📖 Ищу значение «{word}»...")
 
-    try:
-        data = await _explain_word(word)
-    except Exception as e:
-        log.exception("word explain error: %r", e)
-        await safe_edit(msg, f"❌ Не удалось получить объяснение: {e}")
-        return
-
-    # Сохраняем в словарь (без дублей)
+    # уже есть — не ходим в словарь
     words = _load()
     existing = next((w for w in words if w["word"].lower() == word.lower()), None)
+    data = None
+    if not existing:
+        try:
+            data = await _explain_word(word)
+        except ValueError as e:
+            await safe_edit(msg, f"❌ «{h(word)}»: {h(str(e))}", parse_mode="HTML")
+            return
+        except Exception as e:
+            log.exception("word explain error: %r", e)
+            await safe_edit(msg, f"❌ Не удалось получить объяснение: {h(str(e))}", parse_mode="HTML")
+            return
+        fixed = data.get("corrected_from") or ""
+        word = data.get("word") or word
+        words = _load()
+        existing = next((w for w in words if w["word"].lower() == word.lower()), None)
     if existing:
         await safe_edit(msg, 
             _fmt_word(existing) + "\n\n⚠️ Слово уже есть в словаре.",
@@ -145,18 +208,16 @@ async def cmd_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
     else:
-        words.append({
-            "word":       word,
-            "definition": data.get("definition", ""),
-            "example":    data.get("example", ""),
-            "synonyms":   data.get("synonyms", []),
-            "added":      datetime.now(tz=TZ).strftime("%Y-%m-%d"),
-        })
+        entry = _apply({"word": word}, data)
+        entry["added"] = datetime.now(tz=TZ).strftime("%Y-%m-%d")
+        words.append(entry)
         action = "добавлено"
     _save(words)
 
     entry = next(w for w in _load() if w["word"].lower() == word.lower())
     text  = _fmt_word(entry) + f"\n\n✅ Слово {action} в словарь"
+    if fixed:
+        text = f"✏️ Исправил написание: {h(fixed)} → <b>{h(word)}</b>\n\n" + text
 
     kb = InlineKeyboardMarkup([[
         InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{_key(word)}"),
@@ -289,12 +350,17 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await q.edit_message_text(f"🔄 Обновляю «{word}»...")
         try:
             new_data = await _explain_word(word)
-            existing.update(new_data)
-            existing.pop("own", None)   # своё определение (из MiniApp) заменено ответом ИИ
+            words = _load()
+            existing = _by_payload(words, data[12:]) or existing
+            _apply(existing, new_data)                 # своё определение (из MiniApp) заменено словарём
+            fixed = new_data.get("corrected_from") or ""
+            if fixed and not any(w is not existing and w["word"].lower() == new_data["word"].lower() for w in words):
+                existing["word"] = word = new_data["word"]
             existing["added"] = __import__("datetime").datetime.now(tz=TZ).strftime("%Y-%m-%d")
             _save(words)
             await q.edit_message_text(
-                _fmt_word(existing) + "\n\n✅ Слово обновлено.",
+                (f"✏️ Исправил написание: {h(fixed)} → <b>{h(word)}</b>\n\n" if fixed else "")
+                + _fmt_word(existing) + "\n\n✅ Слово обновлено.",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{_key(word)}"),
@@ -302,7 +368,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 ]])
             )
         except Exception as e:
-            await q.edit_message_text(f"❌ Ошибка обновления: {e}")
+            await q.edit_message_text(f"❌ Ошибка обновления: {e}")   # RUDICT v1
         return
 
     if data.startswith("word_show:"):
