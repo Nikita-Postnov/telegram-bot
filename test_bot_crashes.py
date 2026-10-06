@@ -29,8 +29,12 @@ def test_agenda_usage_and_only_own(monkeypatch):
     asyncio.run(ag.cmd_agenda(u, NS(args=[], bot_data={}, application=NS(bot_data={}))))
     assert "/agenda" in u.message.reply_text.call_args[0][0]          # раньше NameError: USE
 
-    import time
-    soon = int(time.time()) + 3600
+    # время внутри того же окна «сегодня», что берёт повестка (раньше «через час» — после 23:00 это уже завтра)
+    import ask_core
+    from datetime import datetime
+    from zoneinfo import ZoneInfo as _Z
+    st, en, _ = ask_core.resolve_window("сегодня", datetime.now(_Z("Europe/Moscow")))
+    soon = int(st.timestamp() + (en.timestamp() - st.timestamp()) / 2)
 
     class Db:
         async def fetch_all_reminders_raw(self):

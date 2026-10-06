@@ -566,6 +566,11 @@ async def cmd_rem(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await try_delete_user_command(update, context)
         return
 
+    if not args and not replied_text and not _attachment_file_id:
+        # REMEMPTY v1: пустая /rem — подсказка; раньше пустая строка уходила в ИИ, и после полуночи
+        # выдуманное им «09:00» оказывалось в будущем — создавалось напоминание из ничего
+        await send_to_context(update, context, _REM_ONCE_HELP)
+        return
     try:
         dt_local, text = parse_natural_when_and_text(
             args, default_text=replied_text, require_text=True, user_tz=user_tz,
