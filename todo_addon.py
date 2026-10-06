@@ -265,7 +265,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     # Отметить/снять выполнение
     if data_str.startswith("todo_toggle:"):
-        _, list_name, task_id_str = data_str.split(":", 2)
+        list_name, task_id_str = data_str.split(":", 1)[1].rsplit(":", 1)   # в имени списка может быть «:»
         task_id = int(task_id_str)
         data    = _load()
         tasks   = _get_list(data, user_id, list_name)
@@ -287,7 +287,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     # Удалить задачу
     if data_str.startswith("todo_del:"):
-        _, list_name, task_id_str = data_str.split(":", 2)
+        list_name, task_id_str = data_str.split(":", 1)[1].rsplit(":", 1)   # в имени списка может быть «:»
         task_id = int(task_id_str)
         data    = _load()
         tasks   = _get_list(data, user_id, list_name)

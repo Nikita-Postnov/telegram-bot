@@ -139,7 +139,9 @@ async def cmd_guests(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
     lines = [f"👥 Гостей: {len(guests)}"] + [f" • {g}" for g in guests]
-    await (update.message or update.effective_message).reply_text("\n".join(lines))
+    from bot_helpers import split_by_lines
+    for _chunk in split_by_lines("\n".join(lines)):          # много ДР не влезало в одно сообщение
+        await (update.message or update.effective_message).reply_text(_chunk)
 _NOTIFY_HOUR    = 7   # время уведомления
 _NOTIFY_MINUTE  = 0
 
@@ -600,7 +602,9 @@ async def cmd_birthdays(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         lines.append(f"• {name}{age_str} — {when}")
         lines += remind_info
 
-    await (update.message or update.effective_message).reply_text("\n".join(lines))
+    from bot_helpers import split_by_lines
+    for _chunk in split_by_lines("\n".join(lines)):          # много ДР не влезало в одно сообщение
+        await (update.message or update.effective_message).reply_text(_chunk)
 
 
 async def cmd_birthday_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

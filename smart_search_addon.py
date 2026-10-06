@@ -149,25 +149,26 @@ def _collect_structured_data(user_id: int, tz: ZoneInfo) -> dict[str, list[dict]
     except Exception:
         pass
 
-    # Словарь
+    # Словарь: words.json (общий, команды /word — только владельца). Раньше читалась таблица words,
+    # которой в базе нет, — слова в поиск не попадали никогда.
     try:
-        conn = sqlite3.connect(str(DB_PATH))
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT word, translation FROM words WHERE user_id=? LIMIT 200",
-            (user_id,)
-        ).fetchall()
-        conn.close()
-        if rows:
+        from config import _OWNER_ID as _OWN
+        if int(user_id) == int(_OWN):
+            import json as _json
+            words = _json.loads(Path("/root/telegram_bot/Data/words.json").read_text(encoding="utf-8"))
             items = []
-            for r in rows:
+            for w in (words if isinstance(words, list) else [])[:500]:
+                if not isinstance(w, dict) or not w.get("word"):
+                    continue
+                d = str(w.get("definition") or "")
                 items.append({
-                    "id": r["word"],
-                    "text": f'{r["word"]} — {r["translation"]}',
-                    "display": f'{r["word"]} — {r["translation"]}',
-                    "search_text": f'{r["word"]} {r["translation"]}'.lower(),
+                    "id": w["word"],
+                    "text": f'{w["word"]} — {d}',
+                    "display": f'{w["word"]} — {d[:80]}',
+                    "search_text": f'{w["word"]} {d}'.lower(),
                 })
-            data["word"] = items
+            if items:
+                data["word"] = items
     except Exception:
         pass
 

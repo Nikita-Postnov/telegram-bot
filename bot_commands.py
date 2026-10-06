@@ -715,11 +715,50 @@ async def _send_help_search(update, context, query: str) -> None:
     await _send(out)
 
 
+def _split_help(text: str, limit: int = 3800) -> list:
+    """Страница длиннее лимита Telegram (4096) не отправлялась вовсе: владелец получал гостевую справку.
+    Режем по разделам «━━━», а раздел длиннее лимита — по строкам."""
+    if len(text) <= limit:
+        return [text]
+    import re as _re
+    chunks, cur = [], ""
+    for block in _re.split(r"\n(?=━━━)", text):
+        add = block if not cur else "\n" + block
+        if cur and len(cur) + len(add) > limit:
+            chunks.append(cur)
+            cur = block
+        else:
+            cur += add
+    if cur:
+        chunks.append(cur)
+    out = []
+    for c in chunks:
+        while len(c) > limit:
+            k = c.rfind("\n", 0, limit)
+            k = k if k > 0 else limit
+            out.append(c[:k])
+            c = c[k:].lstrip("\n")
+        out.append(c)
+    return out
+
+
+def _help_paged() -> tuple:
+    """→ (страницы, заголовки) с учётом нарезки длинных страниц."""
+    pages, titles = [], []
+    for i, part in enumerate(_build_help_pages()):
+        title = _HELP_TITLES[i] if i < len(_HELP_TITLES) else ""
+        chunks = _split_help(part)
+        for j, ch in enumerate(chunks):
+            pages.append(ch)
+            titles.append(title + (f" ({j + 1}/{len(chunks)})" if len(chunks) > 1 else ""))
+    return pages, titles
+
+
 async def _send_help_page(update, context, page: int, edit: bool = False) -> None:
-    pages = _build_help_pages()
+    pages, titles = _help_paged()
     total = len(pages)
     page = max(0, min(page, total - 1))
-    title = _HELP_TITLES[page] if page < len(_HELP_TITLES) else ""
+    title = titles[page]
     text = f"📖 Справка — стр. {page+1}/{total}\n{title}\n\n" + pages[page]
     kb = _help_nav_kb(page, total)
     if edit and update.callback_query:
@@ -762,15 +801,17 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = user.id if user else None
     try:
         from config import is_allowed
-        if is_allowed(uid, context.bot_data):
-            _query = " ".join(context.args).strip().lower() if context.args else ""
-            if _query:
-                await _send_help_search(update, context, _query)
-            else:
-                await _send_help_page(update, context, 0)
-            return
+        allowed = is_allowed(uid, context.bot_data)
     except Exception:
-        pass
+        allowed = False
+    if allowed:
+        # раньше ошибка отправки (например, слишком длинная страница) молча показывала владельцу гостевую справку
+        _query = " ".join(context.args).strip().lower() if context.args else ""
+        if _query:
+            await _send_help_search(update, context, _query)
+        else:
+            await _send_help_page(update, context, 0)
+        return
     # не владелец -> гостевая справка
     msg = update.message or update.effective_message
     await msg.reply_text(_GUEST_HELP,

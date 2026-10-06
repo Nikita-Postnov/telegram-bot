@@ -357,10 +357,22 @@ async def poller(app: Application) -> None:
 # ─────────────────────────────────────────────
 
 
+_STALE_BUTTON_ERRORS = (ValueError, IndexError, KeyError, TypeError)
+
+
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     import html as _html
     import traceback as _tb
     logging.exception("handler error | err=%r", context.error)
+    # STALEBTN v1: кнопка из старого сообщения (после рестарта нет состояния, другой формат данных) —
+    # раньше у человека просто крутились часики. Отвечаем на нажатие, чтобы было понятно, что делать.
+    q = getattr(update, "callback_query", None)
+    if q is not None:
+        try:
+            await q.answer("Кнопка устарела — открой раздел заново"
+                           if isinstance(context.error, _STALE_BUTTON_ERRORS) else "Не получилось — попробуй ещё раз")
+        except Exception:
+            pass
     try:
         tb_text = "".join(_tb.format_exception(None, context.error, context.error.__traceback__))
         tb_short = tb_text[-3500:]

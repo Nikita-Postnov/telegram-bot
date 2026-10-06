@@ -422,6 +422,30 @@ def _format_interval(seconds: int) -> str:
     return f"{seconds}с"
 
 
+def ai_html(text) -> str:
+    """AIHTML v1: ответ ИИ → безопасный HTML для Telegram. Сначала экранируем всё («<», «&», «_»…),
+    потом превращаем частую разметку моделей в теги: ```блок```, `код`, **жирный**, # заголовок.
+    Раньше ответы со «<» или «_» Telegram отвергал — человек видел сырые звёздочки и теги."""
+    import html as _h
+    t = _h.escape(str(text or ""), quote=False)
+    blocks = []
+
+    def _keep(m):
+        blocks.append("<pre>" + m.group(1).strip("\n") + "</pre>")
+        return "\x00%d\x00" % (len(blocks) - 1)
+    t = re.sub(r"```[\w+-]*\n?(.*?)```", _keep, t, flags=re.S)
+    t = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
+    t = re.sub(r"\*\*([^*\n]+?)\*\*", r"<b>\1</b>", t)
+    t = re.sub(r"(?m)^#{1,6}\s+(.+)$", r"<b>\1</b>", t)
+    return re.sub(r"\x00(\d+)\x00", lambda m: blocks[int(m.group(1))], t)
+
+
+def h(s) -> str:
+    """Экранирование пользовательского текста для parse_mode=HTML."""
+    import html as _h
+    return _h.escape(str(s or ""), quote=False)
+
+
 def escape_md(s: str) -> str:
     return re.sub(r"([_*\[\]()~`>#+\-=|{}.!\\])", r"\\\1", s)
 
