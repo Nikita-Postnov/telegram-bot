@@ -2,7 +2,7 @@
 from __future__ import annotations
 import logging
 from telegram import Update
-from utils import safe_edit, safe_send
+from utils import safe_edit, safe_send, ai_html, h
 from telegram.ext import CommandHandler, ContextTypes
 
 log = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ async def cmd_gift_idea(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
         answer = await _ask(update.effective_user.id, prompt, context, keep_history=False)
         await safe_edit(status, 
-            f"🎁 <b>Идеи подарков:</b> {description}\n\n{answer}",
+            f"🎁 <b>Идеи подарков:</b> {h(description)}\n\n{ai_html(answer)}",
             parse_mode="HTML",
         )
     except Exception as e:

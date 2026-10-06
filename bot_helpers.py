@@ -50,14 +50,43 @@ async def send_to_context(
     chat = update.effective_chat
     if chat is None:
         return None
-    return await context.bot.send_message(
-        chat_id=chat.id,
-        text=text,
-        message_thread_id=thread_id_from_update(update),
-        parse_mode=ParseMode.MARKDOWN_V2 if md else None,
-        disable_web_page_preview=True,
-        reply_markup=reply_markup,
-    )
+    # LONGMSG v1: длинный список (много напоминаний с длинным текстом) не влезал в 4096 и не отправлялся вовсе.
+    # Режем по строкам; кнопки — у последней части.
+    chunks = split_by_lines(text)
+    last = None
+    for i, chunk in enumerate(chunks):
+        last = await context.bot.send_message(
+            chat_id=chat.id,
+            text=chunk,
+            message_thread_id=thread_id_from_update(update),
+            parse_mode=ParseMode.MARKDOWN_V2 if md else None,
+            disable_web_page_preview=True,
+            reply_markup=reply_markup if i == len(chunks) - 1 else None,
+        )
+    return last
+
+
+def split_by_lines(text: str, limit: int = 4000) -> list:
+    """Текст → части не длиннее limit, по границам строк (строка длиннее limit — режется)."""
+    text = text or ""
+    if len(text) <= limit:
+        return [text]
+    out, cur = [], ""
+    for line in text.split("\n"):
+        while len(line) > limit:
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.append(line[:limit])
+            line = line[limit:]
+        if cur and len(cur) + 1 + len(line) > limit:
+            out.append(cur)
+            cur = line
+        else:
+            cur = line if not cur else cur + "\n" + line
+    if cur:
+        out.append(cur)
+    return out
 
 
 async def try_delete_user_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +52,33 @@ class ReminderRow:
 
 POLLER_DUE_SLACK = 1  # сек look-ahead: дело на границе секунды не промахивается
                       # мимо выборки из-за округления now_utc_ts() вниз.
+
+
+# Колонки reminders сверх базовых (как на живой базе). Добавляются при старте, если их нет.
+_REMINDER_EXTRA_COLUMNS = [
+    ("attachment_file_id", "TEXT NULL"), ("attachment_type", "TEXT NULL"),
+    ("cron_expr", "TEXT"), ("geo_lat", "REAL"), ("geo_lon", "REAL"), ("geo_radius_m", "INTEGER DEFAULT 200"),
+    ("geo_place_name", "TEXT"), ("trigger_type", "TEXT NOT NULL DEFAULT 'enter'"),
+    ("was_in_zone", "INTEGER NOT NULL DEFAULT 0"), ("not_before_local_hhmm", "TEXT"), ("not_after_local_hhmm", "TEXT"),
+    ("checklist", "TEXT"), ("cmd_msg_id", "INTEGER"), ("card_msg_id", "INTEGER"),
+    ("escalate_count", "INTEGER NOT NULL DEFAULT 0"), ("attachments", "TEXT"),
+]
+
+
+_EXTRA_TABLES = [
+    "CREATE TABLE IF NOT EXISTS user_locations (user_id INTEGER PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, "
+    "updated_at INTEGER NOT NULL, live_location_until INTEGER)",
+    "CREATE TABLE IF NOT EXISTS rem_msgs (rem_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, "
+    "ts INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_rem_msgs ON rem_msgs(rem_id, chat_id)",
+    "CREATE TABLE IF NOT EXISTS places (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, name TEXT NOT NULL, "
+    "lat REAL NOT NULL, lon REAL NOT NULL, address TEXT, created_at INTEGER NOT NULL, "
+    "radius_m INTEGER NOT NULL DEFAULT 200, UNIQUE(user_id, name))",
+    "CREATE TABLE IF NOT EXISTS place_aliases (id INTEGER PRIMARY KEY AUTOINCREMENT, place_id INTEGER NOT NULL, "
+    "alias TEXT NOT NULL, alias_lemma TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(place_id, alias_lemma))",
+    "CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(kind UNINDEXED, ref_id UNINDEXED, user_id UNINDEXED, "
+    "text, roots)",
+]
 
 
 class Db:
@@ -219,16 +247,14 @@ class Db:
                 self._exec,
                 "CREATE INDEX IF NOT EXISTS idx_reminders_chat ON reminders(chat_id, enabled);",
             )
-            for _col, _def in [("attachment_file_id", "TEXT NULL"), ("attachment_type", "TEXT NULL"), ("escalate_count", "INTEGER NOT NULL DEFAULT 0")]:
+            # SCHEMA v2: все колонки, которыми пользуется код. Раньше часть добавлялась только руками
+            # на живой базе — на НОВОЙ базе (переезд, восстановление) бот падал на «no such column».
+            for _col, _def in _REMINDER_EXTRA_COLUMNS:
                 try:
                     await asyncio.to_thread(self._exec, f"ALTER TABLE reminders ADD COLUMN {_col} {_def};")
                 except Exception:
-                    pass
-            for _col, _def in [("escalate_every", "INTEGER NOT NULL DEFAULT 600")]:
-                try:
-                    await asyncio.to_thread(self._exec, f"ALTER TABLE user_settings ADD COLUMN {_col} {_def};")
-                except Exception:
-                    pass
+                    pass                                    # уже есть
+            # таблицу — до ALTER: раньше ALTER шёл первым и на новой базе escalate_every не появлялся
             await asyncio.to_thread(
                 self._exec,
                 """
@@ -238,6 +264,17 @@ class Db:
                 );
                 """,
             )
+            for _col, _def in [("escalate_every", "INTEGER NOT NULL DEFAULT 600")]:
+                try:
+                    await asyncio.to_thread(self._exec, f"ALTER TABLE user_settings ADD COLUMN {_col} {_def};")
+                except Exception:
+                    pass
+            # Таблицы, которыми пользуется код, но которых не создавал ни один модуль (были только на живой базе)
+            for _sql in _EXTRA_TABLES:
+                try:
+                    await asyncio.to_thread(self._exec, _sql)
+                except Exception as _te:
+                    logging.warning("schema: %s — %r", _sql.split("(")[0][:60], _te)
             await asyncio.to_thread(self._conn.commit)
 
     async def aclose(self) -> None:

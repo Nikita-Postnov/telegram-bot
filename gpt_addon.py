@@ -16,7 +16,7 @@ from net_utils import groq_call
 
 import logging
 from config import is_allowed
-from utils import safe_edit
+from utils import safe_edit, ai_html, h
 from pathlib import Path
 from typing import Optional
 
@@ -291,7 +291,7 @@ async def cmd_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = await update.message.reply_text("⏳ Думаю...")
     answer = await _ask(user_id, text, context, keep_history=True)
     history_len = len(_get_history(context, user_id)) // 2
-    await safe_edit(msg, f"{answer}\n\n_[история: {history_len} сообщ.]_", parse_mode="Markdown")
+    await safe_edit(msg, f"{ai_html(answer)}\n\n<i>[история: {history_len} сообщ.]</i>", parse_mode="HTML")
 
 
 async def cmd_chat_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -380,7 +380,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     msg = await update.message.reply_text("⏳ Думаю...")
     answer = await _ask(user_id, text, context, keep_history=True)
     history_len = len(_get_history(context, user_id)) // 2
-    await safe_edit(msg, f"{answer}\n\n_[история: {history_len} сообщ.]_", parse_mode="Markdown")
+    await safe_edit(msg, f"{ai_html(answer)}\n\n<i>[история: {history_len} сообщ.]</i>", parse_mode="HTML")
 
 
 # ── Регистрация ───────────────────────────────────────────────────────────────
@@ -462,7 +462,7 @@ async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             return
 
         translation = response.choices[0].message.content.strip()
-        await safe_edit(msg, f"🌐 *{target_lang.capitalize()}:*\n\n{translation}", parse_mode="Markdown")
+        await safe_edit(msg, f"🌐 <b>{h(target_lang.capitalize())}:</b>\n\n{ai_html(translation)}", parse_mode="HTML")
 
     except Exception as e:
         log.exception("translate error: %r", e)

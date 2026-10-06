@@ -1,6 +1,6 @@
 import asyncio
 from telegram import Update
-from utils import safe_edit
+from utils import safe_edit, ai_html, h
 from telegram.ext import ContextTypes, CommandHandler
 from groq import AsyncGroq
 from net_utils import groq_call
@@ -62,8 +62,8 @@ async def cmd_rewrite(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tasks = [_rewrite_style(client, text, name, prompt) for name, prompt in STYLES.items()]
     results = await asyncio.gather(*tasks)
 
-    lines = [f"*{name.capitalize()}:*\n{result}" for name, result in results]
-    await safe_edit(msg, "\n\n".join(lines), parse_mode="Markdown")
+    lines = [f"<b>{h(name.capitalize())}:</b>\n{ai_html(result)}" for name, result in results]
+    await safe_edit(msg, "\n\n".join(lines), parse_mode="HTML")
 
 def register(app):
     app.add_handler(CommandHandler("rewrite", cmd_rewrite))
