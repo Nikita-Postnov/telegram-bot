@@ -14,6 +14,7 @@ import builtins
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -148,6 +149,7 @@ class Sandbox:
     # ── установка ──
     def install(self):
         mp = self.mp
+        self._isolate_module_state()
         self._orig_getcwd = os.getcwd
         self._orig_isfile = os.path.isfile
         self._orig_isdir = os.path.isdir
@@ -916,6 +918,54 @@ def keyboards(sent) -> list[tuple[str, str]]:
     return out
 
 
+_STATE_RX = re.compile(r"cache|_instance$", re.I)
+
+
+def _project_modules():
+    here = os.path.dirname(os.path.realpath(__file__))
+    for name, mod in list(sys.modules.items()):
+        f = getattr(mod, "__file__", None) or ""
+        if f and os.path.dirname(os.path.realpath(f)) == here and not os.path.basename(f).startswith(("test_", "_testkit", "conftest")):
+            yield name, mod
+
+
+def _isolate_module_state(self):
+    """MODSTATE v1: кеши модулей бота (алиасы маршрутов, промпт голоса, теги, …) на время песочницы — свои копии.
+    Иначе модуль запоминает данные песочницы (например, пустые алиасы), и следующие тесты в том же процессе
+    (gitpush гоняет всё разом) видят их вместо настоящих."""
+    import copy
+    self._mods_before = set(sys.modules)
+    self._cachemgrs = []
+    for _n, mod in _project_modules():
+        for k, v in list(vars(mod).items()):
+            if not _STATE_RX.search(k) or k.startswith("__"):
+                continue
+            if v is None or isinstance(v, (dict, list, set, str, int)):
+                self.mp.setattr(mod, k, copy.copy(v))          # undo вернёт исходный объект
+            elif type(v).__name__ == "CacheManager" and isinstance(getattr(v, "_cache", None), dict):
+                self.mp.setattr(v, "_cache", dict(v._cache))
+    return self
+
+
+def _restore_new_modules(self):
+    """Модули бота, впервые загруженные внутри песочницы, выгружаем: их состояние (кеши, прочитанные при импорте
+    данные) — из песочницы. Следующий import загрузит их заново, уже с настоящими данными."""
+    for name, _mod in list(_project_modules()):
+        if name not in getattr(self, "_mods_before", sys.modules):
+            sys.modules.pop(name, None)
+    for _n, mod in _project_modules():
+        for v in vars(mod).values():
+            if callable(getattr(v, "cache_clear", None)) and getattr(v, "__module__", None) == mod.__name__:
+                try:
+                    v.cache_clear()
+                except Exception:
+                    pass
+
+
+Sandbox._isolate_module_state = _isolate_module_state
+Sandbox._restore_new_modules = _restore_new_modules
+
+
 class BotEnv:
     """Готовое окружение: песочница + приложение бота. Один на модуль тестов (сборка ~1 с)."""
 
@@ -943,6 +993,7 @@ class BotEnv:
             self.loop.close()
         finally:
             self.mp.undo()
+            self.sb._restore_new_modules()
 
     def run_update(self, upd, timeout=10):
         self.fb.sent.clear()
