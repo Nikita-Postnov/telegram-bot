@@ -134,7 +134,10 @@ def _get_upcoming_birthdays(tz: ZoneInfo, user_id) -> list[str]:
                     age = check.year - year
                     age_str = f" — {age} лет"
 
-                result.append((delta, f"🎂 {name}{age_str} ({when})"))
+                gifts = [str(x).strip() for x in (b.get("gifts") or []) if str(x).strip()] \
+                    if isinstance(b.get("gifts"), list) else []
+                gift_str = ("\n   🎁 " + "; ".join(gifts[:3]) + (" …" if len(gifts) > 3 else "")) if gifts else ""
+                result.append((delta, f"🎂 {name}{age_str} ({when})" + gift_str))
                 break
 
     result.sort(key=lambda t: t[0])
