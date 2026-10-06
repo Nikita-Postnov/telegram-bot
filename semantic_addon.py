@@ -93,7 +93,16 @@ def _embed(text: str, *, is_query: bool) -> np.ndarray:
 def _conn():
     import sqlite3
 
-    c = sqlite3.connect(DB_PATH, timeout=10)
+    class _Closing(sqlite3.Connection):
+        # «with sqlite3.connect() as c» только коммитит, но НЕ закрывает соединение —
+        # каждый resync (раз в 10 мин) оставлял открытые дескрипторы до сборки мусора.
+        def __exit__(self, *exc):
+            try:
+                return super().__exit__(*exc)
+            finally:
+                self.close()
+
+    c = sqlite3.connect(DB_PATH, timeout=10, factory=_Closing)
     c.execute("PRAGMA journal_mode=WAL")
     return c
 

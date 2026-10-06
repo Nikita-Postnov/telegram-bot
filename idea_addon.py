@@ -1,6 +1,6 @@
 import asyncio
 from telegram import Update
-from utils import safe_edit, safe_send
+from utils import safe_edit, safe_send, ai_html, h
 from telegram.ext import ContextTypes, CommandHandler
 from groq import AsyncGroq
 
@@ -46,7 +46,7 @@ async def cmd_idea(update: Update, context: ContextTypes.DEFAULT_TYPE):
             timeout=18.0
         )
         result = resp.choices[0].message.content.strip()
-        await safe_edit(msg, f"💡 *{topic}*\n\n{result}", parse_mode="Markdown")
+        await safe_edit(msg, f"💡 <b>{h(topic)}</b>\n\n{ai_html(result)}", parse_mode="HTML")
     except Exception:
         await safe_edit(msg, "❌ Ошибка генерации, попробуй ещё раз")
 

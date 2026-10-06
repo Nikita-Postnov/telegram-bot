@@ -18,7 +18,7 @@ import logging
 import asyncio
 
 from telegram import Update
-from utils import safe_edit, safe_send
+from utils import safe_edit, safe_send, ai_html
 from telegram.ext import ContextTypes, CommandHandler
 from groq import AsyncGroq
 
@@ -103,7 +103,7 @@ async def cmd_bug(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             timeout=20.0,
         )
         result = resp.choices[0].message.content.strip()
-        await safe_edit(msg, f"🐛 <b>Bug Report</b>\n\n{result}", parse_mode="HTML")
+        await safe_edit(msg, f"🐛 <b>Bug Report</b>\n\n{ai_html(result)}", parse_mode="HTML")
 
     except Exception as e:
         log.exception("bug error: %r", e)

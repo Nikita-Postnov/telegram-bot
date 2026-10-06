@@ -46,8 +46,17 @@ def _find_place_id(conn, user_id: int, name: str) -> int | None:
             return rid
     return None
 
+_PLACES_SCHEMA = """CREATE TABLE IF NOT EXISTS places (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, name TEXT NOT NULL,
+    lat REAL NOT NULL, lon REAL NOT NULL, address TEXT, created_at INTEGER NOT NULL,
+    radius_m INTEGER NOT NULL DEFAULT 200, UNIQUE(user_id, name))"""
+
+
 def _conn():
-    return sqlite3.connect(DB_PATH)
+    # Таблицы не было ни в одной миграции — на новой базе (переезд, восстановление) /places падал.
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute(_PLACES_SCHEMA)
+    return conn
 
 
 def add_place(user_id: int, name: str, lat: float, lon: float, address: str | None = None, radius_m: int = 200) -> int:

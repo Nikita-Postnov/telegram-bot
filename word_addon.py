@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from utils import safe_edit
+from utils import safe_edit, safe_send, h
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 from config import TZ, is_allowed
@@ -69,6 +69,19 @@ async def _explain_word(word: str) -> dict:
     return json.loads(text)
 
 
+def _key(word: str) -> str:
+    """WORDKEY v1: в кнопке — короткий ключ, а не само слово: длинное слово/фраза не влезала
+    в 64 байта callback_data, и Telegram отвергал всю карточку."""
+    import hashlib
+    return hashlib.md5(str(word).lower().encode("utf-8")).hexdigest()[:12]
+
+
+def _by_payload(words: list, payload: str):
+    """Запись по ключу из кнопки; старые кнопки несут само слово — тоже находим."""
+    p = (payload or "").lower()
+    return next((w for w in words if _key(w["word"]) == payload or w["word"].lower() == p), None)
+
+
 def _fmt_word(entry: dict) -> str:
     """Форматирует запись из словаря."""
     word       = entry["word"]
@@ -77,15 +90,15 @@ def _fmt_word(entry: dict) -> str:
     synonyms   = ", ".join(entry.get("synonyms", []))
     added      = entry.get("added", "")[:10]
 
-    lines = [f"📖 *{word}*"]
+    lines = [f"📖 <b>{h(word)}</b>"]
     if definition:
-        lines.append(f"_{definition}_")
+        lines.append(f"<i>{h(definition)}</i>")
     if example:
-        lines.append(f"\n💬 {example}")
+        lines.append(f"\n💬 {h(example)}")
     if synonyms:
-        lines.append(f"\n🔗 Синонимы: {synonyms}")
+        lines.append(f"\n🔗 Синонимы: {h(synonyms)}")
     if added:
-        lines.append(f"\n📅 Добавлено: {added}")
+        lines.append(f"\n📅 Добавлено: {h(added)}")
     return "\n".join(lines)
 
 
@@ -124,10 +137,10 @@ async def cmd_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if existing:
         await safe_edit(msg, 
             _fmt_word(existing) + "\n\n⚠️ Слово уже есть в словаре.",
-            parse_mode="Markdown",
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{word}"),
-                InlineKeyboardButton("🔄 Обновить", callback_data=f"word_update:{word}"),
+                InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{_key(word)}"),
+                InlineKeyboardButton("🔄 Обновить", callback_data=f"word_update:{_key(word)}"),
             ]])
         )
         return
@@ -146,11 +159,11 @@ async def cmd_word(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text  = _fmt_word(entry) + f"\n\n✅ Слово {action} в словарь"
 
     kb = InlineKeyboardMarkup([[
-        InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{word}"),
-        InlineKeyboardButton("🎯 Тест", callback_data=f"word_quiz_one:{word}"),
+        InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{_key(word)}"),
+        InlineKeyboardButton("🎯 Тест", callback_data=f"word_quiz_one:{_key(word)}"),
     ]])
 
-    await safe_edit(msg, text, parse_mode="Markdown", reply_markup=kb)
+    await safe_edit(msg, text, parse_mode="HTML", reply_markup=kb)
     log.info("word | user=%s word=%s action=%s", user_id, word, action)
 
 
@@ -187,7 +200,7 @@ async def cmd_words(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lines.append("")
     lines.append("Детали: /word слово")
     lines.append("Удалить: /words_del слово")
-    await update.message.reply_text("\n".join(lines))
+    await safe_send(update.message, "\n".join(lines))          # большой словарь — несколько сообщений
 
 
 # ── /words_del ────────────────────────────────────────────────────────────────
@@ -232,12 +245,12 @@ async def cmd_word_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     word       = word_entry["word"]
 
     kb = InlineKeyboardMarkup([[
-        InlineKeyboardButton("👁 Показать значение", callback_data=f"word_show:{word}"),
+        InlineKeyboardButton("👁 Показать значение", callback_data=f"word_show:{_key(word)}"),
     ]])
 
     await update.message.reply_text(
-        f"🎯 Что означает слово:\n\n*{word}*\n\nВспомни значение и нажми кнопку.",
-        parse_mode="Markdown",
+        f"🎯 Что означает слово:\n\n<b>{h(word)}</b>\n\nВспомни значение и нажми кнопку.",
+        parse_mode="HTML",
         reply_markup=kb,
     )
 
@@ -257,18 +270,22 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     data = q.data or ""
 
     if data.startswith("word_del:"):
-        word  = data[9:]
-        words = [w for w in _load() if w["word"].lower() != word.lower()]
-        _save(words)
+        all_words = _load()
+        entry = _by_payload(all_words, data[9:])
+        if not entry:
+            await q.edit_message_text("Слово уже удалено.")
+            return
+        word = entry["word"]
+        _save([w for w in all_words if w is not entry])
         await q.edit_message_text(f"🗑 Слово «{word}» удалено из словаря.")
         return
 
     if data.startswith("word_update:"):
-        word  = data[12:]
         words = _load()
-        existing = next((w for w in words if w["word"].lower() == word.lower()), None)
+        existing = _by_payload(words, data[12:])
         if not existing:
             return
+        word = existing["word"]
         await q.edit_message_text(f"🔄 Обновляю «{word}»...")
         try:
             new_data = await _explain_word(word)
@@ -278,10 +295,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             _save(words)
             await q.edit_message_text(
                 _fmt_word(existing) + "\n\n✅ Слово обновлено.",
-                parse_mode="Markdown",
+                parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{word}"),
-                    InlineKeyboardButton("🎯 Тест", callback_data=f"word_quiz_one:{word}"),
+                    InlineKeyboardButton("🗑 Удалить", callback_data=f"word_del:{_key(word)}"),
+                    InlineKeyboardButton("🎯 Тест", callback_data=f"word_quiz_one:{_key(word)}"),
                 ]])
             )
         except Exception as e:
@@ -289,15 +306,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     if data.startswith("word_show:"):
-        word  = data[10:]
-        words = _load()
-        entry = next((w for w in words if w["word"].lower() == word.lower()), None)
+        entry = _by_payload(_load(), data[10:])
         if not entry:
-            await q.edit_message_text(f"Слово «{word}» не найдено.")
+            await q.edit_message_text("Слово не найдено — возможно, удалено.")
             return
         await q.edit_message_text(
             _fmt_word(entry),
-            parse_mode="Markdown",
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("🎯 Ещё слово", callback_data="word_quiz_next"),
             ]])
@@ -312,25 +327,24 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         entry = random.choice(words)
         word  = entry["word"]
         await q.edit_message_text(
-            f"🎯 Что означает слово:\n\n*{word}*\n\nВспомни значение и нажми кнопку.",
-            parse_mode="Markdown",
+            f"🎯 Что означает слово:\n\n<b>{h(word)}</b>\n\nВспомни значение и нажми кнопку.",
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("👁 Показать значение", callback_data=f"word_show:{word}"),
+                InlineKeyboardButton("👁 Показать значение", callback_data=f"word_show:{_key(word)}"),
             ]])
         )
         return
 
     if data.startswith("word_quiz_one:"):
-        word  = data[14:]
-        words = _load()
-        entry = next((w for w in words if w["word"].lower() == word.lower()), None)
+        entry = _by_payload(_load(), data[14:])
         if not entry:
             return
+        word = entry["word"]
         await q.edit_message_text(
-            f"🎯 Что означает слово:\n\n*{word}*\n\nВспомни значение и нажми кнопку.",
-            parse_mode="Markdown",
+            f"🎯 Что означает слово:\n\n<b>{h(word)}</b>\n\nВспомни значение и нажми кнопку.",
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("👁 Показать значение", callback_data=f"word_show:{word}"),
+                InlineKeyboardButton("👁 Показать значение", callback_data=f"word_show:{_key(word)}"),
             ]])
         )
         return
@@ -387,16 +401,16 @@ async def cmd_spell(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         comment  = data.get("comment", "")
         variants = data.get("variants", [])
         if data.get("correct"):
-            reply = "✅ *" + original + "* — написано верно"
+            reply = "✅ <b>" + h(original) + "</b> — написано верно"
             if comment:
-                reply += "\n_" + comment + "_"
+                reply += "\n<i>" + h(comment) + "</i>"
         else:
-            reply = "❌ *" + original + "* — возможно, ошибка"
+            reply = "❌ <b>" + h(original) + "</b> — возможно, ошибка"
             if variants:
-                reply += "\n\nВарианты:\n" + "\n".join("• " + v for v in variants)
+                reply += "\n\nВарианты:\n" + "\n".join("• " + h(v) for v in variants)
             if comment:
-                reply += "\n\n_" + comment + "_"
-        await safe_edit(msg, reply, parse_mode="Markdown")
+                reply += "\n\n<i>" + h(comment) + "</i>"
+        await safe_edit(msg, reply, parse_mode="HTML")
     except Exception as e:
         log.exception("spell error: %r", e)
         await safe_edit(msg, "❌ Ошибка: " + str(e))
