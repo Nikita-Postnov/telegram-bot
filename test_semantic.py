@@ -213,3 +213,122 @@ class TestResync:
                 "SELECT text FROM sem_index WHERE item_id='rem:1'"
             ).fetchone()
         assert row[0] == "активное напоминание", "текст в индексе должен обновиться"
+
+
+# ── SEMSIG v1: смена модели / версии fastembed → полный пересчёт векторов ──────────
+class TestModelSignature:
+    def _db(self, tmp_path, monkeypatch, notes):
+        db_path = str(tmp_path / "reminders.db")
+        con = sqlite3.connect(db_path)
+        con.execute("CREATE TABLE reminders (id INTEGER PRIMARY KEY, text TEXT, enabled INTEGER)")
+        con.commit()
+        con.close()
+        monkeypatch.setattr(S, "DB_PATH", db_path)
+        import notes_storage
+        monkeypatch.setattr(notes_storage, "load_notes", lambda: notes)
+        S._ensure_schema()
+
+    def _old_embed(self, text, is_query):
+        """«Старая» модель: другой вектор для того же текста (как CLS вместо среднего)."""
+        return _fake_embed("old::" + text, is_query)
+
+    def test_unknown_signature_reindexes_everything_and_reports(self, monkeypatch, tmp_path):
+        self._db(tmp_path, monkeypatch, [{"id": 1, "text": "куртка в шкафу"}, {"id": 2, "text": "пароль от роутера"}])
+        monkeypatch.setattr(S, "_embed", self._old_embed)
+        S.index_item("note:1", "куртка в шкафу", "note")       # индекс собран старой моделью, подписи нет
+        S.index_item("note:2", "пароль от роутера", "note")
+        monkeypatch.setattr(S, "_embed", _fake_embed)
+        monkeypatch.setattr(S, "_model_sig", lambda: "M|fastembed 0.8.0")
+
+        indexed, removed = S.resync()
+        assert (indexed, removed) == (2, 0)                    # тексты те же, но векторы пересчитаны
+        with S._conn() as c:
+            v = np.frombuffer(c.execute("SELECT vec FROM sem_index WHERE item_id='note:1'").fetchone()[0], dtype=np.float32)
+        assert np.allclose(v, _fake_embed("куртка в шкафу", False))
+        import json
+        rep = json.loads(S._meta_get("last_reindex"))
+        assert S._meta_get("sig") == "M|fastembed 0.8.0" and rep["old_sig"] is None
+        assert rep["total"] == 2 and rep["compared"] == 2 and rep["changed"] == 2 and rep["min"] < 0.99
+
+    def test_same_signature_touches_only_changed_text(self, monkeypatch, tmp_path):
+        self._db(tmp_path, monkeypatch, [{"id": 1, "text": "куртка в шкафу"}])
+        monkeypatch.setattr(S, "_embed", _fake_embed)
+        monkeypatch.setattr(S, "_model_sig", lambda: "M|fastembed 0.8.0")
+        assert S.resync() == (1, 0)
+        calls = []
+        monkeypatch.setattr(S, "_embed", lambda t, is_query: calls.append(t) or _fake_embed(t, is_query))
+        assert S.resync() == (0, 0) and calls == []           # ничего не пересчитывали зря
+
+    def test_version_bump_triggers_full_reindex_again(self, monkeypatch, tmp_path):
+        self._db(tmp_path, monkeypatch, [{"id": 1, "text": "куртка"}, {"id": 2, "text": "роутер"}])
+        monkeypatch.setattr(S, "_embed", _fake_embed)
+        monkeypatch.setattr(S, "_model_sig", lambda: "M|fastembed 0.5.1")
+        S.resync()
+        monkeypatch.setattr(S, "_model_sig", lambda: "M|fastembed 0.8.0")
+        assert S.resync() == (2, 0)
+        import json
+        rep = json.loads(S._meta_get("last_reindex"))
+        assert rep["old_sig"] == "M|fastembed 0.5.1" and rep["changed"] == 0 and rep["min"] > 0.999
+
+    def test_dimension_change_counted_not_crashing(self, monkeypatch, tmp_path):
+        self._db(tmp_path, monkeypatch, [{"id": 1, "text": "куртка"}])
+        S._store("note:1", "note", "куртка", np.ones(64, dtype=np.float32) / 8)   # вектор другого размера
+        monkeypatch.setattr(S, "_embed", _fake_embed)
+        monkeypatch.setattr(S, "_model_sig", lambda: "M|fastembed 0.8.0")
+        assert S.resync() == (1, 0)
+        import json
+        assert json.loads(S._meta_get("last_reindex"))["dim_mismatch"] == 1
+        assert S.search("куртка", top_k=1)[0][0] == "note:1"   # поиск работает, без ошибки размеров
+
+    def test_failed_embedding_keeps_old_signature(self, monkeypatch, tmp_path):
+        self._db(tmp_path, monkeypatch, [{"id": 1, "text": "куртка"}, {"id": 2, "text": "роутер"}])
+        monkeypatch.setattr(S, "_model_sig", lambda: "M|fastembed 0.8.0")
+
+        def boom(t, is_query):
+            if t == "роутер":
+                raise RuntimeError("onnx")
+            return _fake_embed(t, is_query)
+        monkeypatch.setattr(S, "_embed", boom)
+        with pytest.raises(RuntimeError):
+            S.resync()
+        assert S._meta_get("sig") is None                      # следующая сверка снова пересчитает всё
+
+    def test_resync_creates_schema_itself(self, monkeypatch, tmp_path):
+        db_path = str(tmp_path / "fresh.db")
+        monkeypatch.setattr(S, "DB_PATH", db_path)
+        import notes_storage
+        monkeypatch.setattr(notes_storage, "load_notes", lambda: [])
+        monkeypatch.setattr(S, "_embed", _fake_embed)
+        assert S.resync() == (0, 0)                            # раньше: «no such table: sem_index»
+
+    def test_signature_names_model_and_fastembed_version(self):
+        sig = S._model_sig()
+        assert sig.startswith(S.MODEL_NAME + "|fastembed ")
+
+    def test_first_resync_soon_after_start(self, monkeypatch):
+        import asyncio
+        delays = []
+
+        async def fake_sleep(d):
+            delays.append(d)
+            if len(delays) >= 3:
+                raise asyncio.CancelledError
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(S, "resync", lambda: (0, 0))
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(S._resync_loop(600))
+        assert delays == [60, 600, 600]
+
+    def test_pooling_warning_silenced(self, monkeypatch):
+        import types
+        import warnings
+
+        class TE:
+            def __init__(self, name):
+                warnings.warn("The model X now uses mean pooling instead of CLS embedding.", UserWarning)
+        monkeypatch.setitem(sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=TE))
+        monkeypatch.setattr(S, "_model", None)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            S._get_model()
+        assert not [x for x in w if "mean pooling" in str(x.message)]
