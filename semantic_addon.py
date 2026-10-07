@@ -64,9 +64,15 @@ _model = None
 def _get_model():
     global _model
     if _model is None:
+        import warnings
         from fastembed import TextEmbedding
 
-        _model = TextEmbedding(MODEL_NAME)
+        # SEMSIG v1: fastembed ≥0.6 считает эту модель средним по токенам (раньше — CLS) и каждый раз
+        # предупреждает. Смену способа подсчёта ловит подпись модели в sem_meta (см. resync) —
+        # индекс пересчитывается целиком, поэтому само предупреждение больше не нужно.
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=r".*now uses mean pooling.*")
+            _model = TextEmbedding(MODEL_NAME)
         log.info("semantic: модель загружена — %s", MODEL_NAME)
     return _model
 
@@ -120,6 +126,33 @@ def _ensure_schema() -> None:
             """
         )
         c.execute("CREATE INDEX IF NOT EXISTS idx_sem_source ON sem_index(source)")
+        # SEMSIG v1: какой моделью/версией посчитаны векторы + отчёт о последнем полном пересчёте
+        c.execute("CREATE TABLE IF NOT EXISTS sem_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+
+
+def _model_sig() -> str:
+    """Подпись того, чем считаются векторы. Сменилась (модель, версия fastembed) — старые векторы
+    несравнимы с новыми запросами, индекс надо пересчитать целиком."""
+    try:
+        from importlib.metadata import version
+        fe = version("fastembed")
+    except Exception:
+        fe = "?"
+    return f"{MODEL_NAME}|fastembed {fe}"
+
+
+def _meta_get(k: str):
+    try:
+        with _conn() as c:
+            r = c.execute("SELECT v FROM sem_meta WHERE k=?", (k,)).fetchone()
+        return r[0] if r else None
+    except Exception:
+        return None
+
+
+def _meta_set(k: str, v: str) -> None:
+    with _conn() as c:
+        c.execute("INSERT INTO sem_meta(k, v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
 
 
 # ── индексация ───────────────────────────────────────────────────────────
@@ -128,7 +161,11 @@ def index_item(item_id: str, text: str, source: str) -> None:
     text = (text or "").strip()
     if not text:
         return
-    vec = _embed(text, is_query=False)
+    _store(item_id, source, text, _embed(text, is_query=False))
+
+
+def _store(item_id: str, source: str, text: str, vec) -> None:
+    vec = np.asarray(vec, dtype=np.float32)
     with _conn() as c:
         c.execute(
             "INSERT INTO sem_index(item_id, source, vec, text) VALUES(?,?,?,?) "
@@ -243,14 +280,19 @@ def _collect_corpus() -> list[tuple[str, str, str]]:
 def resync() -> tuple[int, int]:
     """Полная сверка индекса с источниками.
     Переиндексирует изменённое (UPSERT по тексту) и удаляет пропавшее.
+    SEMSIG v1: если векторы посчитаны другой моделью/версией fastembed (или неизвестно чем) —
+    пересчитывает ВСЁ и пишет в sem_meta отчёт, насколько старые векторы отличались от новых.
     Возвращает (проиндексировано, удалено)."""
+    _ensure_schema()
     corpus = _collect_corpus()
     want = {item_id: (source, text) for item_id, source, text in corpus}
+    sig, old_sig = _model_sig(), _meta_get("sig")
+    full = old_sig != sig
 
-    # что сейчас в индексе: id -> text
+    # что сейчас в индексе: id -> (text, vec)
     with _conn() as c:
-        have = {row[0]: row[1] for row in
-                c.execute("SELECT item_id, text FROM sem_index")}
+        have = {row[0]: (row[1], row[2]) for row in
+                c.execute("SELECT item_id, text, vec FROM sem_index")}
 
     # удалить исчезнувшее
     removed = 0
@@ -259,22 +301,47 @@ def resync() -> tuple[int, int]:
             remove_item(item_id)
             removed += 1
 
-    # добавить новое / переиндексировать изменённый текст
+    # добавить новое / переиндексировать изменённый текст (или всё — при смене модели)
     indexed = 0
+    cos, dim_bad = [], 0
     for item_id, (source, text) in want.items():
-        if have.get(item_id) != text:   # новое или текст поменялся
-            index_item(item_id, text, source)
-            indexed += 1
+        old = have.get(item_id)
+        if not full and old and old[0] == text:
+            continue
+        vec = np.asarray(_embed(text, is_query=False), dtype=np.float32)
+        if full and old and old[0] == text:
+            ov = np.frombuffer(old[1], dtype=np.float32)
+            if ov.shape != vec.shape:
+                dim_bad += 1
+            else:
+                cos.append(float(ov @ vec))
+        _store(item_id, source, text, vec)
+        indexed += 1
 
-    if indexed or removed:
+    if full:
+        import json
+        import time
+        rep = {"at": int(time.time()), "old_sig": old_sig, "sig": sig, "total": len(want),
+               "compared": len(cos), "changed": sum(1 for x in cos if x < 0.99), "dim_mismatch": dim_bad,
+               "min": round(min(cos), 4) if cos else None, "avg": round(sum(cos) / len(cos), 4) if cos else None}
+        _meta_set("last_reindex", json.dumps(rep, ensure_ascii=False))
+        _meta_set("sig", sig)          # только после успешного пересчёта всего
+        log.info("semantic: векторы пересчитаны целиком (%s → %s): %d шт., отличались %d из %d, "
+                 "мин. сходство %s, другой размер %d", old_sig, sig, indexed, rep["changed"], len(cos),
+                 rep["min"], dim_bad)
+    elif indexed or removed:
         log.info("semantic resync: +%d / -%d", indexed, removed)
     return indexed, removed
 
 
-async def _resync_loop(interval_sec: int = 600):
+async def _resync_loop(interval_sec: int = 600, first_delay: int = 60):
     import asyncio
+    # SEMSIG v1: первая сверка — через минуту после старта (после прогрева модели), а не через 10:
+    # после обновления fastembed старые векторы пересчитываются сразу.
+    delay = first_delay
     while True:
-        await asyncio.sleep(interval_sec)
+        await asyncio.sleep(delay)
+        delay = interval_sec
         try:
             await asyncio.to_thread(resync)
         except Exception as e:
