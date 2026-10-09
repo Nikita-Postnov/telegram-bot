@@ -199,6 +199,10 @@ async def cb_shared(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     p = (q.data or "").split(":")
     act = p[1] if len(p) > 1 else ""
+    if act in ("acc", "dec") and (len(p) != 3 or not p[2].isascii()
+                                  or not p[2].isdigit() or int(p[2]) <= 0):
+        await q.answer("Некорректное приглашение", show_alert=True)
+        return
 
     async def show(lid: int, note: str = ""):
         d = await asyncio.to_thread(C.list_detail, lid, uid)
@@ -239,7 +243,21 @@ async def cb_shared(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 await show(lid)
         elif act in ("acc", "dec"):
             lid = int(p[2])
-            await asyncio.to_thread(C.respond_invite, lid, uid, act == "acc")
+            try:
+                await asyncio.to_thread(C.respond_invite, lid, uid, act == "acc")
+            except C.NotFound:
+                try:
+                    detail = await asyncio.to_thread(C.list_detail, lid, uid)
+                except (C.AccessDenied, C.NotFound):
+                    await q.answer("Приглашение уже обработано или больше не действует", show_alert=True)
+                    return
+                if act == "acc":
+                    text, kb = render_list(detail)
+                    await q.answer("Ты уже в этом списке")
+                    await _edit(q, text, kb)
+                else:
+                    await q.answer("Ты уже в списке. Отказ от приглашения не удаляет участника", show_alert=True)
+                return
             if act == "acc":
                 await show(lid, "Ты в списке")
             else:
@@ -322,9 +340,10 @@ def register(app: Application) -> None:
     app.add_handler(CommandHandler("share", cmd_share))
     app.add_handler(CommandHandler("lists", cmd_lists))
     app.add_handler(CommandHandler("sadd", cmd_sadd))
-    app.add_handler(CallbackQueryHandler(cb_shared, pattern=r"^sh:"))
+    app.add_handler(CallbackQueryHandler(cb_shared, pattern=r"^sh:"), group=-1)
     if app.job_queue is not None:
         app.job_queue.run_repeating(_tick, interval=TICK_SEC, first=45, name="shared_tick")
     else:
         log.warning("shared_addon: job_queue is None — notifications inactive")
     log.info("shared_addon | registered: /share /lists /sadd + tick %ds", TICK_SEC)
+

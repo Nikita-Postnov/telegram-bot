@@ -229,6 +229,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     user = update.effective_user
     if q is None or chat is None or user is None:
         return
+    data = q.data or ""
+    if data.startswith("sh:"):
+        return
     # Барьер доступа: карточки напоминаний принадлежат владельцу.
     try:
         from config import is_allowed
@@ -238,8 +241,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     except Exception:
         await _safe_answer(q, "Нет доступа", show_alert=False)
         return
-
-    data = q.data or ""
 
     # Чужие неймспейсы — пропускаем (их обработают другие CallbackQueryHandler)
     if data and (data.startswith("macro:") or data.startswith("note:") or data.startswith("lm-") or data.startswith("note_open:") or data.startswith("note_del:") or data.startswith("bd_confirm:") or data == "1c_simple" or data.startswith("meet:") or data.startswith("help_page:") or data.startswith("restart_tg:")):
@@ -776,3 +777,4 @@ async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYP
     else:
         await send_to_context(update, context, "Не удалось обновить — напоминание не найдено или создано не вами.")
     raise ApplicationHandlerStop
+
