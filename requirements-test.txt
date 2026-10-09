@@ -1,0 +1,8 @@
+-r requirements.txt
+pytest
+pytest-asyncio
+pyflakes
+numpy
+pymorphy3
+petrovich
+nltk

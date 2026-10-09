@@ -77,11 +77,16 @@ def test_now_uses_config_tz(shop):
     assert ts[4] == "-" and ts[10] == " "
 
 
-def test_corrupt_file_returns_empty(shop):
+def test_corrupt_file_prevents_overwriting_existing_data(shop):
     shop.write_text("{ это не json", encoding="utf-8")
-    assert S._load() == []
+    import json_storage
+    with pytest.raises(json_storage.StorageError):
+        S._load()
+    assert shop.read_text(encoding="utf-8") == "{ это не json"
 
 
-def test_non_list_json_returns_empty(shop):
+def test_non_list_json_prevents_overwriting_existing_data(shop):
     shop.write_text('{"a": 1}', encoding="utf-8")
-    assert S._load() == []
+    import json_storage
+    with pytest.raises(json_storage.StorageError):
+        S._load()

@@ -13,6 +13,7 @@ shopping_addon.py — список покупок (общий с Mini App).
 from __future__ import annotations
 
 import json
+import json_storage
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -28,17 +29,11 @@ _SHOP_PATH = Path("/root/telegram_bot/Data/shopping.json")
 
 
 def _load() -> list:
-    try:
-        data = json.loads(_SHOP_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except (OSError, json.JSONDecodeError):
-        return []
+    return json_storage.read(_SHOP_PATH, expected_type=list)
 
 
 def _save(items: list) -> None:
-    _SHOP_PATH.write_text(
-        json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    json_storage.write(_SHOP_PATH, items)
 
 
 def _next_id(items: list) -> int:

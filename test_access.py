@@ -151,11 +151,12 @@ class TestBirthdayReminderDeliveryIsolation:
         import sqlite3, os
         db = "/root/telegram_bot/Data/reminders.db"
         if not os.path.exists(db):
-            import pytest
             pytest.skip("reminders.db недоступен")
-        conn = sqlite3.connect(db)
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reminders'").fetchone():
+                pytest.skip("Live reminders schema is absent; synthetic delivery tests run separately")
             rows = conn.execute(
                 "SELECT id, chat_id, user_id FROM reminders "
                 "WHERE text LIKE '%\U0001f382%' OR text LIKE '%рожден%'"

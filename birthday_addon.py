@@ -10,6 +10,7 @@ birthday_addon.py — дни рождения с автоповторением 
 from __future__ import annotations
 
 import json
+import json_storage
 import logging
 from datetime import datetime, date, time, timedelta
 from pathlib import Path
@@ -166,14 +167,11 @@ def _allowed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
 # ── Хранилище ─────────────────────────────────────────────────────────────────
 
 def _load() -> list[dict]:
-    try:
-        return json.loads(_BIRTHDAY_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    return json_storage.read(_BIRTHDAY_PATH, expected_type=list)
 
 
 def _save(data: list[dict]) -> None:
-    _BIRTHDAY_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    json_storage.write(_BIRTHDAY_PATH, data)
 
 
 # ── Расчёт следующего дня рождения ───────────────────────────────────────────

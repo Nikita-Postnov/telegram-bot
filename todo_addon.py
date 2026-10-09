@@ -13,6 +13,7 @@ todo_addon.py — список задач с приоритетами и нес�
 from __future__ import annotations
 
 import json
+import json_storage
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -49,14 +50,11 @@ def _allowed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
 # ── Хранилище ─────────────────────────────────────────────────────────────────
 
 def _load() -> dict:
-    try:
-        return json.loads(_TODO_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return json_storage.read(_TODO_PATH, default={}, expected_type=dict)
 
 
 def _save(data: dict) -> None:
-    _TODO_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    json_storage.write(_TODO_PATH, data)
 
 
 def _get_list(data: dict, user_id: int, list_name: str) -> list:

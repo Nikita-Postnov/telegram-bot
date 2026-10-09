@@ -18,7 +18,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from notes_storage import load_notes, save_notes
+import notes_storage as _note_storage
+import json_storage
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -37,31 +38,19 @@ GROQ_KEY_PATH = Path("/root/telegram_bot/Data/groq_key.txt")
 
 
 def load_notes() -> list[dict]:
-    try:
-        return json.loads(NOTES_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+    return _note_storage.load_notes(NOTES_PATH)
 
 
 def save_notes(notes: list[dict]) -> None:
-    NOTES_PATH.write_text(
-        json.dumps(notes, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    _note_storage.save_notes(notes, NOTES_PATH)
 
 
 def _load_todos() -> dict:
-    try:
-        return json.loads(TODOS_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    return json_storage.read(TODOS_PATH, default={}, expected_type=dict)
 
 
 def _save_todos(todos: dict) -> None:
-    TODOS_PATH.write_text(
-        json.dumps(todos, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    json_storage.write(TODOS_PATH, todos)
 
 
 async def _groq_decide(query: str, items: dict) -> Optional[dict]:

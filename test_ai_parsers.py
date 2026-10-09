@@ -11,6 +11,13 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo("Europe/Moscow")
 
 
+@pytest.fixture(autouse=True)
+def synthetic_groq_key(monkeypatch):
+    # The client is mocked below; unit tests must never read a real API key.
+    import rem_handlers
+    monkeypatch.setattr(rem_handlers, "_get_groq_key", lambda: "synthetic-test-key")
+
+
 # ── _clean_ai_json ───────────────────────────────────────
 from rem_handlers import _clean_ai_json
 

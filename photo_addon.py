@@ -6,7 +6,8 @@ Vision: временное скачивание в tempfile + base64 + Groq llam
 from __future__ import annotations
 import json
 import logging
-from notes_storage import load_notes, save_notes, next_note_id, extract_tags
+import notes_storage as _note_storage
+from notes_storage import extract_tags
 import os
 import time
 import tempfile
@@ -46,24 +47,15 @@ _PHOTO_KB = InlineKeyboardMarkup([
 
 
 def load_notes() -> list:
-    if NOTES_PATH.exists():
-        try:
-            return json.loads(NOTES_PATH.read_text(encoding="utf-8"))
-        except Exception as e:
-            log.warning("notes load failed: %r", e)
-    return []
+    return _note_storage.load_notes(NOTES_PATH)
 
 
 def save_notes(notes: list) -> None:
-    NOTES_PATH.write_text(
-        json.dumps(notes, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    _note_storage.save_notes(notes, NOTES_PATH)
 
 
 def next_note_id(notes: list) -> int:
-    ids = [n.get("id", 0) for n in notes if isinstance(n.get("id"), int)]
-    return max(ids, default=0) + 1
+    return _note_storage.next_note_id(notes, NOTES_PATH)
 
 
 async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
