@@ -32,7 +32,10 @@ class TestRealFileWithinLimit:
     def test_actual_prompt_file_within_byte_limit(self):
         # реальный Data/voice_prompt.txt должен укладываться в лимит по байтам
         from pathlib import Path
-        raw = Path(V._VOICE_PROMPT_PATH).read_bytes()
+        path = Path(V._VOICE_PROMPT_PATH)
+        if not path.exists():
+            pytest.skip("Personal voice prompt is absent; trimming is covered by synthetic fixtures")
+        raw = path.read_bytes()
         assert len(raw) <= V._WHISPER_PROMPT_LIMIT, (
             f"voice_prompt.txt = {len(raw)} байт, лимит {V._WHISPER_PROMPT_LIMIT}. "
             f"Добавили слишком много фраз — урежьте файл."

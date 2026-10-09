@@ -1,27 +1,15 @@
-"""Unified note storage with atomic writes and retry logic."""
+"""Unified note storage: atomic writes and fail-closed reads."""
 import json
 import logging
-import tempfile
+import json_storage
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 NOTES_PATH = Path(__file__).parent / "Data" / "notes.json"
 
-def load_notes() -> list[dict]:
-    """Load notes from JSON file. Retry on error."""
-    for attempt in range(3):
-        try:
-            if NOTES_PATH.exists():
-                return json.loads(NOTES_PATH.read_text(encoding="utf-8"))
-            return []
-        except Exception as e:
-            if attempt < 2:
-                log.warning(f"load_notes attempt {attempt+1}/3 failed: {e}")
-            else:
-                log.error(f"load_notes failed after 3 attempts: {e}")
-                return []
-    return []
+def load_notes(path=None) -> list[dict]:
+    return json_storage.read(path if path is not None else NOTES_PATH, expected_type=list)
 
 _OWNER_ID = 507121583
 
@@ -34,29 +22,17 @@ def _normalize_user_id(notes):
     return notes
 
 
-def save_notes(notes: list[dict]) -> bool:
-    """Save notes with atomic write (temp file + rename)."""
+def save_notes(notes: list[dict], path=None) -> bool:
+    """Raise on failure, so callers cannot report a save that did not happen."""
     _normalize_user_id(notes)
-    try:
-        NOTES_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode='w', 
-            dir=NOTES_PATH.parent, 
-            delete=False, 
-            encoding='utf-8'
-        ) as tmp:
-            json.dump(notes, tmp, ensure_ascii=False, indent=2)
-            tmp_path = tmp.name
-        Path(tmp_path).replace(NOTES_PATH)
-        return True
-    except Exception as e:
-        log.error(f"save_notes failed: {e}")
-        return False
+    destination = Path(path if path is not None else NOTES_PATH)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    json_storage.write(destination, notes)
+    return True
 
-def next_note_id(notes: list[dict]) -> int:
-    """Calculate next note ID."""
-    ids = [n.get("id", 0) for n in notes if isinstance(n.get("id"), int)]
-    return max(ids, default=0) + 1
+def next_note_id(notes: list[dict], path=None) -> int:
+    destination = Path(path if path is not None else NOTES_PATH)
+    return json_storage.allocate_id(notes, destination.with_name("notes_seq.txt"))
 
 _TAG_ABBR_PATH = Path(__file__).with_name("Data") / "tag_abbreviations.json"
 _TAG_ABBR_FALLBACK = {"тмс": "ТМС", "1с": "1С", "скд": "СКД", "tid": "TID", "rrn": "RRN", "mid": "MID", "pos": "POS", "api": "API", "url": "URL", "sql": "SQL", "qa": "QA"}

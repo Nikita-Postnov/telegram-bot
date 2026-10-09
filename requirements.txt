@@ -27,3 +27,5 @@ typing-inspection==0.4.2
 typing_extensions==4.15.0
 yarl==1.23.0
 holidays
+pymorphy3==2.0.6
+petrovich==2.0.1

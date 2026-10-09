@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import json_storage
 import os
 import re
 import uuid as _uuid
@@ -37,18 +38,11 @@ def _safe_filename(name: str) -> str:
 
 
 def _read_json(path: str, default):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return default
+    return json_storage.read(path, default=default, expected_type=type(default))
 
 
 def _write_json(path: str, data) -> None:
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    json_storage.write(path, data)
 
 
 # ── Записи: последние N ──────────────────────────────────────────────

@@ -441,8 +441,8 @@ class Sandbox:
         w("birthdays.json", [{"name": "Друг " + S, "day": 1, "month": 1, "birth_year": 1990, "chat_id": O,
                               "user_id": O, "gifts": ["Книга " + S]},
                              {"name": "Друг " + GUEST_TEXT, "day": 2, "month": 2, "chat_id": X, "user_id": X}])
-        w("shopping.json", {str(O): [{"id": 1, "text": "Молоко " + S, "done": False}],
-                            str(X): [{"id": 1, "text": "Хлеб " + GUEST_TEXT, "done": False}]})
+        w("shopping.json", [{"id": 1, "text": "Молоко " + S, "done": False, "user_id": O},
+                            {"id": 2, "text": "Хлеб " + GUEST_TEXT, "done": False, "user_id": X}])
         w("map_places.json", [{"name": "Дом " + S, "lat": 55.75, "lon": 37.61, "user_id": O}])
         w("words.json", [{"word": "serendipity", "definition": S, "example": "a happy accident", "synonyms": ["luck"],
                            "added": "2026-10-01T10:00:00"}])
@@ -475,7 +475,7 @@ class Sandbox:
         words = [{"word": f"слово{i}", "definition": "определение " + long[:90], "example": "пример", "synonyms": [],
                   "added": "2026-10-01"} for i in range(n)]
         (d / "words.json").write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
-        shop = {str(O): [{"id": i, "text": f"Товар {i} {S}", "done": False} for i in range(1, n + 1)]}
+        shop = [{"id": i, "text": f"Товар {i} {S}", "done": False, "user_id": O} for i in range(1, n + 1)]
         (d / "shopping.json").write_text(json.dumps(shop, ensure_ascii=False), encoding="utf-8")
         c = sqlite3.connect(d / "reminders.db")
         now = int(datetime.now(timezone.utc).timestamp())
@@ -978,7 +978,11 @@ class BotEnv:
         self.fb = FakeBot()
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
-        self.app, self.setup_errors = self.loop.run_until_complete(build_app(self.fb))
+        try:
+            self.app, self.setup_errors = self.loop.run_until_complete(build_app(self.fb))
+        except BaseException:
+            self.close()
+            raise
         from telegram.ext import CommandHandler, ConversationHandler
         cmds = []
         for g in sorted(self.app.handlers):

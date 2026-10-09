@@ -2,7 +2,8 @@ import json
 from html import escape as _esc
 import os
 import logging
-from notes_storage import load_notes, save_notes, next_note_id, extract_tags
+import notes_storage as _note_storage
+from notes_storage import next_note_id, extract_tags
 from datetime import datetime
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -22,15 +23,11 @@ _GROQ_KEY = Path("/root/telegram_bot/Data/groq_key.txt")
 
 
 def load_notes() -> list:
-    if os.path.exists(NOTES_PATH):
-        with open(NOTES_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return []
+    return _note_storage.load_notes(NOTES_PATH)
 
 
 def save_notes(notes: list):
-    with open(NOTES_PATH, "w", encoding="utf-8") as f:
-        json.dump(notes, f, ensure_ascii=False, indent=2)
+    return _note_storage.save_notes(notes, NOTES_PATH)
 
 
 async def _classify(text: str) -> dict:
@@ -96,8 +93,7 @@ async def _classify(text: str) -> dict:
 async def _save_as_note(update, context, text):
     """Сохранить как заметку."""
     notes = load_notes()
-    existing_ids = [n.get("id", 0) for n in notes if isinstance(n.get("id"), int)]
-    new_id = max(existing_ids, default=0) + 1
+    new_id = next_note_id(notes, NOTES_PATH)
     note = {
         "id": new_id,
         "text": text,

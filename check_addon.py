@@ -13,6 +13,7 @@
 Напоминание ссылается на список через поле reminders.checklist = {"cl_ref": name}.
 """
 import json
+import json_storage
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -32,16 +33,11 @@ _DEFAULT_NAME = "Чек-лист"
 
 
 def _load() -> dict:
-    try:
-        return json.loads(_CHECKS_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return json_storage.read(_CHECKS_PATH, default={}, expected_type=dict)
 
 
 def _save(data: dict) -> None:
-    tmp = _CHECKS_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(_CHECKS_PATH)
+    json_storage.write(_CHECKS_PATH, data)
 
 
 def _get_items(user_id: int, name: str) -> list:

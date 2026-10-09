@@ -11,6 +11,7 @@ from __future__ import annotations
 from net_utils import groq_call
 
 import json
+import json_storage
 from groq import AsyncGroq
 import logging
 import random
@@ -32,14 +33,11 @@ _WORDS_PATH    = Path("/root/telegram_bot/Data/words.json")
 # ── Хранилище ─────────────────────────────────────────────────────────────────
 
 def _load() -> list[dict]:
-    try:
-        return json.loads(_WORDS_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    return json_storage.read(_WORDS_PATH, expected_type=list)
 
 
 def _save(data: list[dict]) -> None:
-    _WORDS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    json_storage.write(_WORDS_PATH, data)
 
 
 # ── Значение слова: RUDICT v1 — из Викисловаря; ИИ только если в словаре нет ────

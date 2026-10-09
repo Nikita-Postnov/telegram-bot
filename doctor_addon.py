@@ -3,6 +3,7 @@
 from __future__ import annotations
 import asyncio
 import json
+import json_storage
 import logging
 import shutil
 import time
@@ -22,18 +23,11 @@ _OWNER_ID = 507121583
 
 
 def _load_json(name: str, default):
-    try:
-        return json.loads((_DATA / name).read_text(encoding="utf-8"))
-    except Exception as e:
-        log.warning("doctor: load %s failed: %r", name, e)
-        return default
+    return json_storage.read(_DATA / name, default=default, expected_type=type(default))
 
 
 def _run_checks_sync(db_rows: list, db_ids: set, fts_ids: set, geo_kinds: set, now_ts: int) -> dict:
     """Все чекеры на данных. Каждый в try — сбой одного не роняет остальные."""
-    notes = _load_json("notes.json", [])
-    bdays = _load_json("birthdays.json", [])
-    todos = _load_json("todos.json", {})
     sections = {}
 
     def _safe(title, fn):
@@ -46,9 +40,9 @@ def _run_checks_sync(db_rows: list, db_ids: set, fts_ids: set, geo_kinds: set, n
     _safe("FTS-индекс", lambda: core.check_fts_orphans(db_ids, fts_ids))
     import geocode_cache as _gc
     _safe("Geocode-кэш", lambda: core.check_geocode_cache(geo_kinds, set(_gc.TTL)))
-    _safe("Заметки", lambda: core.check_notes(notes, NS.normalize_tag, NS.dedupe_note_tags))
-    _safe("Дни рождения", lambda: core.check_birthdays(bdays))
-    _safe("Задачи", lambda: core.check_todos(todos))
+    _safe("Заметки", lambda: core.check_notes(_load_json("notes.json", []), NS.normalize_tag, NS.dedupe_note_tags))
+    _safe("Дни рождения", lambda: core.check_birthdays(_load_json("birthdays.json", [])))
+    _safe("Задачи", lambda: core.check_todos(_load_json("todos.json", {})))
     return sections
 
 
@@ -56,7 +50,7 @@ def _fix_tags_sync() -> int:
     """Автофикс: неканоничные/дубли теги в notes.json. Бэкап + возврат числа изменённых."""
     path = _DATA / "notes.json"
     try:
-        notes = json.loads(path.read_text(encoding="utf-8"))
+        notes = json_storage.read(path, expected_type=list)
     except Exception as e:
         log.warning("doctor fix: load notes failed: %r", e)
         return 0
@@ -70,7 +64,7 @@ def _fix_tags_sync() -> int:
     if changed:
         bak = path.with_name(f"notes.json.bak.{time.strftime('%Y%m%d_%H%M%S')}")
         shutil.copy2(path, bak)
-        path.write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
+        json_storage.write(path, notes)
         log.info("doctor fix: %d заметок, бэкап %s", changed, bak.name)
     return changed
 
@@ -79,7 +73,7 @@ def _fix_notes_user_sync() -> int:
     """Заметки без user_id → _OWNER_ID (единственный владелец; гостей-заметок нет). Бэкап."""
     path = _DATA / "notes.json"
     try:
-        notes = json.loads(path.read_text(encoding="utf-8"))
+        notes = json_storage.read(path, expected_type=list)
     except Exception as e:
         log.warning("doctor fix notes-user: load failed: %r", e)
         return 0
@@ -91,7 +85,7 @@ def _fix_notes_user_sync() -> int:
     if changed:
         bak = path.with_name(f"notes.json.bak.{time.strftime('%Y%m%d_%H%M%S')}")
         shutil.copy2(path, bak)
-        path.write_text(json.dumps(notes, ensure_ascii=False, indent=2), encoding="utf-8")
+        json_storage.write(path, notes)
         log.info("doctor fix notes-user: %d заметок → owner, бэкап %s", changed, bak.name)
     return changed
 
@@ -101,7 +95,7 @@ def _fix_todos_shape_sync() -> int:
     список. Непустые НЕ трогаем (требуют решения). Бэкап."""
     path = _DATA / "todos.json"
     try:
-        todos = json.loads(path.read_text(encoding="utf-8"))
+        todos = json_storage.read(path, default={}, expected_type=dict)
     except Exception as e:
         log.warning("doctor fix todos-shape: load failed: %r", e)
         return 0
@@ -114,7 +108,7 @@ def _fix_todos_shape_sync() -> int:
     if junk:
         bak = path.with_name(f"todos.json.bak.{time.strftime('%Y%m%d_%H%M%S')}")
         shutil.copy2(path, bak)
-        path.write_text(json.dumps(todos, ensure_ascii=False, indent=2), encoding="utf-8")
+        json_storage.write(path, todos)
         log.info("doctor fix todos-shape: убрано ключей %s, бэкап %s", junk, bak.name)
     return len(junk)
 

@@ -255,9 +255,14 @@ class TestLoaders:
     def test_load_aliases_returns_dict(self):
         assert isinstance(ra._load_aliases(), dict)
 
-    def test_load_aliases_has_entries(self):
-        # Из памяти: 70 raw + лемматизация → ≥ 70
-        assert len(ra._load_aliases()) >= 50
+    def test_load_aliases_has_entries(self, tmp_path, monkeypatch):
+        # Personal aliases on the VPS are not unit-test fixtures.
+        import json
+        path = tmp_path / "aliases.json"
+        path.write_text(json.dumps({"мой дом": "55.75,37.61", "офис": "55.76,37.62"}))
+        monkeypatch.setattr(ra, "ALIASES_PATH", path)
+        monkeypatch.setattr(ra, "_aliases_cache", None)
+        assert ra._load_aliases()["мой дом"] == "55.75,37.61"
 
     def test_load_history_returns_dict(self):
         assert isinstance(ra._load_history(), dict)

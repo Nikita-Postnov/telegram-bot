@@ -55,10 +55,8 @@ def _allowed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
 # ── Хранилище ─────────────────────────────────────────────────────────────────
 
 def _load() -> list[dict]:
-    try:
-        return json.loads(_NOTES_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    from notes_storage import load_notes
+    return load_notes(_NOTES_PATH)
 
 # ── Изоляция заметок по владельцу (Этап 2a мультипользователя) ──────────────
 _OWNER_ID_NOTES = 507121583
@@ -98,7 +96,7 @@ def _load_visible(uid, show_all: bool = False) -> list[dict]:
 def _save(notes: list[dict]) -> None:
     from notes_storage import _normalize_user_id, save_notes as _atomic_save
     _normalize_user_id(notes)
-    _atomic_save(notes)  # атомарная запись (tmp+rename) + нормализатор
+    _atomic_save(notes, _NOTES_PATH)
     # Фоновая синхронизация семантического индекса после любого изменения
     # заметок (создание/правка/удаление любым путём — /note, catchall и т.д.).
     # В отдельном потоке, чтобы не блокировать ответ пользователю.
@@ -111,7 +109,8 @@ def _save(notes: list[dict]) -> None:
 
 
 def _next_id(notes: list[dict]) -> int:
-    return max((n["id"] for n in notes), default=0) + 1
+    from notes_storage import next_note_id
+    return next_note_id(notes, _NOTES_PATH)
 
 
 def _extract_tags(text: str) -> list[str]:

@@ -6,6 +6,7 @@
 Хранение per-user в Data/orders.json: {user_id: {person: [{"t": str, "d": bool}, ...]}}.
 """
 import json
+import json_storage
 import logging
 from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -23,16 +24,11 @@ _DEFAULT_PERSON = "Никита"
 
 
 def _load() -> dict:
-    try:
-        return json.loads(_ORDERS_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return json_storage.read(_ORDERS_PATH, default={}, expected_type=dict)
 
 
 def _save(data: dict) -> None:
-    tmp = _ORDERS_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(_ORDERS_PATH)
+    json_storage.write(_ORDERS_PATH, data)
 
 
 def _get_items(user_id: int, person: str) -> list:
