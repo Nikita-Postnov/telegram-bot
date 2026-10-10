@@ -3,7 +3,7 @@ test_shared.py — общие списки (shared_core + рендер shared_ad
 
 Покрывает: доступ только участникам (owner/editor/посторонний/приглашённый),
 приглашения, выход/удаление, идемпотентность done, конфликт версий,
-лимиты, сводки уведомлений (склейка, тишина 2 мин, автору не шлётся, mute),
+лимиты, сводки уведомлений (склейка, короткая пауза, предел ожидания, mute),
 поиск списка для /sadd, архив.
 """
 from __future__ import annotations
@@ -176,6 +176,54 @@ class TestItems:
 
 
 class TestNotifications:
+    def test_short_burst_waits_five_seconds_after_last_edit(self, monkeypatch):
+        clock = [1000.0]
+        monkeypatch.setattr(C, "_now", lambda: clock[0])
+        lid = _shared()
+        C.collect_notifications(now=1005)
+        for ts, text in [(1010, "молоко"), (1012, "хлеб"), (1014, "яйца")]:
+            clock[0] = ts
+            C.add_items(lid, M, [text])
+            assert C.collect_notifications(now=ts) == []
+        assert C.collect_notifications(now=1018.999) == []
+        messages = C.collect_notifications(now=1019)
+        assert messages == [{"kind": "digest", "to": O, "list_id": lid,
+                             "text": "👥 «Продукты» — Мама: +молоко, +хлеб, +яйца"}]
+        assert C.collect_notifications(now=1020) == []
+
+    def test_continuous_edits_flush_at_thirty_seconds_and_start_a_new_batch(self, monkeypatch):
+        clock = [1000.0]
+        monkeypatch.setattr(C, "_now", lambda: clock[0])
+        lid = _shared()
+        C.collect_notifications(now=1005)
+        for ts in range(1010, 1040, 2):
+            clock[0] = ts
+            C.add_items(lid, M, [f"пункт {ts}"])
+            assert C.collect_notifications(now=ts) == []
+        assert C.collect_notifications(now=1039.999) == []
+        messages = C.collect_notifications(now=1040)
+        assert len(messages) == 1 and messages[0]["to"] == O
+        assert "+пункт 1010" in messages[0]["text"] and "+пункт 1038" in messages[0]["text"]
+        assert C.collect_notifications(now=1040) == []
+        clock[0] = 1042
+        C.add_items(lid, M, ["следующая серия"])
+        assert C.collect_notifications(now=1046.999) == []
+        assert C.collect_notifications(now=1047)[0]["text"].endswith("+следующая серия")
+
+    def test_busy_list_does_not_delay_another_lists_digest(self, monkeypatch):
+        clock = [1000.0]
+        monkeypatch.setattr(C, "_now", lambda: clock[0])
+        first, second = _shared("Первый"), _shared("Второй")
+        C.collect_notifications(now=1005)
+        clock[0] = 1010
+        C.add_items(first, M, ["первая покупка"])
+        C.add_items(second, M, ["вторая покупка"])
+        clock[0] = 1014
+        C.add_items(first, M, ["ещё покупка"])
+        messages = C.collect_notifications(now=1015)
+        assert [n["list_id"] for n in messages] == [second]
+        assert [n["list_id"] for n in C.collect_notifications(now=1019)] == [first]
+
     def test_invite_sent_immediately_once(self):
         lid = C.create_list(O, "Продукты")
         C.invite(lid, O, M)
@@ -236,6 +284,46 @@ class TestNotifications:
 
 
 class TestBotRender:
+    def test_notification_job_checks_within_five_seconds_including_startup(self, monkeypatch):
+        from types import SimpleNamespace
+
+        import shared_addon as A
+        calls = []
+        monkeypatch.setattr(A.config, "DB_PATH", C.DB_PATH)
+        monkeypatch.setattr(A.config, "BASE_DIR", C.USERS_PATH.parent)
+        app = SimpleNamespace(add_handler=lambda *args, **kwargs: None,
+                              job_queue=SimpleNamespace(run_repeating=lambda *args, **kwargs: calls.append((args, kwargs))))
+        A.register(app)
+        assert len(calls) == 1
+        args, options = calls[0]
+        assert args == (A._tick,)
+        assert 0 < options["interval"] <= 5 and 0 < options["first"] <= 5
+
+    def test_tick_sends_one_merged_notification_after_the_short_pause(self, monkeypatch):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import shared_addon as A
+        clock = [1000.0]
+        monkeypatch.setattr(C, "_now", lambda: clock[0])
+        monkeypatch.setattr(A, "_dest", lambda uid: (uid, None))
+        monkeypatch.setattr(A, "_is_quiet", lambda uid: False)
+        lid = _shared()
+        C.collect_notifications(now=1005)
+        clock[0] = 1010
+        C.add_items(lid, M, ["молоко, хлеб"])
+        send = AsyncMock()
+        context = SimpleNamespace(bot=SimpleNamespace(send_message=send))
+        asyncio.run(A._tick(context))
+        send.assert_not_awaited()
+        clock[0] = 1015
+        asyncio.run(A._tick(context))
+        assert send.await_count == 1
+        assert send.await_args.args == (O, "👥 «Продукты» — Мама: +молоко, +хлеб")
+        asyncio.run(A._tick(context))
+        assert send.await_count == 1
+
     def test_overview_and_list(self, monkeypatch):
         import shared_addon as A
         monkeypatch.setattr(A, "C", C)
