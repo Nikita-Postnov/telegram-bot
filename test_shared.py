@@ -372,3 +372,62 @@ def test_core_has_no_bot_imports():
         elif isinstance(n, ast.ImportFrom) and n.module:
             mods.add(n.module.split(".")[0])
     assert not mods & {"telegram", "config", "groq", "net_utils", "db"}, mods
+
+@pytest.mark.parametrize('command,args', [('cmd_share', ['Продукты']), ('cmd_lists', []), ('cmd_sadd', [])])
+def test_owner_commands_go_to_shared_topic_from_private_chat(monkeypatch, command, args):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import shared_addon as A
+
+    monkeypatch.setattr(A, 'OWNER_ID', O)
+    monkeypatch.setattr(A, 'is_allowed', lambda *args: True)
+    _shared()
+    reply, send = AsyncMock(), AsyncMock()
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=O), effective_message=SimpleNamespace(reply_text=reply))
+    context = SimpleNamespace(args=args, application=SimpleNamespace(bot_data={}), bot=SimpleNamespace(send_message=send))
+    asyncio.run(getattr(A, command)(update, context))
+    reply.assert_not_awaited()
+    assert send.await_count == 1 and send.await_args.args[0] == A.OWNER_CHAT
+    assert send.await_args.kwargs['message_thread_id'] == 14708
+
+
+def test_notification_owner_topic_and_member_private_destination(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import shared_addon as A
+
+    monkeypatch.setattr(A, 'OWNER_ID', O)
+    monkeypatch.setattr(A, '_is_quiet', lambda uid: False)
+    notifications = [{'kind': 'invite', 'to': O, 'from_name': 'Мама', 'title': 'Дела', 'list_id': 1},
+                     {'kind': 'digest', 'to': M, 'text': 'Никита: +хлеб', 'list_id': 2}]
+    monkeypatch.setattr(A.C, 'collect_notifications', lambda: notifications)
+    send = AsyncMock()
+    asyncio.run(A._tick(SimpleNamespace(bot=SimpleNamespace(send_message=send))))
+    owner, member = send.await_args_list
+    assert owner.args[0] == A.OWNER_CHAT and owner.kwargs['message_thread_id'] == 14708
+    assert member.args[0] != A.OWNER_CHAT and 'message_thread_id' not in member.kwargs
+
+
+@pytest.mark.parametrize('uid,chat,thread,moved', [(O, O, None, True), (O, -1003710661511, 837, True), (O, -1003710661511, 14708, False), (M, M, None, False)])
+def test_old_shared_buttons_move_owner_information_and_keep_member_chat(monkeypatch, uid, chat, thread, moved):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import shared_addon as A
+
+    monkeypatch.setattr(A, 'OWNER_ID', O)
+    send, edit, clear = AsyncMock(), AsyncMock(), AsyncMock()
+    query = SimpleNamespace(from_user=SimpleNamespace(id=uid), message=SimpleNamespace(chat=SimpleNamespace(id=chat), message_thread_id=thread), edit_message_text=edit, edit_message_reply_markup=clear)
+    asyncio.run(A._edit(query, 'Список', None, SimpleNamespace(bot=SimpleNamespace(send_message=send))))
+    if moved:
+        edit.assert_not_awaited()
+        assert send.await_args.kwargs['message_thread_id'] == 14708
+        clear.assert_awaited_once_with(reply_markup=None)
+    else:
+        send.assert_not_awaited()
+        edit.assert_awaited_once()
