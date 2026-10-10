@@ -29,7 +29,7 @@ log = logging.getLogger("shared_addon")
 
 OWNER_ID = 507121583
 OWNER_CHAT = -1003710661511
-OWNER_THREAD = 837
+OWNER_THREAD = 14708
 TICK_SEC = 5
 MAX_ITEM_BUTTONS = 40
 
@@ -119,11 +119,17 @@ def _ok(update: Update, context) -> Optional[int]:
     return u.id
 
 
+async def _reply(update, context, text, **kwargs):
+    """Владельцу — в топик общих списков, участнику — в его текущий чат."""
+    if update.effective_user.id == OWNER_ID:
+        return await context.bot.send_message(OWNER_CHAT, text, message_thread_id=OWNER_THREAD, **kwargs)
+    return await update.effective_message.reply_text(text, **kwargs)
+
+
 async def cmd_share(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = _ok(update, context)
     if uid is None:
         return
-    msg = update.effective_message
     args = list(context.args or [])
     kind = "shop"
     if args and args[-1].lower() in ("дела", "задачи", "todo"):
@@ -131,17 +137,17 @@ async def cmd_share(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         args = args[:-1]
     title = " ".join(args).strip()
     if not title:
-        await msg.reply_text(USAGE, parse_mode="HTML")
+        await _reply(update, context, USAGE, parse_mode="HTML")
         return
     try:
         lid = await asyncio.to_thread(C.create_list, uid, title, kind)
     except ValueError as e:
-        await msg.reply_text(f"Не получилось: {e}")
+        await _reply(update, context, f"Не получилось: {e}")
         return
     kb = await asyncio.to_thread(_invite_kb, lid, uid)
     text = f"👥 Создан список «{_esc(title)}».\n"
     text += "Кого позвать?" if kb else "Позвать некого — в боте больше нет пользователей."
-    await msg.reply_text(text, parse_mode="HTML", reply_markup=kb)
+    await _reply(update, context, text, parse_mode="HTML", reply_markup=kb)
 
 
 async def cmd_lists(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -149,7 +155,7 @@ async def cmd_lists(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if uid is None:
         return
     text, kb = render_overview(await asyncio.to_thread(C.lists_for, uid))
-    await update.effective_message.reply_text(text, parse_mode="HTML", reply_markup=kb)
+    await _reply(update, context, text, parse_mode="HTML", reply_markup=kb)
 
 
 def parse_sadd(raw: str) -> tuple[str, str]:
@@ -166,24 +172,23 @@ async def cmd_sadd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = _ok(update, context)
     if uid is None:
         return
-    msg = update.effective_message
     q, items = parse_sadd(" ".join(context.args or []))
     if not q or not items:
-        await msg.reply_text("Формат: <code>/sadd продукты: молоко, хлеб</code> или <code>/sadd 1 молоко</code>",
+        await _reply(update, context, "Формат: <code>/sadd продукты: молоко, хлеб</code> или <code>/sadd 1 молоко</code>",
                              parse_mode="HTML")
         return
     lid = await asyncio.to_thread(C.find_list, uid, q)
     if not lid:
-        await msg.reply_text(f"Не нашёл список «{_esc(q)}». Мои списки: /lists", parse_mode="HTML")
+        await _reply(update, context, f"Не нашёл список «{_esc(q)}». Мои списки: /lists", parse_mode="HTML")
         return
     try:
         ids = await asyncio.to_thread(C.add_items, lid, uid, [items])
     except (ValueError, C.AccessDenied) as e:
-        await msg.reply_text(f"Не получилось: {e}")
+        await _reply(update, context, f"Не получилось: {e}")
         return
     d = await asyncio.to_thread(C.list_detail, lid, uid)
     text, kb = render_list(d)
-    await msg.reply_text(f"➕ Добавлено: {len(ids)}\n\n" + text, parse_mode="HTML", reply_markup=kb)
+    await _reply(update, context, f"➕ Добавлено: {len(ids)}\n\n" + text, parse_mode="HTML", reply_markup=kb)
 
 
 # ─────────────────────────────────────────────
@@ -209,13 +214,13 @@ async def cb_shared(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         d = await asyncio.to_thread(C.list_detail, lid, uid)
         text, kb = render_list(d)
         await q.answer(note)
-        await _edit(q, text, kb)
+        await _edit(q, text, kb, context)
 
     try:
         if act == "all":
             text, kb = render_overview(await asyncio.to_thread(C.lists_for, uid))
             await q.answer()
-            await _edit(q, text, kb)
+            await _edit(q, text, kb, context)
         elif act == "open":
             await show(int(p[2]))
         elif act == "d":                        # sh:d:<item>:<1|0>:<list>
@@ -232,14 +237,14 @@ async def cb_shared(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             kb = await asyncio.to_thread(_invite_kb, lid, uid)
             await q.answer("" if kb else "Позвать некого", show_alert=not kb)
             if kb:
-                await _edit(q, "Кого позвать в список?", kb)
+                await _edit(q, "Кого позвать в список?", kb, context)
         elif act == "inv":
             lid, target = int(p[2]), int(p[3])
             await asyncio.to_thread(C.invite, lid, uid, target)
             kb = await asyncio.to_thread(_invite_kb, lid, uid)
             await q.answer(f"Приглашение отправлено: {C.user_name(target)}")
             if kb:
-                await _edit(q, "Приглашение уйдёт в течение минуты. Позвать ещё кого-то?", kb)
+                await _edit(q, "Приглашение уйдёт в ближайшие секунды. Позвать ещё кого-то?", kb, context)
             else:
                 await show(lid)
         elif act in ("acc", "dec"):
@@ -255,7 +260,7 @@ async def cb_shared(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 if act == "acc":
                     text, kb = render_list(detail)
                     await q.answer("Ты уже в этом списке")
-                    await _edit(q, text, kb)
+                    await _edit(q, text, kb, context)
                 else:
                     await q.answer("Ты уже в списке. Отказ от приглашения не удаляет участника", show_alert=True)
                 return
@@ -263,7 +268,7 @@ async def cb_shared(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 await show(lid, "Ты в списке")
             else:
                 await q.answer("Отказался")
-                await _edit(q, "Приглашение отклонено.", None)
+                await _edit(q, "Приглашение отклонено.", None, context)
         else:
             await q.answer()
     except C.AccessDenied:
@@ -274,8 +279,16 @@ async def cb_shared(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await q.answer(str(e), show_alert=True)
 
 
-async def _edit(q, text, kb):
+async def _edit(q, text, kb, context):
     try:
+        message = q.message
+        if q.from_user.id == OWNER_ID and (not message or message.chat.id != OWNER_CHAT
+                                         or message.message_thread_id != OWNER_THREAD):
+            await context.bot.send_message(OWNER_CHAT, text, message_thread_id=OWNER_THREAD,
+                                           parse_mode="HTML", reply_markup=kb)
+            if message:
+                await q.edit_message_reply_markup(reply_markup=None)
+            return
         await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
     except Exception as e:
         if "not modified" not in str(e).lower():
