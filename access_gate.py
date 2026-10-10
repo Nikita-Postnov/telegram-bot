@@ -5,7 +5,7 @@ access_gate.py — единый барьер доступа на входе бо
 (/backup отдавал базы любому человеку в Telegram). Теперь:
 
   • посторонний (не владелец, не зарегистрированный пользователь) — дальше
-    не проходит; на /start получает короткий ответ со своим ID;
+    не проходит, кроме /id (только собственный ID); на /start получает короткий ответ;
   • «гость дней рождения» (bday_guests.txt) — только команды и кнопки ДР;
   • служебные команды и кнопки — только владельцу, даже зарегистрированным.
 
@@ -77,6 +77,10 @@ def decide(update: Update, bot_data: dict) -> str:
     if uid == _OWNER_ID:
         return "pass"
     cmd = _command_of(update)
+    # /id deliberately exposes only the sender's ID and notifies the owner.
+    # Let its handler run for strangers and birthday guests as well.
+    if cmd == "id":
+        return "pass"
     cq = update.callback_query
     data = (cq.data or "") if cq is not None else ""
     if is_allowed(uid, bot_data):
