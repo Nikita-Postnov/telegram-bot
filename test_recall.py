@@ -464,3 +464,48 @@ def test_when_question_finds_reminder_first(rems):
 def test_old_schema_without_kind(data):
     t = {d["src"]: d for d in R.collect(O)}["rem:10"]["text"]
     assert t.startswith("Напоминание: Продлить домен")       # старая схема без kind/next_run — не падает
+
+
+
+@pytest.mark.parametrize('stemmer', [_STEMMER, R.light_stem])
+@pytest.mark.parametrize('query', ['про связь', 'про связь с папой', 'созвон с отцом', 'позвонить папе', 'когда созвонюсь с папой'])
+def test_call_paraphrases_do_not_pull_testing_or_other_families(data, monkeypatch, query, stemmer):
+    monkeypatch.setattr(R, "STEM", stemmer)
+    with sqlite3.connect(str(R.DB_PATH)) as db:
+        db.execute("INSERT INTO reminders VALUES (20,?,?,?,1)", (O, O, 'Созвон с папой'))
+    notes = json.loads((data / 'notes.json').read_text())
+    notes.extend([
+        {'id': 21, 'user_id': O, 'text': 'Тесты, связанные с изменениями: smoke sanity регрессия'},
+        {'id': 22, 'user_id': O, 'text': 'Соня Васильева. Ее папа Константин — полковник, учитель.'}])
+    (data / 'notes.json').write_text(json.dumps(notes))
+    # Even a misleading dense ranking cannot beat a complete explicit concept match.
+    def dense(query, docs, uid, embed):
+        return [(i, 0.95 if d['src'] == 'note:21' else 0.65) for i, d in enumerate(docs)]
+    monkeypatch.setattr(R, 'dense', dense)
+    hits = R.search(O, query, embed=lambda *_: [])
+    assert hits and {hit['src'] for hit in hits} == {'rem:20'}
+
+
+def test_dense_relative_cutoff_keeps_clear_semantic_match(data, monkeypatch):
+    docs = R.collect(O)
+    target = next(i for i, d in enumerate(docs) if d['src'] == 'note:4')
+    unrelated = next(i for i, d in enumerate(docs) if d['src'] == 'note:1')
+    monkeypatch.setattr(R, 'dense', lambda *a: [(target, .85), (unrelated, .46)])
+    assert [d['src'] for d in R.search(O, 'зимняя резина', embed=lambda *_: [])] == ['note:4']
+
+
+def test_stopword_only_query_never_uses_random_dense_results(data, monkeypatch):
+    monkeypatch.setattr(R, 'dense', lambda *a: [(0, .99)])
+    assert R.search(O, 'что я', embed=lambda *_: []) == []
+
+
+def test_call_answer_prompt_receives_only_call(A, data):
+    with sqlite3.connect(str(R.DB_PATH)) as db:
+        db.execute("INSERT INTO reminders VALUES (20,?,?,?,1)", (O, O, 'Созвон с папой'))
+    async def ai(messages):
+        assert 'Созвон с папой' in messages[1]['content']
+        assert 'AdGuard' not in messages[1]['content']
+        assert 'биографии' in messages[0]['content']
+        return 'Созвон с папой [1].'
+    result = _run(A.answer(O, 'про связь', ai=ai))
+    assert result['sources'][0]['id'] == 'rem:20' and result['found'] == 1
