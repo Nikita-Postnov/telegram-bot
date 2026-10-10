@@ -27,7 +27,8 @@ USERS_PATH: Path = Path("/root/telegram_bot/Data/users.json")
 MAX_LISTS_PER_USER = 30
 MAX_ITEMS_PER_LIST = 300
 MAX_MEMBERS = 10
-DIGEST_QUIET_SEC = 120        # сводка уходит после 2 мин тишины по списку
+DIGEST_QUIET_SEC = 5          # короткая серия правок объединяется в одну сводку
+DIGEST_MAX_WAIT_SEC = 30      # непрерывные правки не откладывают сводку бесконечно
 KINDS = ("shop", "todo")
 
 _lock = threading.Lock()
@@ -443,15 +444,18 @@ def render_digest(actor: str, title: str, events: list) -> str:
     return f"👥 «{title}» — {actor}: " + ", ".join(parts)
 
 
-def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_QUIET_SEC) -> list[dict]:
+def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_QUIET_SEC,
+                          max_wait_sec: int = DIGEST_MAX_WAIT_SEC) -> list[dict]:
     """Готовые к отправке сообщения. Помечает события отправленными.
 
     Возвращает [{"kind": "invite", "to", "list_id", "title", "from_name"} |
                 {"kind": "digest", "to", "list_id", "text"}].
     Приглашения — сразу. Изменения списка — одной сводкой на (список, автор),
-    когда по списку 2 мин тишины; автору свои действия не шлются; muted — пропуск.
+    после 5 секунд тишины либо 30 секунд с первого ожидающего события.
+    Автору свои действия не шлются; muted — пропуск.
     """
-    now = now or _now()
+    if now is None:
+        now = _now()
     reg = users()
     out = []
     with _lock, _connect() as c:
@@ -472,8 +476,9 @@ def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_Q
             else:
                 by_list.setdefault(e["list_id"], []).append(e)
         for lid, lst in by_list.items():
-            if now - max(x["ts"] for x in lst) < quiet_sec:
-                continue                                  # ещё идут правки — ждём тишины
+            if (now - max(x["ts"] for x in lst) < quiet_sec
+                    and now - min(x["ts"] for x in lst) < max_wait_sec):
+                continue                                  # объединяем короткую серию правок
             members = c.execute("SELECT uid, muted FROM shared_members WHERE list_id=? AND status='active'",
                                 (lid,)).fetchall()
             by_actor: dict[int, list] = {}

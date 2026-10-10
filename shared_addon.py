@@ -8,8 +8,9 @@ shared_addon.py — общие списки между пользователя�
                                  («/sadd продукты: молоко, хлеб», «/sadd 1 молоко»)
 
 Логика и хранение — shared_core.py (stdlib, общий с dashboard/MiniApp).
-Уведомления: тик каждые 30 с — приглашения сразу, изменения одной сводкой
-после 2 мин тишины; автору свои действия не приходят; в тихие часы — без звука.
+Уведомления: тик каждые 5 с — приглашения сразу, изменения одной сводкой
+после короткой паузы с пределом ожидания; автору свои действия не приходят;
+в тихие часы — без звука.
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ log = logging.getLogger("shared_addon")
 OWNER_ID = 507121583
 OWNER_CHAT = -1003710661511
 OWNER_THREAD = 837
-TICK_SEC = 30
+TICK_SEC = 5
 MAX_ITEM_BUTTONS = 40
 
 USAGE = ("👥 <b>Общие списки</b>\n"
@@ -342,7 +343,7 @@ def register(app: Application) -> None:
     app.add_handler(CommandHandler("sadd", cmd_sadd))
     app.add_handler(CallbackQueryHandler(cb_shared, pattern=r"^sh:"), group=-1)
     if app.job_queue is not None:
-        app.job_queue.run_repeating(_tick, interval=TICK_SEC, first=45, name="shared_tick")
+        app.job_queue.run_repeating(_tick, interval=TICK_SEC, first=TICK_SEC, name="shared_tick")
     else:
         log.warning("shared_addon: job_queue is None — notifications inactive")
     log.info("shared_addon | registered: /share /lists /sadd + tick %ds", TICK_SEC)
