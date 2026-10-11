@@ -546,6 +546,15 @@ def _connect():
 def init_db():
     with _lock, _connect() as c:
         c.executescript(_SCHEMA)
+        # Both the bot and dashboard can start against an existing database.
+        # Serialize migration across processes before inspecting its columns.
+        c.execute("BEGIN IMMEDIATE")
+        columns = {r[1] for r in c.execute("PRAGMA table_info(watchers)")}
+        for name, ddl in (("provider", "TEXT NOT NULL DEFAULT 'http'"),
+                          ("price_kind", "TEXT NOT NULL DEFAULT 'regular'"),
+                          ("browser_requested_at", "REAL NOT NULL DEFAULT 0")):
+            if name not in columns:
+                c.execute(f"ALTER TABLE watchers ADD COLUMN {name} {ddl}")
 
 
 def _pub(r) -> dict:
@@ -646,7 +655,7 @@ def due(now: Optional[float] = None) -> list[dict]:
     now = now or time.time()
     with _lock, _connect() as c:
         return [dict(r) for r in c.execute(
-            "SELECT id, uid FROM watchers WHERE status='active' AND last_check + interval_min*60 <= ? "
+            "SELECT id, uid FROM watchers WHERE status='active' AND provider='http' AND last_check + interval_min*60 <= ? "
             "ORDER BY last_check LIMIT 20", (now,)).fetchall()]
 
 
@@ -695,6 +704,14 @@ def check(wid: int, now: Optional[float] = None) -> dict:
     if not r:
         raise LookupError("нет такого сторожа")
     w = dict(r)
+    if w.get("provider") == "browser":
+        if w["status"] != "active":
+            return {"ok": False, "error": "Слежение на паузе"}
+        with _lock, _connect() as c:
+            c.execute("UPDATE watchers SET browser_requested_at=? WHERE id=? AND status='active'",
+                      (now, wid))
+        return {"ok": True, "queued": True, "changed": False,
+                "value": w["last_value"], "note": "Проверку выполнит подключённый браузер"}
     try:
         snap = snapshot(w["url"], w["mode"], w["selector"])
     except (FetchError, ValueError) as e:
