@@ -340,7 +340,7 @@ async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
             log.warning("shared tick failed: %r", e)
             return
         # List commands/invitations keep their existing destination. Change
-        # digests and personal reminders go to the recipient's private chat.
+        # Digests, personal reminders and manual list nudges go to private chats.
         chat, thread = _dest(n['to']) if n['kind'] == 'invite' else (int(n['to']), None)
         kw = {"message_thread_id": thread} if thread and chat < 0 else {}
         if n["kind"] == "invite":
