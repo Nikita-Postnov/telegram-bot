@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import tempfile
+import record_history
 
 
 class StorageError(RuntimeError):
@@ -54,12 +55,12 @@ def read(path, default=None, expected_type=None):
     return data
 
 
-def write(path, data):
+def write(path, data, *, restored=()):
     path = Path(path).absolute()
     temporary = None
     try:
-        # Serialize before touching the destination or allocating temporary files.
-        payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+        # Validate before touching the destination or allocating temporary files.
+        json.dumps(data, ensure_ascii=False)
         import fcntl
         # Same lock as quick_notes/record_attachments, kept separate from replaced JSON.
         with open(str(path) + ".quick.lock", "a+b") as lock:
@@ -68,6 +69,8 @@ def write(path, data):
             snapshots = _snapshots.get() or {}
             if path in snapshots and snapshots[path] != current:
                 raise StorageConflict("Записи изменились во время сохранения. Обнови список и повтори действие")
+            record_history.prepare(path, current, data, restored=restored)
+            payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
             metadata = path.stat() if current is not None else None
             descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".json-save-", suffix=".tmp")
             with os.fdopen(descriptor, "wb") as handle:
