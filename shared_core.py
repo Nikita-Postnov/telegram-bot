@@ -15,6 +15,7 @@ shared_core.py — общие списки между пользователям
 from __future__ import annotations
 
 import json
+import math
 import secrets
 import sqlite3
 import threading
@@ -33,6 +34,8 @@ DIGEST_QUIET_SEC = 5          # короткая серия правок объ�
 DIGEST_MAX_WAIT_SEC = 30      # непрерывные правки не откладывают сводку бесконечно
 DELIVERY_LEASE_SEC = 120
 DELIVERY_TTL_SEC = 7 * 86400
+MAX_PERSONAL_REMINDERS = 50
+MAX_REMINDER_AHEAD_SEC = 366 * 86400
 KINDS = ("shop", "todo")
 
 _lock = threading.Lock()
@@ -112,6 +115,20 @@ CREATE INDEX IF NOT EXISTS idx_shared_deliveries_due
 CREATE TABLE IF NOT EXISTS shared_delivery_state (
     key TEXT PRIMARY KEY, until_ts REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS shared_reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    item_id INTEGER,
+    due_at REAL NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    request_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'scheduled',
+    UNIQUE(uid, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_shared_reminders_due ON shared_reminders(status,due_at);
+CREATE INDEX IF NOT EXISTS idx_shared_reminders_owner ON shared_reminders(uid,list_id,status);
 """
 
 
@@ -282,6 +299,7 @@ def archive_list(list_id: int, uid: int) -> None:
     with _lock, _connect() as c:
         _require(c, list_id, uid, owner=True)
         c.execute("UPDATE shared_lists SET archived=1 WHERE id=?", (list_id,))
+        _cancel_personal_reminders(c, list_id)
         c.execute("UPDATE shared_events SET sent=1 WHERE list_id=? AND sent=0", (list_id,))
 
 
@@ -348,6 +366,7 @@ def leave(list_id: int, uid: int) -> None:
         if m["role"] == "owner":
             raise ValueError("владелец не может выйти — удали список")
         c.execute("DELETE FROM shared_members WHERE list_id=? AND uid=?", (list_id, uid))
+        _cancel_personal_reminders(c, list_id, uid)
         _event(c, list_id, uid, "leave")
         _bump(c, list_id)
 
@@ -361,6 +380,7 @@ def remove_member(list_id: int, uid: int, target: int) -> None:
                         (list_id, int(target)))
         if cur.rowcount != 1:
             raise NotFound("участник не найден")
+        _cancel_personal_reminders(c, list_id, int(target))
         _bump(c, list_id)
 
 
@@ -452,6 +472,114 @@ def clear_done(list_id: int, uid: int) -> int:
 # ─────────────────────────────────────────────
 #  Уведомления: сводки и приглашения (рассылает бот)
 # ─────────────────────────────────────────────
+
+def _cancel_personal_reminders(c, list_id, uid=None):
+    sql = "UPDATE shared_reminders SET status='cancelled' WHERE list_id=? AND status IN ('scheduled','queued')"
+    args = [list_id]
+    if uid is not None:
+        sql += ' AND uid=?'
+        args.append(uid)
+    c.execute(sql, args)
+
+
+def _personal_reminder_allowed(c, row):
+    member = _member(c, row['list_id'], row['uid'])
+    if not member or member['status'] != 'active' or member['archived']:
+        return False
+    if row['item_id'] is not None:
+        item = c.execute("SELECT done FROM shared_items WHERE id=? AND list_id=?",
+                         (row['item_id'], row['list_id'])).fetchone()
+        if not item or item['done']:
+            return False
+    return True
+
+
+def create_personal_reminder(list_id, uid, due_at, text='', item_id=None, request_id=None):
+    """Private one-time reminder; repeat requests do not create extra messages."""
+    import re
+    if type(due_at) not in (int, float) or (type(due_at) is float and not math.isfinite(due_at)):
+        raise ValueError('Выбрать дату и время')
+    if item_id is not None and (type(item_id) is not int or not 1 <= item_id < 2**63):
+        raise ValueError('Выбрать пункт списка')
+    if not isinstance(text, str) or len(text) > 300:
+        raise ValueError('Текст — до 300 символов')
+    text = ' '.join(text.split())
+    if not isinstance(request_id, str) or not re.fullmatch(r'[a-f0-9]{32}', request_id):
+        raise ValueError('Нужен код сохранения')
+    with _lock, closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        _require(c, list_id, uid)
+        previous = c.execute("SELECT * FROM shared_reminders WHERE uid=? AND request_id=?",
+                             (uid, request_id)).fetchone()
+        if previous:
+            if (previous['list_id'], previous['due_at'], previous['text'], previous['item_id']) != (list_id, due_at, text, item_id):
+                raise Conflict('Эта отправка уже содержит другое напоминание')
+            return {'id': previous['id'], 'status': previous['status'], 'changed': False}
+        now = _now()
+        if not now < due_at <= now + MAX_REMINDER_AHEAD_SEC:
+            raise ValueError('Выбрать будущее время, не дальше чем через год')
+        row = {'list_id': list_id, 'uid': uid, 'item_id': item_id}
+        if not _personal_reminder_allowed(c, row):
+            raise ValueError('Пункт удалён или уже выполнен')
+        count = c.execute("SELECT count(*) FROM shared_reminders WHERE uid=? AND status IN ('scheduled','queued')",
+                          (uid,)).fetchone()[0]
+        if count >= MAX_PERSONAL_REMINDERS:
+            raise ValueError(f'Не больше {MAX_PERSONAL_REMINDERS} ожидающих напоминаний')
+        identifier = c.execute("INSERT INTO shared_reminders(list_id,uid,item_id,due_at,text,request_id,created_at) "
+                               "VALUES(?,?,?,?,?,?,?)", (list_id, uid, item_id, due_at, text, request_id, now)).lastrowid
+        return {'id': identifier, 'status': 'scheduled', 'changed': True}
+
+
+def personal_reminders(list_id, uid):
+    with _lock, closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        _require(c, list_id, uid)
+        rows = c.execute("SELECT r.*,i.text AS item_text FROM shared_reminders r "
+                         "LEFT JOIN shared_items i ON i.id=r.item_id AND i.list_id=r.list_id "
+                         "WHERE r.list_id=? AND r.uid=? AND r.status IN ('scheduled','queued') ORDER BY r.due_at,r.id",
+                         (list_id, uid)).fetchall()
+        result = []
+        for row in rows:
+            if not _personal_reminder_allowed(c, row):
+                c.execute("UPDATE shared_reminders SET status='cancelled' WHERE id=?", (row['id'],))
+                continue
+            result.append({key: row[key] for key in ('id', 'item_id', 'item_text', 'due_at', 'text', 'status')})
+        return result
+
+
+def cancel_personal_reminder(list_id, uid, reminder_id):
+    with _lock, closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        _require(c, list_id, uid)
+        row = c.execute("SELECT * FROM shared_reminders WHERE id=? AND list_id=? AND uid=?",
+                        (reminder_id, list_id, uid)).fetchone()
+        if not row:
+            raise NotFound('Напоминание не найдено')
+        if row['status'] not in ('scheduled', 'queued'):
+            return False
+        c.execute("UPDATE shared_reminders SET status='cancelled' WHERE id=?", (reminder_id,))
+        return True
+
+
+def _queue_personal_reminders(c, now):
+    c.execute("UPDATE shared_reminders SET status='cancelled' WHERE status IN ('scheduled','queued') AND due_at<?",
+              (now - DELIVERY_TTL_SEC,))
+    rows = c.execute("SELECT r.*,l.title,i.text AS item_text FROM shared_reminders r "
+                     "JOIN shared_lists l ON l.id=r.list_id "
+                     "LEFT JOIN shared_items i ON i.id=r.item_id AND i.list_id=r.list_id "
+                     "WHERE r.status='scheduled' ORDER BY r.due_at,r.id").fetchall()
+    for row in rows:
+        if not _personal_reminder_allowed(c, row):
+            c.execute("UPDATE shared_reminders SET status='cancelled' WHERE id=?", (row['id'],))
+            continue
+        if row['due_at'] > now:
+            continue
+        text = row['text'] or (f"Пора: {row['item_text']}" if row['item_id'] is not None else 'Пора проверить общий список')
+        note = {'kind': 'reminder', 'to': row['uid'], 'list_id': row['list_id'], 'reminder_id': row['id'],
+                'text': f"🔔 «{row['title']}»\n{text}"}
+        c.execute("INSERT INTO shared_deliveries(list_id,to_uid,kind,payload,created_at,next_attempt) VALUES(?,?,?,?,?,?)",
+                  (row['list_id'], row['uid'], 'reminder', json.dumps(note, ensure_ascii=False), now, now))
+        c.execute("UPDATE shared_reminders SET status='queued' WHERE id=?", (row['id'],))
 
 _ACT_MARK = {"add": "+", "done": "✓", "undone": "↺", "del": "✕"}
 
@@ -551,6 +679,7 @@ def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_Q
                 c.execute("INSERT INTO shared_deliveries(list_id,to_uid,kind,payload,created_at,next_attempt) "
                           "VALUES(?,?,?,?,?,?)", (note['list_id'], note['to'], note['kind'],
                           json.dumps(note, ensure_ascii=False), now, now))
+            _queue_personal_reminders(c, now)
             c.execute("DELETE FROM shared_deliveries WHERE created_at < ?", (now - DELIVERY_TTL_SEC,))
             out = []
             cooldown = c.execute("SELECT until_ts FROM shared_delivery_state WHERE key='rate_limit'").fetchone()
@@ -560,7 +689,7 @@ def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_Q
                              "AND next_attempt<=? AND lease_until<=? ORDER BY id", (now, now)).fetchall()
             for row in rows:
                 if not _delivery_allowed(c, row):
-                    c.execute("UPDATE shared_deliveries SET status='cancelled',lease='' WHERE id=?", (row['id'],))
+                    _discard_delivery(c, row)
                     continue
                 lease = secrets.token_urlsafe(18)
                 c.execute("UPDATE shared_deliveries SET lease=?,lease_until=?,attempts=attempts+1 WHERE id=?",
@@ -577,7 +706,18 @@ def _delivery_allowed(c, row):
         return False
     if row['kind'] == 'invite':
         return member['status'] == 'invited'
+    if row['kind'] == 'reminder':
+        reminder = c.execute("SELECT * FROM shared_reminders WHERE id=? AND uid=? AND list_id=? AND status='queued'",
+                             (json.loads(row['payload'])['reminder_id'], row['to_uid'], row['list_id'])).fetchone()
+        return bool(reminder and _personal_reminder_allowed(c, reminder))
     return member['status'] == 'active' and not member['muted']
+
+
+def _discard_delivery(c, row):
+    c.execute("UPDATE shared_deliveries SET status='cancelled',lease='' WHERE id=?", (row['id'],))
+    if row['kind'] == 'reminder':
+        c.execute("UPDATE shared_reminders SET status='cancelled' WHERE id=? AND uid=? AND status='queued'",
+                  (json.loads(row['payload'])['reminder_id'], row['to_uid']))
 
 
 def claim_notifications(now=None, limit=1):
@@ -594,7 +734,7 @@ def delivery_current(note, now=None):
         if not row or row['lease_until'] <= now:
             return False
         if not _delivery_allowed(c, row):
-            c.execute("UPDATE shared_deliveries SET status='cancelled',lease='' WHERE id=?", (row['id'],))
+            _discard_delivery(c, row)
             return False
         return True
 
@@ -617,6 +757,9 @@ def finish_notification(note, *, failed=False, permanent=False, retry_after=None
                       (now + delay,))
         c.execute("UPDATE shared_deliveries SET status=?,next_attempt=?,lease='',lease_until=0 WHERE id=?",
                   (state, now + delay if failed else now, row['id']))
+        if row['kind'] == 'reminder' and state in ('sent', 'cancelled'):
+            c.execute("UPDATE shared_reminders SET status=? WHERE id=? AND uid=? AND status='queued'",
+                      (state, json.loads(row['payload'])['reminder_id'], row['to_uid']))
         return True
 
 
