@@ -498,6 +498,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     m = re.match(r"^(del|snooze|shift):(\d+)(?::(-?\d+))?$", data)
     if not m:
+        # Diagnostics: which button reached the generic handler (data is not a secret).
+        try:
+            preview = ((q.message.text or q.message.caption or "") if q.message else "")[:80]
+        except Exception:
+            preview = ""
+        logging.warning("cb unknown | data=%r type=%s chat_id=%s user_id=%s msg=%r",
+                        q.data, type(q.data).__name__, chat_id, user_id, preview)
         await _safe_answer(q, "Неизвестное действие.", show_alert=False)
         return
 
