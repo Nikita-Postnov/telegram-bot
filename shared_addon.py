@@ -340,8 +340,8 @@ async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
             log.warning("shared tick failed: %r", e)
             return
         # List commands/invitations keep their existing destination. Change
-        # digests always go to the participant's own Telegram private chat.
-        chat, thread = (int(n['to']), None) if n['kind'] == 'digest' else _dest(n['to'])
+        # digests and personal reminders go to the recipient's private chat.
+        chat, thread = _dest(n['to']) if n['kind'] == 'invite' else (int(n['to']), None)
         kw = {"message_thread_id": thread} if thread and chat < 0 else {}
         if n["kind"] == "invite":
             text = f"✉️ {_esc(n['from_name'])} зовёт тебя в общий список «{_esc(n['title'])}»"
