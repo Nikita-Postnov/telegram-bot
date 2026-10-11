@@ -10,7 +10,7 @@ shared_addon.py — общие списки между пользователя�
 Логика и хранение — shared_core.py (stdlib, общий с dashboard/MiniApp).
 Уведомления: тик каждые 5 с — приглашения сразу, изменения одной сводкой
 после короткой паузы с пределом ожидания; автору свои действия не приходят;
-в тихие часы — без звука.
+изменения всем участникам в ЛС, в тихие часы — без звука.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import logging
 from typing import Optional
 
 from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb, Update
+from telegram.error import Forbidden, RetryAfter
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
 import config
@@ -321,13 +322,26 @@ def _is_quiet(uid: int) -> bool:
 
 
 async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
-    try:
-        notes = await asyncio.to_thread(C.collect_notifications)
-    except Exception as e:
-        log.warning("shared tick failed: %r", e)
-        return
-    for n in notes:
-        chat, thread = _dest(n["to"])
+    # Claim one recipient at a time: a slow send cannot expire the leases of
+    # recipients still waiting in this batch. Successful sends are not retried.
+    for _ in range(50):
+        try:
+            notes = await asyncio.to_thread(C.claim_notifications)
+            if not notes:
+                return
+            n = notes[0]
+            if not await asyncio.to_thread(C.delivery_current, n):
+                continue
+            app = getattr(context, 'application', None)
+            if app is not None and not is_allowed(n['to'], app.bot_data):
+                await asyncio.to_thread(C.finish_notification, n, permanent=True)
+                continue
+        except Exception as e:
+            log.warning("shared tick failed: %r", e)
+            return
+        # List commands/invitations keep their existing destination. Change
+        # digests always go to the participant's own Telegram private chat.
+        chat, thread = (int(n['to']), None) if n['kind'] == 'digest' else _dest(n['to'])
         kw = {"message_thread_id": thread} if thread and chat < 0 else {}
         if n["kind"] == "invite":
             text = f"✉️ {_esc(n['from_name'])} зовёт тебя в общий список «{_esc(n['title'])}»"
@@ -338,9 +352,19 @@ async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
             kb = Kb([[Btn("Открыть список", callback_data=f"sh:open:{n['list_id']}")]])
         try:
             await context.bot.send_message(chat, text, parse_mode="HTML", reply_markup=kb,
-                                           disable_notification=_is_quiet(n["to"]), **kw)
+                                           disable_notification=_is_quiet(n["to"]),
+                                           read_timeout=20, write_timeout=20, connect_timeout=10, **kw)
+        except Forbidden:
+            await asyncio.to_thread(C.finish_notification, n, permanent=True)
+        except RetryAfter as e:
+            delay = e.retry_after.total_seconds() if hasattr(e.retry_after, 'total_seconds') else e.retry_after
+            await asyncio.to_thread(C.finish_notification, n, failed=True, retry_after=delay)
+            return
         except Exception as e:
             log.warning("shared send failed to=%s: %r", n["to"], e)
+            await asyncio.to_thread(C.finish_notification, n, failed=True)
+        else:
+            await asyncio.to_thread(C.finish_notification, n)
 
 
 def register(app: Application) -> None:
