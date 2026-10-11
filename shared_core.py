@@ -36,6 +36,7 @@ DELIVERY_LEASE_SEC = 120
 DELIVERY_TTL_SEC = 7 * 86400
 MAX_PERSONAL_REMINDERS = 50
 MAX_REMINDER_AHEAD_SEC = 366 * 86400
+BROADCAST_COOLDOWN_SEC = 60
 KINDS = ("shop", "todo")
 
 _lock = threading.Lock()
@@ -129,6 +130,16 @@ CREATE TABLE IF NOT EXISTS shared_reminders (
 );
 CREATE INDEX IF NOT EXISTS idx_shared_reminders_due ON shared_reminders(status,due_at);
 CREATE INDEX IF NOT EXISTS idx_shared_reminders_owner ON shared_reminders(uid,list_id,status);
+CREATE TABLE IF NOT EXISTS shared_broadcasts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    request_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    recipients INTEGER NOT NULL,
+    UNIQUE(uid,request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_shared_broadcast_list ON shared_broadcasts(list_id,created_at);
 """
 
 
@@ -472,6 +483,40 @@ def clear_done(list_id: int, uid: int) -> int:
 # ─────────────────────────────────────────────
 #  Уведомления: сводки и приглашения (рассылает бот)
 # ─────────────────────────────────────────────
+
+def remind_all(list_id, uid, request_id):
+    """Queue one private nudge per active, unmuted member, including the author."""
+    import re
+    if not isinstance(request_id, str) or not re.fullmatch(r'[a-f0-9]{32}', request_id):
+        raise ValueError('Нужен код отправки')
+    reg = users()
+    with _lock, closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        member = _require(c, list_id, uid)
+        previous = c.execute('SELECT * FROM shared_broadcasts WHERE uid=? AND request_id=?',
+                             (uid, request_id)).fetchone()
+        if previous:
+            if previous['list_id'] != list_id:
+                raise Conflict('Эта отправка уже относится к другому списку')
+            return {'recipients': previous['recipients'], 'changed': False}
+        now = _now()
+        last = c.execute('SELECT max(created_at) FROM shared_broadcasts WHERE list_id=?', (list_id,)).fetchone()[0]
+        if last is not None and now < last + BROADCAST_COOLDOWN_SEC:
+            raise ValueError('В этот список уже отправили напоминание. Повторить через минуту')
+        members = c.execute("SELECT uid FROM shared_members WHERE list_id=? AND status='active' AND muted=0",
+                            (list_id,)).fetchall()
+        if not members:
+            raise ValueError('У всех участников выключены уведомления')
+        title = member['title']
+        text = f"🔔 «{title}»\n{user_name(uid, reg)} напоминает: пора проверить общий список"
+        for recipient in members:
+            note = {'kind': 'broadcast', 'to': recipient['uid'], 'list_id': list_id, 'text': text}
+            c.execute('INSERT INTO shared_deliveries(list_id,to_uid,kind,payload,created_at,next_attempt) VALUES(?,?,?,?,?,?)',
+                      (list_id, recipient['uid'], 'broadcast', json.dumps(note, ensure_ascii=False), now, now))
+        c.execute('INSERT INTO shared_broadcasts(list_id,uid,request_id,created_at,recipients) VALUES(?,?,?,?,?)',
+                  (list_id, uid, request_id, now, len(members)))
+        return {'recipients': len(members), 'changed': True}
+
 
 def _cancel_personal_reminders(c, list_id, uid=None):
     sql = "UPDATE shared_reminders SET status='cancelled' WHERE list_id=? AND status IN ('scheduled','queued')"
