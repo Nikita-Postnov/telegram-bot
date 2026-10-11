@@ -404,7 +404,10 @@ def test_notification_owner_topic_and_member_private_destination(monkeypatch):
     monkeypatch.setattr(A, '_is_quiet', lambda uid: False)
     notifications = [{'kind': 'invite', 'to': O, 'from_name': 'Мама', 'title': 'Дела', 'list_id': 1},
                      {'kind': 'digest', 'to': M, 'text': 'Никита: +хлеб', 'list_id': 2}]
-    monkeypatch.setattr(A.C, 'collect_notifications', lambda: notifications)
+    batches = iter([[n] for n in notifications] + [[]])
+    monkeypatch.setattr(A.C, 'claim_notifications', lambda: next(batches))
+    monkeypatch.setattr(A.C, 'delivery_current', lambda note: True)
+    monkeypatch.setattr(A.C, 'finish_notification', lambda note, **kwargs: True)
     send = AsyncMock()
     asyncio.run(A._tick(SimpleNamespace(bot=SimpleNamespace(send_message=send))))
     owner, member = send.await_args_list

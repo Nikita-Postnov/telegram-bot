@@ -15,9 +15,11 @@ shared_core.py — общие списки между пользователям
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
@@ -29,6 +31,8 @@ MAX_ITEMS_PER_LIST = 300
 MAX_MEMBERS = 10
 DIGEST_QUIET_SEC = 5          # короткая серия правок объединяется в одну сводку
 DIGEST_MAX_WAIT_SEC = 30      # непрерывные правки не откладывают сводку бесконечно
+DELIVERY_LEASE_SEC = 120
+DELIVERY_TTL_SEC = 7 * 86400
 KINDS = ("shop", "todo")
 
 _lock = threading.Lock()
@@ -90,6 +94,24 @@ CREATE TABLE IF NOT EXISTS shared_events (
     sent INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_shared_events_unsent ON shared_events(sent, list_id);
+CREATE TABLE IF NOT EXISTS shared_deliveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id INTEGER NOT NULL,
+    to_uid INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    next_attempt REAL NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    lease TEXT NOT NULL DEFAULT '',
+    lease_until REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_shared_deliveries_due
+    ON shared_deliveries(status, next_attempt, lease_until);
+CREATE TABLE IF NOT EXISTS shared_delivery_state (
+    key TEXT PRIMARY KEY, until_ts REAL NOT NULL
+);
 """
 
 
@@ -154,7 +176,7 @@ def require_member(list_id: int, uid: int, owner: bool = False) -> None:
 
 def _event(c, list_id, uid, action, text="", target=None):
     c.execute("INSERT INTO shared_events(list_id,uid,action,text,target_uid,ts) VALUES(?,?,?,?,?,?)",
-              (list_id, uid, action, text[:120], target, _now()))
+              (list_id, uid, action, text[:420], target, _now()))
 
 
 def _bump(c, list_id):
@@ -248,8 +270,11 @@ def list_rev(list_id: int, uid: int) -> int:
 def rename_list(list_id: int, uid: int, title: str) -> None:
     title = _clean_text(title, 60)
     with _lock, _connect() as c:
-        _require(c, list_id, uid, owner=True)
+        member = _require(c, list_id, uid, owner=True)
+        if member["title"] == title:
+            return
         c.execute("UPDATE shared_lists SET title=? WHERE id=?", (title, list_id))
+        _event(c, list_id, uid, "rename", f"{member['title']} → {title}")
         _bump(c, list_id)
 
 
@@ -396,8 +421,11 @@ def edit_item(item_id: int, uid: int, text: str, version: Optional[int] = None) 
         _require(c, it["list_id"], uid)
         if version is not None and int(version) != it["version"]:
             raise Conflict("пункт уже изменили")
+        if it["text"] == text:
+            return it["version"]
         c.execute("UPDATE shared_items SET text=?, updated_at=?, version=version+1 WHERE id=?",
                   (text, _now(), item_id))
+        _event(c, it["list_id"], uid, "edit", f"{it['text']} → {text}")
         _bump(c, it["list_id"])
         return it["version"] + 1
 
@@ -439,13 +467,33 @@ def render_digest(actor: str, title: str, events: list) -> str:
             parts.append("присоединился(ась) к списку")
         elif e["action"] == "leave":
             parts.append("вышел(ла) из списка")
+        elif e["action"] == "edit":
+            parts.append(f"✎{e['text']}")
+        elif e["action"] == "rename":
+            parts.append(f"название: {e['text']}")
     if len(parts) > 15:
         parts = parts[:15] + [f"…и ещё {len(parts) - 15}"]
     return f"👥 «{title}» — {actor}: " + ", ".join(parts)
 
 
+def _digest_messages(actor, title, events):
+    """Do not drop changes; split long bursts to fit Telegram's UTF-16 limit."""
+    batch = []
+    for event in events:
+        candidate = batch + [event]
+        text = render_digest(actor[:80], title, candidate)
+        if batch and (len(candidate) > 15 or len(text.encode('utf-16-le')) // 2 > 3500):
+            yield render_digest(actor[:80], title, batch)
+            batch = [event]
+        else:
+            batch = candidate
+    if batch:
+        yield render_digest(actor[:80], title, batch)
+
+
 def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_QUIET_SEC,
-                          max_wait_sec: int = DIGEST_MAX_WAIT_SEC) -> list[dict]:
+                          max_wait_sec: int = DIGEST_MAX_WAIT_SEC, *,
+                          durable: bool = False, limit: int = 1) -> list[dict]:
     """Готовые к отправке сообщения. Помечает события отправленными.
 
     Возвращает [{"kind": "invite", "to", "list_id", "title", "from_name"} |
@@ -453,12 +501,15 @@ def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_Q
     Приглашения — сразу. Изменения списка — одной сводкой на (список, автор),
     после 5 секунд тишины либо 30 секунд с первого ожидающего события.
     Автору свои действия не шлются; muted — пропуск.
+    durable=True: сохраняет сообщения для каждого получателя и выдаёт аренду
+    доставки. Бот подтверждает её только после успешного send_message.
     """
     if now is None:
         now = _now()
     reg = users()
     out = []
-    with _lock, _connect() as c:
+    with _lock, closing(_connect()) as c, c:
+        c.execute("BEGIN IMMEDIATE")
         evs = c.execute("SELECT e.*, l.title, l.archived FROM shared_events e "
                         "JOIN shared_lists l ON l.id=e.list_id WHERE e.sent=0 ORDER BY e.id").fetchall()
         done_ids = []
@@ -485,15 +536,88 @@ def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_Q
             for e in lst:
                 by_actor.setdefault(e["uid"], []).append(e)
             for actor, aevs in by_actor.items():
-                text = render_digest(user_name(actor, reg), lst[0]["title"], aevs)
-                for m in members:
-                    if m["uid"] != actor and not m["muted"]:
-                        out.append({"kind": "digest", "to": m["uid"], "list_id": lid, "text": text})
+                texts = (_digest_messages(user_name(actor, reg), lst[0]["title"], aevs) if durable
+                         else [render_digest(user_name(actor, reg), lst[0]["title"], aevs)])
+                for text in texts:
+                    for m in members:
+                        if m["uid"] != actor and not m["muted"]:
+                            out.append({"kind": "digest", "to": m["uid"], "list_id": lid, "text": text})
             done_ids += [x["id"] for x in lst]
         if done_ids:
             c.executemany("UPDATE shared_events SET sent=1 WHERE id=?", [(i,) for i in done_ids])
         c.execute("DELETE FROM shared_events WHERE sent=1 AND ts < ?", (now - 7 * 86400,))
+        if durable:
+            for note in out:
+                c.execute("INSERT INTO shared_deliveries(list_id,to_uid,kind,payload,created_at,next_attempt) "
+                          "VALUES(?,?,?,?,?,?)", (note['list_id'], note['to'], note['kind'],
+                          json.dumps(note, ensure_ascii=False), now, now))
+            c.execute("DELETE FROM shared_deliveries WHERE created_at < ?", (now - DELIVERY_TTL_SEC,))
+            out = []
+            cooldown = c.execute("SELECT until_ts FROM shared_delivery_state WHERE key='rate_limit'").fetchone()
+            if cooldown and now < cooldown['until_ts']:
+                return out
+            rows = c.execute("SELECT * FROM shared_deliveries WHERE status='pending' "
+                             "AND next_attempt<=? AND lease_until<=? ORDER BY id", (now, now)).fetchall()
+            for row in rows:
+                if not _delivery_allowed(c, row):
+                    c.execute("UPDATE shared_deliveries SET status='cancelled',lease='' WHERE id=?", (row['id'],))
+                    continue
+                lease = secrets.token_urlsafe(18)
+                c.execute("UPDATE shared_deliveries SET lease=?,lease_until=?,attempts=attempts+1 WHERE id=?",
+                          (lease, now + DELIVERY_LEASE_SEC, row['id']))
+                out.append({**json.loads(row['payload']), 'delivery_id': row['id'], 'lease': lease})
+                if len(out) >= max(1, min(int(limit), 50)):
+                    break
     return out
+
+
+def _delivery_allowed(c, row):
+    member = _member(c, row['list_id'], row['to_uid'])
+    if not member or member['archived']:
+        return False
+    if row['kind'] == 'invite':
+        return member['status'] == 'invited'
+    return member['status'] == 'active' and not member['muted']
+
+
+def claim_notifications(now=None, limit=1):
+    return collect_notifications(now=now, durable=True, limit=limit)
+
+
+def delivery_current(note, now=None):
+    """Recheck access immediately before sending; stale workers cannot send."""
+    now = _now() if now is None else now
+    with _lock, closing(_connect()) as c, c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT * FROM shared_deliveries WHERE id=? AND lease=? AND status='pending'",
+                        (note['delivery_id'], note['lease'])).fetchone()
+        if not row or row['lease_until'] <= now:
+            return False
+        if not _delivery_allowed(c, row):
+            c.execute("UPDATE shared_deliveries SET status='cancelled',lease='' WHERE id=?", (row['id'],))
+            return False
+        return True
+
+
+def finish_notification(note, *, failed=False, permanent=False, retry_after=None, now=None):
+    """An acknowledgement/retry applies only to the currently leased recipient."""
+    now = _now() if now is None else now
+    with _lock, closing(_connect()) as c, c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT * FROM shared_deliveries WHERE id=? AND lease=? AND status='pending'",
+                        (note['delivery_id'], note['lease'])).fetchone()
+        if not row:
+            return False
+        state = 'cancelled' if permanent else ('pending' if failed else 'sent')
+        delay = max(5, min(3600, 5 * 2 ** min(row['attempts'], 9)))
+        if retry_after is not None:
+            delay = max(delay, float(retry_after))
+            c.execute("INSERT INTO shared_delivery_state(key,until_ts) VALUES('rate_limit',?) "
+                      "ON CONFLICT(key) DO UPDATE SET until_ts=MAX(until_ts,excluded.until_ts)",
+                      (now + delay,))
+        c.execute("UPDATE shared_deliveries SET status=?,next_attempt=?,lease='',lease_until=0 WHERE id=?",
+                  (state, now + delay if failed else now, row['id']))
+        return True
 
 
 def find_list(uid: int, query: str) -> Optional[int]:
