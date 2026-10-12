@@ -273,7 +273,7 @@ def register(app: Application) -> None:
         return
     app.add_handler(CommandHandler("watch", cmd_watch))
     app.add_handler(CommandHandler("watches", cmd_watches))
-    app.add_handler(CallbackQueryHandler(cb_watch, pattern=r"^wt:"))
+    app.add_handler(CallbackQueryHandler(cb_watch, pattern=r"^wt:"), group=-1)
     if app.job_queue is not None:
         app.job_queue.run_repeating(_tick, interval=TICK_SEC, first=60, name="watch_tick")
     else:
