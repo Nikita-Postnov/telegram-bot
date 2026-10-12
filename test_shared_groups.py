@@ -1,8 +1,30 @@
 """Shared group migration, durable retries and Telegram button labels."""
 import json
 import sqlite3
-import pytest
+import ast
+import __future__
+from pathlib import Path
+from types import SimpleNamespace
 import shared_core as C
+
+
+def _list_renderer():
+    # Execute the production renderer; the keyboard constructors only collect
+    # its output, so this test does not need the running bot's virtualenv.
+    path = Path(C.__file__).with_name('shared_addon.py')
+    source = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    functions = {'_esc', '_short', 'render_list'}
+    selected = [node for node in source.body
+                if isinstance(node, ast.FunctionDef) and node.name in functions
+                or isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
+                                                       and target.id == 'MAX_ITEM_BUTTONS'
+                                                       for target in node.targets)]
+    assert {node.name for node in selected if isinstance(node, ast.FunctionDef)} == functions
+    namespace = {'Btn': lambda text, **fields: SimpleNamespace(text=text, **fields),
+                 'Kb': lambda rows: SimpleNamespace(inline_keyboard=rows)}
+    exec(compile(ast.Module(body=selected, type_ignores=[]), str(path), 'exec',
+                 flags=__future__.annotations.compiler_flag, dont_inherit=True), namespace)
+    return namespace['render_list']
 
 
 def test_legacy_items_remain_ungrouped_after_migration(tmp_path, monkeypatch):
@@ -28,7 +50,7 @@ def test_legacy_items_remain_ungrouped_after_migration(tmp_path, monkeypatch):
 
 
 def test_telegram_item_buttons_include_the_group_without_changing_callback_identity(tmp_path, monkeypatch):
-    import shared_addon as A
+    render_list = _list_renderer()
     monkeypatch.setattr(C, 'DB_PATH', tmp_path / 'shared.db')
     registry = tmp_path / 'users.json'
     registry.write_text(json.dumps({'1': {'name': 'Никита'}}))
@@ -38,7 +60,7 @@ def test_telegram_item_buttons_include_the_group_without_changing_callback_ident
     iid = C.add_items(lid, 1, ['Молоко'])[0]
     detail = C.list_detail(lid, 1)
     C.save_item_group(lid, 1, 'Продукты', [iid], detail['rev'], None, 'b'*32)
-    text, keyboard = A.render_list(C.list_detail(lid, 1))
+    text, keyboard = render_list(C.list_detail(lid, 1))
     first = keyboard.inline_keyboard[0][0]
     assert 'Продукты · Молоко' in first.text
     assert first.callback_data == f'sh:d:{iid}:1:{lid}'
