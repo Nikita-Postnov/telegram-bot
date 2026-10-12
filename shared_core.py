@@ -87,6 +87,19 @@ CREATE TABLE IF NOT EXISTS shared_items (
     version INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_shared_items_list ON shared_items(list_id);
+CREATE TABLE IF NOT EXISTS shared_item_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id INTEGER NOT NULL,
+    title TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shared_item_groups_list ON shared_item_groups(list_id);
+CREATE TABLE IF NOT EXISTS shared_group_receipts (
+    uid INTEGER NOT NULL,
+    request_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    result TEXT NOT NULL,
+    PRIMARY KEY(uid,request_id)
+);
 CREATE TABLE IF NOT EXISTS shared_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     list_id INTEGER NOT NULL,
@@ -166,6 +179,8 @@ def init_db() -> None:
     with _lock, _connect() as c:
         c.executescript(_SCHEMA)
         c.execute('BEGIN IMMEDIATE')
+        if 'group_id' not in {row['name'] for row in c.execute('PRAGMA table_info(shared_items)')}:
+            c.execute('ALTER TABLE shared_items ADD COLUMN group_id INTEGER')
         if 'sort_order' not in {row['name'] for row in c.execute('PRAGMA table_info(shared_items)')}:
             c.execute('ALTER TABLE shared_items ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0')
             legacy = c.execute('SELECT id FROM shared_items ORDER BY list_id,created_at,id').fetchall()
@@ -318,17 +333,20 @@ def list_detail(list_id: int, uid: int) -> dict:
     with _lock, _connect() as c:
         m = _require(c, list_id, uid)
         lst = c.execute("SELECT id,title,kind,rev,owner_uid FROM shared_lists WHERE id=?", (list_id,)).fetchone()
-        items = c.execute("SELECT id,text,done,added_by,done_by,version,updated_at FROM shared_items "
+        items = c.execute("SELECT id,text,done,added_by,done_by,version,updated_at,group_id FROM shared_items "
                           "WHERE list_id=? ORDER BY done, sort_order, created_at, id", (list_id,)).fetchall()
         mem = c.execute("SELECT uid, role, status FROM shared_members WHERE list_id=? "
                         "ORDER BY role!='owner', joined_at", (list_id,)).fetchall()
         summary = _reminder_summary(c, list_id, uid)
+        groups = c.execute('SELECT id,title FROM shared_item_groups WHERE list_id=? ORDER BY id', (list_id,)).fetchall()
     return {"personal_reminder_summary": summary, "id": lst["id"], "title": lst["title"], "kind": lst["kind"], "rev": lst["rev"],
+            "groups": [dict(group) for group in groups],
             "role": m["role"], "muted": bool(m["muted"]),
             "members": [{"uid": x["uid"], "name": user_name(x["uid"], reg), "role": x["role"],
                          "status": x["status"], "me": x["uid"] == uid} for x in mem],
             "items": [{"id": i["id"], "text": i["text"], "done": bool(i["done"]),
                        "version": i["version"],
+                       "group_id": i["group_id"],
                        "added_by": user_name(i["added_by"], reg),
                        "done_by": user_name(i["done_by"], reg) if i["done_by"] else None}
                       for i in items]}
@@ -492,6 +510,71 @@ def reorder_items(list_id: int, uid: int, ids: list[int], expected_rev: int) -> 
                           [(rank, list_id, value) for rank, value in enumerate(ids)])
             _bump(c, list_id)
         return {'ids': ids}
+
+
+def save_item_group(list_id, uid, title, item_ids, expected_rev, group_id, request_id):
+    if not isinstance(title, str):
+        raise ValueError('Указать название группы')
+    title = _clean_text(title, 60)
+    if (not isinstance(item_ids, list) or len(item_ids) > MAX_ITEMS_PER_LIST
+            or any(type(value) is not int or value < 1 for value in item_ids)
+            or len(set(item_ids)) != len(item_ids) or type(expected_rev) is not int
+            or group_id is not None and (type(group_id) is not int or group_id < 1)
+            or not isinstance(request_id, str) or not 16 <= len(request_id) <= 96
+            or any(char not in '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-' for char in request_id)):
+        raise ValueError('Неверные данные группы')
+    payload = json.dumps([list_id, group_id, title, sorted(item_ids), expected_rev], ensure_ascii=False)
+    with _lock, _connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        _require(c, list_id, uid)
+        receipt = c.execute('SELECT payload,result FROM shared_group_receipts WHERE uid=? AND request_id=?', (uid, request_id)).fetchone()
+        if receipt:
+            if receipt['payload'] != payload:
+                raise Conflict('Повтор сохранения содержит другие данные')
+            return json.loads(receipt['result'])
+        rev = c.execute('SELECT rev FROM shared_lists WHERE id=?', (list_id,)).fetchone()[0]
+        if rev != expected_rev:
+            raise Conflict('Список изменился. Открыть группу заново и проверить пункты')
+        rows = c.execute('SELECT id,group_id FROM shared_items WHERE list_id=?', (list_id,)).fetchall()
+        if not set(item_ids).issubset({row['id'] for row in rows}):
+            raise ValueError('Пункт не принадлежит этому списку')
+        if group_id is not None and not c.execute('SELECT 1 FROM shared_item_groups WHERE id=? AND list_id=?', (group_id, list_id)).fetchone():
+            raise NotFound('Группа не найдена')
+        if c.execute('SELECT 1 FROM shared_item_groups WHERE list_id=? AND title=? COLLATE NOCASE AND id!=?', (list_id, title, group_id or 0)).fetchone():
+            raise ValueError('Группа с таким названием уже есть')
+        if group_id is None:
+            if c.execute('SELECT COUNT(*) FROM shared_item_groups WHERE list_id=?', (list_id,)).fetchone()[0] >= 40:
+                raise ValueError('Не больше 40 групп в списке')
+            group_id = c.execute('INSERT INTO shared_item_groups(list_id,title) VALUES(?,?)', (list_id, title)).lastrowid
+        else:
+            c.execute('UPDATE shared_item_groups SET title=? WHERE id=? AND list_id=?', (title, group_id, list_id))
+        selected = set(item_ids)
+        for row in rows:
+            desired = group_id if row['id'] in selected else None if row['group_id'] == group_id else row['group_id']
+            if desired != row['group_id']:
+                c.execute('UPDATE shared_items SET group_id=?,version=version+1,updated_at=? WHERE id=?', (desired, _now(), row['id']))
+        _history(c, list_id, uid, 'group', title)
+        _bump(c, list_id)
+        result = {'id': group_id}
+        c.execute('INSERT INTO shared_group_receipts VALUES(?,?,?,?)', (uid, request_id, payload, json.dumps(result)))
+        return result
+
+
+def delete_item_group(list_id, uid, group_id, expected_rev):
+    if type(expected_rev) is not int:
+        raise ValueError('Обновить список перед удалением группы')
+    with _lock, _connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        _require(c, list_id, uid)
+        group = c.execute('SELECT title FROM shared_item_groups WHERE id=? AND list_id=?', (group_id, list_id)).fetchone()
+        if not group:
+            raise NotFound('Группа не найдена')
+        if c.execute('SELECT rev FROM shared_lists WHERE id=?', (list_id,)).fetchone()[0] != expected_rev:
+            raise Conflict('Список изменился. Обновить перед удалением группы')
+        c.execute('UPDATE shared_items SET group_id=NULL,version=version+1,updated_at=? WHERE list_id=? AND group_id=?', (_now(), list_id, group_id))
+        c.execute('DELETE FROM shared_item_groups WHERE id=? AND list_id=?', (group_id, list_id))
+        _history(c, list_id, uid, 'ungroup', group['title'])
+        _bump(c, list_id)
 
 
 def _item(c, item_id):
