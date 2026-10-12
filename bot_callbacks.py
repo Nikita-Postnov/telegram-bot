@@ -230,7 +230,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if q is None or chat is None or user is None:
         return
     data = q.data or ""
-    if data.startswith("sh:"):
+    if data.startswith(("sh:", "wt:")):
         return
     # Барьер доступа: карточки напоминаний принадлежат владельцу.
     try:
