@@ -165,6 +165,12 @@ def _connect() -> sqlite3.Connection:
 def init_db() -> None:
     with _lock, _connect() as c:
         c.executescript(_SCHEMA)
+        c.execute('BEGIN IMMEDIATE')
+        if 'sort_order' not in {row['name'] for row in c.execute('PRAGMA table_info(shared_items)')}:
+            c.execute('ALTER TABLE shared_items ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0')
+            legacy = c.execute('SELECT id FROM shared_items ORDER BY list_id,created_at,id').fetchall()
+            c.executemany('UPDATE shared_items SET sort_order=? WHERE id=?',
+                          [(rank, row['id']) for rank, row in enumerate(legacy)])
         # Retained notification events can seed the journal; already purged events cannot.
         registry = users()
         for event in c.execute("SELECT * FROM shared_events WHERE id NOT IN (SELECT source_event_id FROM shared_history WHERE source_event_id IS NOT NULL)").fetchall():
@@ -313,7 +319,7 @@ def list_detail(list_id: int, uid: int) -> dict:
         m = _require(c, list_id, uid)
         lst = c.execute("SELECT id,title,kind,rev,owner_uid FROM shared_lists WHERE id=?", (list_id,)).fetchone()
         items = c.execute("SELECT id,text,done,added_by,done_by,version,updated_at FROM shared_items "
-                          "WHERE list_id=? ORDER BY done, created_at, id", (list_id,)).fetchall()
+                          "WHERE list_id=? ORDER BY done, sort_order, created_at, id", (list_id,)).fetchall()
         mem = c.execute("SELECT uid, role, status FROM shared_members WHERE list_id=? "
                         "ORDER BY role!='owner', joined_at", (list_id,)).fetchall()
         summary = _reminder_summary(c, list_id, uid)
@@ -455,13 +461,37 @@ def add_items(list_id: int, uid: int, texts: list[str]) -> list[int]:
         if n + len(clean) > MAX_ITEMS_PER_LIST:
             raise ValueError(f"не больше {MAX_ITEMS_PER_LIST} пунктов")
         ids = []
+        rank = c.execute('SELECT COALESCE(MAX(sort_order),0) FROM shared_items WHERE list_id=?', (list_id,)).fetchone()[0]
         for t in clean:
             now = _now()
-            ids.append(c.execute("INSERT INTO shared_items(list_id,text,added_by,created_at,updated_at) "
-                                 "VALUES(?,?,?,?,?)", (list_id, t, uid, now, now)).lastrowid)
+            rank += 1
+            ids.append(c.execute("INSERT INTO shared_items(list_id,text,added_by,created_at,updated_at,sort_order) "
+                                 "VALUES(?,?,?,?,?,?)", (list_id, t, uid, now, now, rank)).lastrowid)
             _event(c, list_id, uid, "add", t)
         _bump(c, list_id)
         return ids
+
+
+def reorder_items(list_id: int, uid: int, ids: list[int], expected_rev: int) -> dict:
+    if (not isinstance(ids, list) or not ids or len(ids) > MAX_ITEMS_PER_LIST
+            or any(type(value) is not int or value < 1 for value in ids)
+            or len(set(ids)) != len(ids) or type(expected_rev) is not int):
+        raise ValueError('Неверный порядок пунктов')
+    with _lock, _connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        _require(c, list_id, uid)
+        rev = c.execute('SELECT rev FROM shared_lists WHERE id=?', (list_id,)).fetchone()[0]
+        current = c.execute('SELECT id,done FROM shared_items WHERE list_id=? ORDER BY done,sort_order,created_at,id', (list_id,)).fetchall()
+        if rev != expected_rev or set(ids) != {item['id'] for item in current}:
+            raise Conflict('Список изменился. Обновить и повторить перемещение')
+        states = {item['id']: item['done'] for item in current}
+        if [states[value] for value in ids] != sorted(states.values()):
+            raise ValueError('Отмеченные пункты остаются внизу списка')
+        if ids != [item['id'] for item in current]:
+            c.executemany('UPDATE shared_items SET sort_order=? WHERE list_id=? AND id=?',
+                          [(rank, list_id, value) for rank, value in enumerate(ids)])
+            _bump(c, list_id)
+        return {'ids': ids}
 
 
 def _item(c, item_id):
