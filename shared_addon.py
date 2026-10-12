@@ -80,9 +80,12 @@ def render_list(d: dict) -> tuple[str, Kb]:
     if not d["items"]:
         lines.append(f"Пусто. Добавить: <code>/sadd {_esc(d['title'])}: молоко, хлеб</code>")
     rows = []
+    group_names = {group['id']: group['title'] for group in d.get('groups', [])}
     for it in (open_items + done_items)[:MAX_ITEM_BUTTONS]:
         mark = "☑️" if it["done"] else "⬜️"
-        rows.append([Btn(f"{mark} {_short(it['text'])}",
+        group = group_names.get(it.get('group_id'))
+        caption = (_short(group, 20) + ' · ' if group else '') + it['text']
+        rows.append([Btn(f"{mark} {_short(caption)}",
                          callback_data=f"sh:d:{it['id']}:{0 if it['done'] else 1}:{d['id']}")])
     if len(d["items"]) > MAX_ITEM_BUTTONS:
         lines.append(f"Показаны первые {MAX_ITEM_BUTTONS} — остальные в MiniApp.")
