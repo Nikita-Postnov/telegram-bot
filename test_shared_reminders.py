@@ -239,3 +239,27 @@ def test_upgrade_without_reminder_table_preserves_existing_shared_lists(env):
     C.init_db(); C.init_db()
     assert C.list_detail(lid, M)['items'][0]['id'] == item
     assert create(lid)['changed']
+
+
+def test_rescheduled_queued_delivery_is_revoked_and_sends_new_text(env):
+    lid, item, clock, send, context = env
+    rid = create(lid, text='Старое')['id']
+    clock[0] = 1101
+    old = C.claim_notifications(now=clock[0])[0]
+    assert C.delivery_current(old, now=clock[0])
+    expected = {'due_at':1100,'text':'Старое','item_id':None}
+    result = C.update_personal_reminder(lid, M, rid, 1200, 'Новое', item, expected)
+    assert result['changed'] and not C.delivery_current(old, now=clock[0])
+    assert not C.finish_notification(old, now=clock[0])
+    clock[0] = 1201
+    tick(context)
+    assert send.await_count == 1
+    assert 'Новое' in send.call_args.args[1]
+    assert 'Старое' not in send.call_args.args[1]
+
+
+def test_overview_buttons_distinguish_same_title_by_member(env):
+    lid, item, clock, send, context = env
+    text, markup = A.render_overview(C.lists_for(O))
+    button = next(b for row in markup.inline_keyboard for b in row if b.callback_data == f'sh:open:{lid}')
+    assert str(M) in button.text and 'Покупки' in button.text

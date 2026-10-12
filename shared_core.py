@@ -98,6 +98,18 @@ CREATE TABLE IF NOT EXISTS shared_events (
     sent INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_shared_events_unsent ON shared_events(sent, list_id);
+CREATE TABLE IF NOT EXISTS shared_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    target TEXT NOT NULL DEFAULT '',
+    ts REAL NOT NULL,
+    source_event_id INTEGER UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_shared_history_list ON shared_history(list_id,id);
 CREATE TABLE IF NOT EXISTS shared_deliveries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     list_id INTEGER NOT NULL,
@@ -153,6 +165,11 @@ def _connect() -> sqlite3.Connection:
 def init_db() -> None:
     with _lock, _connect() as c:
         c.executescript(_SCHEMA)
+        # Retained notification events can seed the journal; already purged events cannot.
+        registry = users()
+        for event in c.execute("SELECT * FROM shared_events WHERE id NOT IN (SELECT source_event_id FROM shared_history WHERE source_event_id IS NOT NULL)").fetchall():
+            _history(c, event["list_id"], event["uid"], event["action"], event["text"],
+                     event["target_uid"], ts=event["ts"], source=event["id"], registry=registry)
 
 
 def _now() -> float:
@@ -202,9 +219,28 @@ def require_member(list_id: int, uid: int, owner: bool = False) -> None:
         _require(c, list_id, uid, owner)
 
 
+def _history(c, list_id, uid, action, text="", target=None, *, ts=None, source=None, registry=None):
+    registry = users() if registry is None else registry
+    c.execute("INSERT INTO shared_history(list_id,uid,actor,action,text,target,ts,source_event_id) VALUES(?,?,?,?,?,?,?,?)",
+              (list_id, uid, user_name(uid, registry), action, text[:1000],
+               user_name(target, registry) if target is not None else "", _now() if ts is None else ts, source))
+
+
+def list_history(list_id: int, uid: int, before: int = 0, limit: int = 50) -> dict:
+    if before < 0 or not 1 <= limit <= 100:
+        raise ValueError("Неверная страница истории")
+    with _lock, _connect() as c:
+        _require(c, list_id, uid)
+        rows = c.execute("SELECT id,actor,action,text,target,ts FROM shared_history WHERE list_id=? AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?",
+                         (list_id, before, before, limit + 1)).fetchall()
+        items = [dict(row) for row in rows[:limit]]
+        return {"items": items, "next_before": items[-1]["id"] if len(rows) > limit else None}
+
+
 def _event(c, list_id, uid, action, text="", target=None):
-    c.execute("INSERT INTO shared_events(list_id,uid,action,text,target_uid,ts) VALUES(?,?,?,?,?,?)",
+    event = c.execute("INSERT INTO shared_events(list_id,uid,action,text,target_uid,ts) VALUES(?,?,?,?,?,?)",
               (list_id, uid, action, text[:420], target, _now()))
+    _history(c, list_id, uid, action, text, target, source=event.lastrowid)
 
 
 def _bump(c, list_id):
@@ -237,6 +273,7 @@ def create_list(uid: int, title: str, kind: str = "shop") -> int:
         lid = cur.lastrowid
         c.execute("INSERT INTO shared_members(list_id,uid,role,status,joined_at) "
                   "VALUES(?,?,'owner','active',?)", (lid, uid, _now()))
+        _history(c, lid, uid, "create", title)
         return lid
 
 
@@ -259,6 +296,7 @@ def lists_for(uid: int) -> dict:
                  "role": r["role"], "muted": bool(r["muted"]),
                  "owner_name": user_name(r["owner_uid"], reg),
                  "open": r["open_cnt"], "total": r["all_cnt"],
+                 "personal_reminder_summary": _reminder_summary(c, r["id"], uid) if r["status"] == "active" else [],
                  "members": [{"uid": m["uid"], "name": user_name(m["uid"], reg), "role": m["role"],
                               "status": m["status"], "me": m["uid"] == uid} for m in mem]}
             if r["status"] == "invited":
@@ -278,7 +316,8 @@ def list_detail(list_id: int, uid: int) -> dict:
                           "WHERE list_id=? ORDER BY done, created_at, id", (list_id,)).fetchall()
         mem = c.execute("SELECT uid, role, status FROM shared_members WHERE list_id=? "
                         "ORDER BY role!='owner', joined_at", (list_id,)).fetchall()
-    return {"id": lst["id"], "title": lst["title"], "kind": lst["kind"], "rev": lst["rev"],
+        summary = _reminder_summary(c, list_id, uid)
+    return {"personal_reminder_summary": summary, "id": lst["id"], "title": lst["title"], "kind": lst["kind"], "rev": lst["rev"],
             "role": m["role"], "muted": bool(m["muted"]),
             "members": [{"uid": x["uid"], "name": user_name(x["uid"], reg), "role": x["role"],
                          "status": x["status"], "me": x["uid"] == uid} for x in mem],
@@ -392,6 +431,7 @@ def remove_member(list_id: int, uid: int, target: int) -> None:
         if cur.rowcount != 1:
             raise NotFound("участник не найден")
         _cancel_personal_reminders(c, list_id, int(target))
+        _history(c, list_id, uid, "kick", target=int(target))
         _bump(c, list_id)
 
 
@@ -431,11 +471,13 @@ def _item(c, item_id):
     return it
 
 
-def set_done(item_id: int, uid: int, done: bool) -> dict:
+def set_done(item_id: int, uid: int, done: bool, version: Optional[int] = None) -> dict:
     """Идемпотентно: повторная отметка ничего не меняет и не шлёт уведомлений."""
     with _lock, _connect() as c:
         it = _item(c, item_id)
         _require(c, it["list_id"], uid)
+        if version is not None and int(version) != it["version"]:
+            raise Conflict("Пункт изменён на другом устройстве. Проверить правку в очереди")
         if bool(it["done"]) == bool(done):
             return {"changed": False, "version": it["version"]}
         c.execute("UPDATE shared_items SET done=?, done_by=?, updated_at=?, version=version+1 WHERE id=?",
@@ -573,6 +615,52 @@ def create_personal_reminder(list_id, uid, due_at, text='', item_id=None, reques
         identifier = c.execute("INSERT INTO shared_reminders(list_id,uid,item_id,due_at,text,request_id,created_at) "
                                "VALUES(?,?,?,?,?,?,?)", (list_id, uid, item_id, due_at, text, request_id, now)).lastrowid
         return {'id': identifier, 'status': 'scheduled', 'changed': True}
+
+
+def _reminder_summary(c, list_id, uid):
+    rows = c.execute("SELECT * FROM shared_reminders WHERE list_id=? AND uid=? "
+                     "AND status IN ('scheduled','queued') ORDER BY due_at,id", (list_id, uid)).fetchall()
+    return [{key: row[key] for key in ('id', 'due_at', 'text', 'item_id')}
+            for row in rows if _personal_reminder_allowed(c, row)]
+
+
+def update_personal_reminder(list_id, uid, reminder_id, due_at, text='', item_id=None, expected=None):
+    if type(due_at) not in (int, float) or not math.isfinite(due_at):
+        raise ValueError('Выбрать дату и время')
+    if item_id is not None and (type(item_id) is not int or not 1 <= item_id < 2**63):
+        raise ValueError('Выбрать пункт списка')
+    if not isinstance(text, str) or len(text) > 300:
+        raise ValueError('Текст — до 300 символов')
+    if not isinstance(expected, dict) or set(expected) != {'due_at', 'text', 'item_id'}:
+        raise ValueError('Обновить напоминания перед редактированием')
+    text = ' '.join(text.split())
+    with _lock, closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        _require(c, list_id, uid)
+        row = c.execute('SELECT * FROM shared_reminders WHERE id=? AND list_id=? AND uid=?',
+                        (reminder_id, list_id, uid)).fetchone()
+        if not row:
+            raise NotFound('Напоминание не найдено')
+        if row['status'] not in ('scheduled', 'queued'):
+            raise Conflict('Напоминание уже отправлено или удалено')
+        current = {key: row[key] for key in ('due_at', 'text', 'item_id')}
+        desired = {'due_at': due_at, 'text': text, 'item_id': item_id}
+        if current == desired:
+            return {'id': reminder_id, 'status': row['status'], 'changed': False}
+        if current != expected:
+            raise Conflict('Напоминание изменено на другом устройстве. Обновить список')
+        if not _now() < due_at <= _now() + MAX_REMINDER_AHEAD_SEC:
+            raise ValueError('Выбрать будущее время, не дальше чем через год')
+        if not _personal_reminder_allowed(c, {'list_id': list_id, 'uid': uid, 'item_id': item_id}):
+            raise ValueError('Пункт удалён или уже выполнен')
+        # Revoke the previous queued message and its lease before rescheduling.
+        for delivery in c.execute("SELECT id,payload FROM shared_deliveries WHERE list_id=? AND to_uid=? "
+                                  "AND kind='reminder' AND status='pending'", (list_id, uid)).fetchall():
+            if json.loads(delivery['payload']).get('reminder_id') == reminder_id:
+                c.execute("UPDATE shared_deliveries SET status='cancelled',lease='',lease_until=0 WHERE id=?", (delivery['id'],))
+        c.execute("UPDATE shared_reminders SET due_at=?,text=?,item_id=?,status='scheduled' WHERE id=?",
+                  (due_at, text, item_id, reminder_id))
+        return {'id': reminder_id, 'status': 'scheduled', 'changed': True}
 
 
 def personal_reminders(list_id, uid):
@@ -821,3 +909,4 @@ def find_list(uid: int, query: str) -> Optional[int]:
         if l["title"].lower().startswith(q):
             return l["id"]
     return None
+

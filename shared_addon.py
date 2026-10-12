@@ -66,7 +66,7 @@ def render_overview(data: dict) -> tuple[str, Optional[Kb]]:
     for i, l in enumerate(data["lists"], 1):
         who = ", ".join(m["name"] for m in l["members"] if not m["me"] and m["status"] == "active") or "только ты"
         lines.append(f"{i}. <b>{_esc(l['title'])}</b> — {l['open']} открыто · {_esc(who)}")
-        rows.append([Btn(f"{i}. {_short(l['title'], 30)}", callback_data=f"sh:open:{l['id']}")])
+        rows.append([Btn(f"{i}. {_short(l['title'], 30)} · {_short(who, 40)}", callback_data=f"sh:open:{l['id']}")])
     return "\n".join(lines), Kb(rows) if rows else None
 
 
