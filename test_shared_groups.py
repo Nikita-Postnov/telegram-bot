@@ -20,7 +20,7 @@ def _list_renderer():
                                                        and target.id == 'MAX_ITEM_BUTTONS'
                                                        for target in node.targets)]
     assert {node.name for node in selected if isinstance(node, ast.FunctionDef)} == functions
-    namespace = {'Btn': lambda text, **fields: SimpleNamespace(text=text, **fields),
+    namespace = {'C': C, 'Btn': lambda text, **fields: SimpleNamespace(text=text, **fields),
                  'Kb': lambda rows: SimpleNamespace(inline_keyboard=rows)}
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(path), 'exec',
                  flags=__future__.annotations.compiler_flag, dont_inherit=True), namespace)
@@ -64,3 +64,8 @@ def test_telegram_item_buttons_include_the_group_without_changing_callback_ident
     first = keyboard.inline_keyboard[0][0]
     assert 'Продукты · Молоко' in first.text
     assert first.callback_data == f'sh:d:{iid}:1:{lid}'
+
+    C.set_quantity(iid, 1, '2.5', 'кг', C.list_detail(lid, 1)['items'][0]['version'])
+    _, keyboard = render_list(C.list_detail(lid, 1))
+    assert 'Продукты · Молоко — 2,5 кг' in keyboard.inline_keyboard[0][0].text
+    assert keyboard.inline_keyboard[0][0].callback_data == first.callback_data

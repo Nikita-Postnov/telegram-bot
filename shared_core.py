@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+from decimal import Decimal
 import secrets
 import sqlite3
 import threading
@@ -186,6 +188,11 @@ def init_db() -> None:
             legacy = c.execute('SELECT id FROM shared_items ORDER BY list_id,created_at,id').fetchall()
             c.executemany('UPDATE shared_items SET sort_order=? WHERE id=?',
                           [(rank, row['id']) for rank, row in enumerate(legacy)])
+        columns = {row['name'] for row in c.execute('PRAGMA table_info(shared_items)')}
+        if 'quantity' not in columns:
+            c.execute("ALTER TABLE shared_items ADD COLUMN quantity TEXT NOT NULL DEFAULT '1'")
+        if 'unit' not in columns:
+            c.execute("ALTER TABLE shared_items ADD COLUMN unit TEXT NOT NULL DEFAULT 'шт'")
         # Retained notification events can seed the journal; already purged events cannot.
         registry = users()
         for event in c.execute("SELECT * FROM shared_events WHERE id NOT IN (SELECT source_event_id FROM shared_history WHERE source_event_id IS NOT NULL)").fetchall():
@@ -333,7 +340,7 @@ def list_detail(list_id: int, uid: int) -> dict:
     with _lock, _connect() as c:
         m = _require(c, list_id, uid)
         lst = c.execute("SELECT id,title,kind,rev,owner_uid FROM shared_lists WHERE id=?", (list_id,)).fetchone()
-        items = c.execute("SELECT id,text,done,added_by,done_by,version,updated_at,group_id FROM shared_items "
+        items = c.execute("SELECT id,text,done,added_by,done_by,version,updated_at,group_id,quantity,unit FROM shared_items "
                           "WHERE list_id=? ORDER BY done, sort_order, created_at, id", (list_id,)).fetchall()
         mem = c.execute("SELECT uid, role, status FROM shared_members WHERE list_id=? "
                         "ORDER BY role!='owner', joined_at", (list_id,)).fetchall()
@@ -346,7 +353,7 @@ def list_detail(list_id: int, uid: int) -> dict:
                          "status": x["status"], "me": x["uid"] == uid} for x in mem],
             "items": [{"id": i["id"], "text": i["text"], "done": bool(i["done"]),
                        "version": i["version"],
-                       "group_id": i["group_id"],
+                       "group_id": i["group_id"], "quantity": i["quantity"], "unit": i["unit"],
                        "added_by": user_name(i["added_by"], reg),
                        "done_by": user_name(i["done_by"], reg) if i["done_by"] else None}
                       for i in items]}
@@ -463,7 +470,45 @@ def remove_member(list_id: int, uid: int, target: int) -> None:
 #  Пункты
 # ─────────────────────────────────────────────
 
-def add_items(list_id: int, uid: int, texts: list[str]) -> list[int]:
+def quantity_value(value):
+    if type(value) not in (str, int, float):
+        raise ValueError('Указать положительное количество')
+    raw = str(value).strip().replace(',', '.')
+    if not re.fullmatch(r'[0-9]{1,9}(?:\.[0-9]{1,3})?', raw) or Decimal(raw) <= 0:
+        raise ValueError('Количество: положительное число, до трёх знаков после запятой')
+    return format(Decimal(raw).normalize(), 'f')
+
+
+def item_caption(item, kind='shop'):
+    text = item['text']
+    quantity, unit = item.get('quantity', '1'), item.get('unit', 'шт')
+    return text if kind != 'shop' or quantity == '1' and unit == 'шт' else text + ' — ' + quantity.replace('.', ',') + ' ' + unit
+
+
+def set_quantity(item_id, uid, quantity, unit, version):
+    quantity = quantity_value(quantity)
+    if not isinstance(unit, str) or '\x00' in unit:
+        raise ValueError('Указать единицу измерения')
+    unit = _clean_text(unit, 20)
+    if type(version) is not int or version < 1:
+        raise ValueError('Обновить пункт перед изменением количества')
+    with _lock, _connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        item = _item(c, item_id)
+        _require(c, item['list_id'], uid)
+        if c.execute('SELECT kind FROM shared_lists WHERE id=?', (item['list_id'],)).fetchone()[0] != 'shop':
+            raise ValueError('Количество доступно в списках покупок')
+        if item['quantity'] == quantity and item['unit'] == unit:
+            return {'changed': False, 'version': item['version'], 'quantity': quantity, 'unit': unit}
+        if item['version'] != version:
+            raise Conflict('Количество уже изменили. Обновить пункт')
+        c.execute('UPDATE shared_items SET quantity=?,unit=?,updated_at=?,version=version+1 WHERE id=?', (quantity, unit, _now(), item_id))
+        _event(c, item['list_id'], uid, 'edit', f"{item['text']}: {item['quantity']} {item['unit']} → {quantity} {unit}")
+        _bump(c, item['list_id'])
+        return {'changed': True, 'version': version + 1, 'quantity': quantity, 'unit': unit}
+
+
+def add_items(list_id: int, uid: int, texts: list[str], quantity=None, unit=None) -> list[int]:
     """Добавить пункты (через запятую/перенос — несколько за раз)."""
     clean = []
     for t in texts:
@@ -475,6 +520,13 @@ def add_items(list_id: int, uid: int, texts: list[str]) -> list[int]:
         raise ValueError("пустой текст")
     with _lock, _connect() as c:
         _require(c, list_id, uid)
+        kind = c.execute('SELECT kind FROM shared_lists WHERE id=?', (list_id,)).fetchone()[0]
+        if kind != 'shop' and (quantity is not None or unit is not None):
+            raise ValueError('Количество доступно в списках покупок')
+        amount = quantity_value('1' if quantity is None else quantity)
+        if not isinstance(unit, (str, type(None))) or isinstance(unit,str) and '\x00' in unit:
+            raise ValueError('Указать единицу измерения')
+        measure = _clean_text('шт' if unit is None else unit, 20)
         n = c.execute("SELECT COUNT(*) FROM shared_items WHERE list_id=?", (list_id,)).fetchone()[0]
         if n + len(clean) > MAX_ITEMS_PER_LIST:
             raise ValueError(f"не больше {MAX_ITEMS_PER_LIST} пунктов")
@@ -483,8 +535,8 @@ def add_items(list_id: int, uid: int, texts: list[str]) -> list[int]:
         for t in clean:
             now = _now()
             rank += 1
-            ids.append(c.execute("INSERT INTO shared_items(list_id,text,added_by,created_at,updated_at,sort_order) "
-                                 "VALUES(?,?,?,?,?,?)", (list_id, t, uid, now, now, rank)).lastrowid)
+            ids.append(c.execute("INSERT INTO shared_items(list_id,text,added_by,created_at,updated_at,sort_order,quantity,unit) "
+                                 "VALUES(?,?,?,?,?,?,?,?)", (list_id, t, uid, now, now, rank, amount, measure)).lastrowid)
             _event(c, list_id, uid, "add", t)
         _bump(c, list_id)
         return ids
