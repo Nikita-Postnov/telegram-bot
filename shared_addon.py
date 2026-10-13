@@ -84,7 +84,7 @@ def render_list(d: dict) -> tuple[str, Kb]:
     for it in (open_items + done_items)[:MAX_ITEM_BUTTONS]:
         mark = "☑️" if it["done"] else "⬜️"
         group = group_names.get(it.get('group_id'))
-        caption = (_short(group, 20) + ' · ' if group else '') + it['text']
+        caption = (_short(group, 20) + ' · ' if group else '') + C.item_caption(it, d['kind'])
         rows.append([Btn(f"{mark} {_short(caption)}",
                          callback_data=f"sh:d:{it['id']}:{0 if it['done'] else 1}:{d['id']}")])
     if len(d["items"]) > MAX_ITEM_BUTTONS:
