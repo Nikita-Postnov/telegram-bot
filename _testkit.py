@@ -391,6 +391,12 @@ class Sandbox:
                 n = float(_np.linalg.norm(v)) or 1.0
                 return v / n
             mp.setattr(_sem, "_embed", fake_embed)
+            # Sandbox makes asyncio.sleep(600) instantaneous. Do not start a
+            # tight loop of background SQLite writes while command tests run.
+            # Explicit resync logic remains covered by test_semantic.py.
+            async def no_background_resync(*args, **kwargs):
+                return None
+            mp.setattr(_sem, "_resync_loop", no_background_resync)
         except Exception:
             pass
 
