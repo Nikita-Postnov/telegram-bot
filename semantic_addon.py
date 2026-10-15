@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 
 import numpy as np
 
@@ -277,7 +278,49 @@ def _collect_corpus() -> list[tuple[str, str, str]]:
     return items
 
 
+_resync_run_lock = threading.Lock()
+_resync_state_lock = threading.Lock()
+_resync_pending = False
+_resync_running = False
+
+
 def resync() -> tuple[int, int]:
+    """Serialize periodic and change-triggered scans of the same SQLite index."""
+    with _resync_run_lock:
+        return _resync_once()
+
+
+def request_resync() -> None:
+    """Coalesce note changes while a single background worker synchronizes the index."""
+    global _resync_pending, _resync_running
+    with _resync_state_lock:
+        _resync_pending = True
+        if _resync_running:
+            return
+        _resync_running = True
+    try:
+        threading.Thread(target=_resync_worker, name="semantic-resync", daemon=True).start()
+    except Exception:
+        with _resync_state_lock:
+            _resync_running = False
+        raise
+
+
+def _resync_worker() -> None:
+    global _resync_pending, _resync_running
+    while True:
+        with _resync_state_lock:
+            if not _resync_pending:
+                _resync_running = False
+                return
+            _resync_pending = False
+        try:
+            resync()
+        except Exception:
+            log.exception("semantic: фоновая синхронизация индекса не удалась")
+
+
+def _resync_once() -> tuple[int, int]:
     """Полная сверка индекса с источниками.
     Переиндексирует изменённое (UPSERT по тексту) и удаляет пропавшее.
     SEMSIG v1: если векторы посчитаны другой моделью/версией fastembed (или неизвестно чем) —
