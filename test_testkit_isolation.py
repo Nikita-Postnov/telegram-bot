@@ -15,3 +15,19 @@ def test_module_caches_restored_after_sandbox(tmp_path):
     finally:
         env.close()
     assert ra._aliases_cache is before           # после песочницы — исходное значение
+
+
+def test_sandbox_disables_periodic_semantic_sqlite_resync_without_disabling_manual_resync(tmp_path):
+    import asyncio
+    import semantic_addon as semantic
+
+    original_loop = semantic._resync_loop
+    original_resync = semantic.resync
+    env = K.BotEnv(tmp_path)
+    try:
+        assert semantic._resync_loop is not original_loop
+        assert asyncio.run(semantic._resync_loop(600)) is None
+        assert semantic.resync is original_resync
+    finally:
+        env.close()
+    assert semantic._resync_loop is original_loop
