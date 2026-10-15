@@ -51,9 +51,9 @@ def _expected_id_owner_notice(command, name, payload):
         and payload.get("chat_id") == K.O
         and payload.get("parse_mode") == "HTML"
         and payload.get("text") == (
-            "👤 Пользователь запросил /id:\\n"
-            "Имя: Чужой\\n"
-            "Username: @stranger\\n"
+            "👤 Пользователь запросил /id:\n"
+            "Имя: Чужой\n"
+            "Username: @stranger\n"
             f"ID: <code>{K.Z}</code>"
         )
     )
