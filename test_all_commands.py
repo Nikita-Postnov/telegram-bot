@@ -43,8 +43,24 @@ def test_app_builds_without_setup_errors(bot_env):
     assert len(bot_env.cmds) >= 200, len(bot_env.cmds)
 
 
+def _expected_id_owner_notice(command, name, payload):
+    """Only the documented /id notification may be addressed to the owner."""
+    return (
+        command == "id"
+        and name == "send_message"
+        and payload.get("chat_id") == K.O
+        and payload.get("parse_mode") == "HTML"
+        and payload.get("text") == (
+            "👤 Пользователь запросил /id:\\n"
+            "Имя: Чужой\\n"
+            "Username: @stranger\\n"
+            f"ID: <code>{K.Z}</code>"
+        )
+    )
+
+
 def test_stranger_gets_nothing_and_changes_nothing(bot_env):
-    """Посторонний (нет в users.json): ничьих данных, никаких изменений, никаких системных действий."""
+    """Посторонний: ни чужих данных, ни изменений; исключение — строгое уведомление /id владельцу."""
     sb = bot_env.sb
     before = _snapshot(sb)
     procs0 = len(sb.procs)
@@ -57,9 +73,17 @@ def test_stranger_gets_nothing_and_changes_nothing(bot_env):
             t = _texts(sent)
             if K.OWNER_SECRET in t or K.GUEST_TEXT in t:
                 leaks.setdefault(f"/{c}{a}", []).append(t[:160])
+            expected_id_notices = 0
             for name, k in sent:
+                if _expected_id_owner_notice(c, name, k):
+                    expected_id_notices += 1
+                    continue
                 if k.get("chat_id") not in (None, K.Z, str(K.Z)):
                     wrong_chat.setdefault(f"/{c}{a}", []).append(f"{name} → {k.get('chat_id')}")
+            if c == "id" and expected_id_notices != 1:
+                wrong_chat.setdefault(f"/{c}{a}", []).append(
+                    f"/id must notify owner exactly once (got {expected_id_notices})"
+                )
     assert not errs, "упали у постороннего:\n" + _fmt(errs)
     assert not leaks, "постороннему ушли чужие данные:\n" + _fmt(leaks)
     assert not wrong_chat, "посторонний вызвал отправку в чужой чат:\n" + _fmt(wrong_chat)
