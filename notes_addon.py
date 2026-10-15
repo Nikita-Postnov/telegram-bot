@@ -97,13 +97,11 @@ def _save(notes: list[dict]) -> None:
     from notes_storage import _normalize_user_id, save_notes as _atomic_save
     _normalize_user_id(notes)
     _atomic_save(notes, _NOTES_PATH)
-    # Фоновая синхронизация семантического индекса после любого изменения
-    # заметок (создание/правка/удаление любым путём — /note, catchall и т.д.).
-    # В отдельном потоке, чтобы не блокировать ответ пользователю.
+    # Один фоновый обработчик объединяет изменения заметок и сверяет индекс
+    # повторно, если новые изменения пришли во время текущей синхронизации.
     try:
-        import threading
         import semantic_addon
-        threading.Thread(target=semantic_addon.resync, daemon=True).start()
+        semantic_addon.request_resync()
     except Exception as _se:
         log.warning("semantic resync trigger failed: %r", _se)
 
