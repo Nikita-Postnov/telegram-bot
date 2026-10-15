@@ -332,3 +332,90 @@ class TestModelSignature:
             warnings.simplefilter("always")
             S._get_model()
         assert not [x for x in w if "mean pooling" in str(x.message)]
+
+
+# ── Background index reconciliation: one worker, no concurrent SQLite writes ──
+def _await_resync_idle(timeout=3.0):
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with S._resync_state_lock:
+            if not S._resync_running:
+                return
+        time.sleep(0.01)
+    pytest.fail("semantic background worker did not become idle")
+
+
+def test_note_resync_coalesces_requests_without_losing_last_change(monkeypatch):
+    import threading
+    entered = threading.Event()
+    resume = threading.Event()
+    calls = []
+
+    def fake_resync():
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            entered.set()
+            assert resume.wait(3), "first resync did not resume"
+        return 0, 0
+
+    monkeypatch.setattr(S, "resync", fake_resync)
+    try:
+        S.request_resync()
+        assert entered.wait(3), "first resync was not started"
+        for _ in range(40):
+            S.request_resync()
+    finally:
+        resume.set()
+    _await_resync_idle()
+    assert calls == [1, 2], "many saves during one resync must trigger one follow-up pass"
+
+
+def test_periodic_and_note_resync_never_run_in_parallel(monkeypatch):
+    import threading
+    import time
+    gate = threading.Barrier(3)
+    state_lock = threading.Lock()
+    active = 0
+    maximum = 0
+
+    def fake_once():
+        nonlocal active, maximum
+        with state_lock:
+            active += 1
+            maximum = max(maximum, active)
+        try:
+            time.sleep(0.04)
+            return 0, 0
+        finally:
+            with state_lock:
+                active -= 1
+
+    monkeypatch.setattr(S, "_resync_once", fake_once)
+    threads = [threading.Thread(target=lambda: (gate.wait(), S.resync())) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    gate.wait(timeout=3)
+    for thread in threads:
+        thread.join(timeout=3)
+        assert not thread.is_alive()
+    assert maximum == 1, "simultaneous reconciliations can contend for the same SQLite table"
+
+
+def test_background_resync_exception_does_not_leave_worker_stuck(monkeypatch):
+    import threading
+    called = threading.Event()
+
+    def failure():
+        called.set()
+        raise RuntimeError("simulated index failure")
+
+    monkeypatch.setattr(S, "resync", failure)
+    S.request_resync()
+    assert called.wait(3)
+    _await_resync_idle()
+    completed = threading.Event()
+    monkeypatch.setattr(S, "resync", lambda: completed.set())
+    S.request_resync()
+    assert completed.wait(3), "a later resync must start after a failed attempt"
+    _await_resync_idle()
