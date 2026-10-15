@@ -59,6 +59,25 @@ def _expected_id_owner_notice(command, name, payload):
     )
 
 
+def test_only_exact_id_owner_notification_is_exempt():
+    notice = {
+        "chat_id": K.O,
+        "parse_mode": "HTML",
+        "text": (
+            "👤 Пользователь запросил /id:\n"
+            "Имя: Чужой\n"
+            "Username: @stranger\n"
+            f"ID: <code>{K.Z}</code>"
+        ),
+    }
+    assert _expected_id_owner_notice("id", "send_message", notice)
+    assert not _expected_id_owner_notice("notes", "send_message", notice)
+    assert not _expected_id_owner_notice("id", "send_document", notice)
+    assert not _expected_id_owner_notice("id", "send_message", {**notice, "chat_id": K.X})
+    assert not _expected_id_owner_notice("id", "send_message", {**notice, "parse_mode": "Markdown"})
+    assert not _expected_id_owner_notice("id", "send_message", {**notice, "text": notice["text"] + "\nsecret"})
+
+
 def test_stranger_gets_nothing_and_changes_nothing(bot_env):
     """Посторонний: ни чужих данных, ни изменений; исключение — строгое уведомление /id владельцу."""
     sb = bot_env.sb
