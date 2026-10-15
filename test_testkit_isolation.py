@@ -23,11 +23,15 @@ def test_sandbox_disables_periodic_semantic_sqlite_resync_without_disabling_manu
 
     original_loop = semantic._resync_loop
     original_resync = semantic.resync
+    original_request = semantic.request_resync
     env = K.BotEnv(tmp_path)
     try:
         assert semantic._resync_loop is not original_loop
         assert asyncio.run(semantic._resync_loop(600)) is None
         assert semantic.resync is original_resync
+        assert semantic.request_resync is not original_request
+        assert semantic.request_resync() is None
     finally:
         env.close()
     assert semantic._resync_loop is original_loop
+    assert semantic.request_resync is original_request
