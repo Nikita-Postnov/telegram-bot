@@ -419,3 +419,14 @@ def test_background_resync_exception_does_not_leave_worker_stuck(monkeypatch):
     S.request_resync()
     assert completed.wait(3), "a later resync must start after a failed attempt"
     _await_resync_idle()
+
+
+def test_note_save_schedules_one_semantic_resync_after_persisting(monkeypatch):
+    import notes_addon
+    import notes_storage
+
+    calls = []
+    monkeypatch.setattr(notes_storage, "save_notes", lambda notes, path: calls.append("saved"))
+    monkeypatch.setattr(S, "request_resync", lambda: calls.append("scheduled"))
+    notes_addon._save([{"id": 1, "user_id": 507121583, "text": "проверка"}])
+    assert calls == ["saved", "scheduled"]
