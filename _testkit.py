@@ -397,6 +397,9 @@ class Sandbox:
             async def no_background_resync(*args, **kwargs):
                 return None
             mp.setattr(_sem, "_resync_loop", no_background_resync)
+            # Command tests exercise note handlers, not background indexing;
+            # its explicit worker/SQLite behaviour is tested in test_semantic.py.
+            mp.setattr(_sem, "request_resync", lambda: None)
         except Exception:
             pass
 
