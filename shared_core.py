@@ -258,11 +258,45 @@ def list_history(list_id: int, uid: int, before: int = 0, limit: int = 50) -> di
     if before < 0 or not 1 <= limit <= 100:
         raise ValueError("Неверная страница истории")
     with _lock, _connect() as c:
-        _require(c, list_id, uid)
+        member = _require(c, list_id, uid)
         rows = c.execute("SELECT id,actor,action,text,target,ts FROM shared_history WHERE list_id=? AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?",
                          (list_id, before, before, limit + 1)).fetchall()
         items = [dict(row) for row in rows[:limit]]
-        return {"items": items, "next_before": items[-1]["id"] if len(rows) > limit else None}
+        return {"items": items, "next_before": items[-1]["id"] if len(rows) > limit else None,
+                "can_delete": member["role"] == "owner"}
+
+
+
+def delete_history_event(list_id: int, uid: int, event_id: int) -> dict:
+    #НП: Удаляем только выбранное событие истории после проверки владельца.
+    if type(event_id) is not int or event_id < 1:
+        raise ValueError("Неверный номер события истории")
+    with _lock, _connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        _require(c, list_id, uid, owner=True)
+        row = c.execute(
+            "SELECT id, source_event_id FROM shared_history "
+            "WHERE id=? AND list_id=?",
+            (event_id, list_id),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Событие истории не найдено")
+
+        source_event_id = row["source_event_id"]
+
+        #НП: Удаляем связанный источник, чтобы init_db не восстановил событие.
+        if source_event_id is not None:
+            c.execute(
+                "DELETE FROM shared_events WHERE id=? AND list_id=?",
+                (source_event_id, list_id),
+            )
+
+        c.execute(
+            "DELETE FROM shared_history WHERE id=? AND list_id=?",
+            (event_id, list_id),
+        )
+
+    return {"deleted": event_id}
 
 
 def _event(c, list_id, uid, action, text="", target=None):
