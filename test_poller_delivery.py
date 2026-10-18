@@ -191,31 +191,91 @@ def test_failed_delivery_to_guest_alerts_owner(env, monkeypatch):
 
 
 def test_buttons_on_delivered_reminder(env, monkeypatch):
+    #НП: Каждое нажатие используем с идентификатором доставленного сообщения.
     once = _add(env, text="нажми кнопки")
     every = _add(env, kind="every", interval=7200, text="интервал")
     sent = _one_cycle(env, monkeypatch)
     kb = {d for d, _ in K.keyboards(sent)}
-    assert f"snooze:{once}:300" in kb and f"dismiss:{once}" in kb and f"snooze_tomorrow:{once}:9" in kb
-    now = time.time()
-    e, _ = env.press(K.O, f"snooze:{once}:900", "⏰ нажми кнопки")
-    assert not e and 800 < _row(env, once)["next_run_utc_ts"] - now < 1000 and _row(env, once)["enabled"] == 1
-    e, _ = env.press(K.O, f"snooze_tomorrow:{once}:9", "⏰ нажми кнопки")
-    d = datetime.fromtimestamp(_row(env, once)["next_run_utc_ts"], MSK)
-    assert not e and d.date() == (datetime.now(MSK) + timedelta(days=1)).date() and d.hour == 9
-    # «Сделано»: разовое — выключено, все копии сообщения удалены
+    assert f"snooze:{once}:300" in kb
+    assert f"dismiss:{once}" in kb
+    assert f"snooze_tomorrow:{once}:9" in kb
+
+    #НП: Сохраняем идентификаторы доставленных сообщений до их очистки.
+    delivered_ids = {}
     c = _db(env)
-    c.execute("INSERT INTO rem_msgs(rem_id, chat_id, msg_id, ts) VALUES(?,?,?,?)", (once, K.O, 77777, int(now)))
-    c.commit()
-    c.close()
-    e, sent = env.press(K.O, f"dismiss:{once}", "⏰ нажми кнопки")
-    assert not e and _row(env, once)["enabled"] == 0
-    assert any(n == "delete_message" and k.get("message_id") == 77777 for n, k in sent), sent
-    # интервальное: «Сделано» ставит следующий раз через интервал
-    e, _ = env.press(K.O, f"dismiss:{every}", "⏰ интервал")
-    assert not e and 7000 < _row(env, every)["next_run_utc_ts"] - time.time() < 7400
-    # чужой не может отложить или закрыть напоминание владельца
+    try:
+        for rid, mid in c.execute(
+            "SELECT rem_id, msg_id FROM rem_msgs "
+            "ORDER BY ts ASC, msg_id ASC"
+        ):
+            delivered_ids[rid] = mid
+    finally:
+        c.close()
+
+    def press_sent(rid, data, uid=K.O):
+        c = _db(env)
+        try:
+            row = c.execute(
+                "SELECT msg_id FROM rem_msgs WHERE rem_id=? "
+                "ORDER BY ts DESC, msg_id DESC LIMIT 1",
+                (rid,),
+            ).fetchone()
+            mid = row[0] if row else delivered_ids[rid]
+        finally:
+            c.close()
+        upd = K.callback_update(env.fb, uid, data)
+        upd.callback_query.message._unfreeze()
+        upd.callback_query.message.message_id = mid
+        upd.callback_query.message._freeze()
+        return env.run_update(upd)
+
+    now = time.time()
+    errors, _ = press_sent(once, f"snooze:{once}:900")
+    assert not errors
+    assert 800 < _row(env, once)["next_run_utc_ts"] - now < 1000
+    assert _row(env, once)["enabled"] == 1
+
+    #НП: Повторная кнопка предыдущего срабатывания не переносит срок.
+    old_next = _row(env, once)["next_run_utc_ts"]
+    errors, _ = press_sent(once, f"snooze_tomorrow:{once}:9")
+    assert not errors
+    assert _row(env, once)["next_run_utc_ts"] == old_next
+
+    #НП: Новое доставленное сообщение создаёт новый цикл действий.
+    c = _db(env)
+    try:
+        c.execute(
+            "INSERT INTO rem_msgs(rem_id,chat_id,msg_id,ts) VALUES(?,?,?,?)",
+            (once, K.O, 77776, int(now)),
+        )
+        c.execute(
+            "INSERT INTO rem_msgs(rem_id,chat_id,msg_id,ts) VALUES(?,?,?,?)",
+            (once, K.O, 77777, int(now)),
+        )
+        c.commit()
+    finally:
+        c.close()
+
+    errors, actions = press_sent(once, f"dismiss:{once}")
+    assert not errors
+    assert _row(env, once)["enabled"] == 0
+    assert any(
+        n == "delete_message" and k.get("message_id") == 77777
+        for n, k in actions
+    ), actions
+
+    errors, _ = press_sent(every, f"dismiss:{every}")
+    assert not errors
+    assert 7000 < _row(env, every)["next_run_utc_ts"] - time.time() < 7400
+
+    #НП: Посторонний пользователь не меняет чужое напоминание.
     before = _row(env, every)
     for uid in (K.X, K.Z):
-        for d in (f"dismiss:{every}", f"snooze:{every}:300", f"snooze_tomorrow:{every}:9"):
-            env.press(uid, d, "⏰ интервал")
+        for data in (
+            f"dismiss:{every}",
+            f"snooze:{every}:300",
+            f"snooze_tomorrow:{every}:9",
+        ):
+            errors, _ = press_sent(every, data, uid)
+            assert not errors
     assert _row(env, every) == before
