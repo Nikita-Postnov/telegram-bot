@@ -271,6 +271,33 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if not await _rem_accessible(db, rid, user_id, chat_id):
             await _safe_answer(q, "🔒 Нет доступа")
             return
+        #НП: Для зарегистрированного сообщения применяем действие в одной транзакции.
+        reminder = await db.get_by_id(rid)
+        if reminder is None:
+            await _safe_answer(q, "Напоминание не найдено")
+            return
+        if q.message is None:
+            await _safe_answer(q, "Уведомление недоступно")
+            return
+        guarded_done = False
+        if reminder is not None and q.message is not None:
+            if reminder.kind == KIND_EVERY and reminder.interval_seconds:
+                guarded_next = now_utc_ts() + reminder.interval_seconds
+            elif reminder.kind == KIND_ONCE:
+                guarded_next = 0
+            else:
+                _tz_key = context.application.bot_data.get("user_tz", {}).get(reminder.user_id, DEFAULT_TZ_KEY)
+                try:
+                    _tz_value = ZoneInfo(_tz_key)
+                except Exception:
+                    _tz_value = TZ
+                guarded_next = resolve_resume_next_run_utc_ts(reminder, _tz_value)
+            result = await db.apply_fired_action(chat_id, user_id, rid, q.message.message_id,
+                                                 'dismiss', guarded_next)
+            if result is False:
+                await _safe_answer(q, "Уведомление уже обработано")
+                return
+            guarded_done = result is True
         # Убираем все накопившиеся сообщения-повторы этого напоминания,
         # чтобы не жать «Сделано» на каждом из них по отдельности.
         try:
@@ -309,7 +336,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             logging.debug("vk cleanup failed | id=%s err=%r", rid, _ve)
         # For KIND_EVERY: reschedule from NOW + interval
         reminder = await db.get_by_id(rid)
-        if reminder and reminder.kind == KIND_EVERY and reminder.interval_seconds:
+        if guarded_done:
+            await wake_poller(context.application)
+        elif reminder and reminder.kind == KIND_EVERY and reminder.interval_seconds:
             new_ts = now_utc_ts() + reminder.interval_seconds
             await db.update_next_or_disable(rid, next_run_utc_ts=new_ts, enabled=ENABLED_ACTIVE)
             # Задача подтверждена — счётчик предупреждений обнуляем,
@@ -436,7 +465,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             hour=hour, minute=0, second=0, microsecond=0
         )
         delta = int(tomorrow.astimezone(UTC).timestamp()) - now_utc_ts()
-        ok = await db.snooze_by_id_for_user(chat_id, user_id, rid, max(delta, 60))
+        new_ts = now_utc_ts() + max(delta, 60)
+        guarded = (await db.apply_fired_action(chat_id, user_id, rid, q.message.message_id,
+                   'snooze', new_ts)) if q.message is not None else None
+        if guarded is False:
+            await _safe_answer(q, "Уведомление уже обработано")
+            return
+        ok = guarded if guarded is not None else await db.snooze_by_id_for_user(chat_id, user_id, rid, max(delta, 60))
         if ok:
             await wake_poller(context.application)
         label = f"завтра в {hour:02d}:00"
@@ -550,7 +585,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await _safe_answer(q, "Некорректный интервал.", show_alert=False)
             return
 
-        ok = await db.snooze_by_id_for_user(chat_id, user_id, rid, delta)
+        guarded = (await db.apply_fired_action(chat_id, user_id, rid, q.message.message_id,
+                   'snooze', now_utc_ts() + delta)) if q.message is not None else None
+        if guarded is False:
+            await _safe_answer(q, "Уведомление уже обработано")
+            return
+        ok = guarded if guarded is not None else await db.snooze_by_id_for_user(chat_id, user_id, rid, delta)
         if ok:
             await wake_poller(context.application)
 

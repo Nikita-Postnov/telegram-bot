@@ -68,7 +68,7 @@ async def _try_escalate_recurring(db, r, ts: int) -> bool:
             logging.warning("recur escalate: reset failed id=%s", r.id)
         return False
     _next = ts + _ee
-    await db.bump_escalation(r.id, next_run_utc_ts=int(_next))
+    await db.bump_due_if_unchanged(r.id, r.next_run_utc_ts, int(_next))
     logging.info("recur escalate | id=%s cnt=%s next=+%ss", r.id, cnt + 1, _ee)
     return True
 
@@ -121,6 +121,7 @@ async def poller(app: Application) -> None:
                 for r in due:
                     # Determine if recurring for snooze keyboard
                     is_recurring = r.kind in (KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY, KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY, KIND_CRON)
+                    #НП: Старые подтверждения остаются постоянными; новый цикл имеет новый msg_id.
                     kb = fired_reminder_kb(r.id, is_recurring)
                     send_text = r.text
                     _ec = getattr(r, "escalate_count", 0)
@@ -154,19 +155,19 @@ async def poller(app: Application) -> None:
                         _fid = getattr(r, "attachment_file_id", None)
                         _ftype = getattr(r, "attachment_type", None)
                         if _fid and _ftype == "photo":
-                            await bot.send_photo(
+                            _sent = await bot.send_photo(
                                 chat_id=r.chat_id, photo=_fid,
                                 caption=r.text or None,
                                 message_thread_id=_thread, reply_markup=kb,
                             )
                         elif _fid and _ftype == "document":
-                            await bot.send_document(
+                            _sent = await bot.send_document(
                                 chat_id=r.chat_id, document=_fid,
                                 caption=r.text or None,
                                 message_thread_id=_thread, reply_markup=kb,
                             )
                         elif _fid and _ftype == "video":
-                            await bot.send_video(
+                            _sent = await bot.send_video(
                                 chat_id=r.chat_id, video=_fid,
                                 caption=r.text or None,
                                 message_thread_id=_thread, reply_markup=kb,
@@ -175,16 +176,13 @@ async def poller(app: Application) -> None:
                             _sent = await _send_with_retry(
                                 bot, r, send_text, _thread, kb
                             )
-                            # Запоминаем id, чтобы при «Сделано» убрать все повторы разом.
-                            try:
-                                import sqlite3 as _sq, time as _tm
-                                _c = _sq.connect('/root/telegram_bot/Data/reminders.db')
-                                _c.execute(
-                                    'INSERT INTO rem_msgs (rem_id, chat_id, msg_id, ts) VALUES (?,?,?,?)',
-                                    (r.id, r.chat_id, _sent.message_id, int(_tm.time())))
-                                _c.commit(); _c.close()
-                            except Exception as _e:
-                                logging.warning('rem_msgs insert FAILED | id=%s err=%r', r.id, _e)
+                        #НП: Учитываем отправку текста и вложений через одно подключение Db.
+                        try:
+                            await db._update(
+                                "INSERT INTO rem_msgs(rem_id,chat_id,msg_id,ts) VALUES(?,?,?,?)",
+                                (r.id, r.chat_id, _sent.message_id, now_utc_ts()))
+                        except Exception as _e:
+                            logging.warning('rem_msgs insert FAILED | id=%s err=%r', r.id, _e)
                         logging.info(
                             "send | id=%s chat_id=%s user_id=%s thread_id=%s kind=%s",
                             r.id, r.chat_id, r.user_id, r.thread_id, r.kind,
@@ -258,9 +256,9 @@ async def poller(app: Application) -> None:
                             )
                             if _can_escalate:
                                 _next = ts + _ee
-                                await db.bump_escalation(r.id, next_run_utc_ts=int(_next))
+                                await db.bump_due_if_unchanged(r.id, r.next_run_utc_ts, int(_next))
                             else:
-                                await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
+                                await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, None, enabled=ENABLED_DISABLED)
                         elif await _try_escalate_recurring(db, r, ts):
                             pass
                         elif r.kind == KIND_EVERY and r.interval_seconds is not None:
@@ -269,7 +267,7 @@ async def poller(app: Application) -> None:
                             # Сдвиг произойдёт ТОЛЬКО когда пользователь нажмёт "✅ Сделано"
                             # (см. dismiss callback в bot_callbacks.py).
                             far_future = ts + 10 * 365 * 86400
-                            await db.update_next_or_disable(r.id, next_run_utc_ts=far_future, enabled=ENABLED_ACTIVE)
+                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, far_future, enabled=ENABLED_ACTIVE)
                             # Цикл завершён — счётчик не должен утечь
                             # в следующий («Повторно (5)» на первом повторе).
                             if (getattr(r, "escalate_count", 0) or 0) > 0:
@@ -280,28 +278,28 @@ async def poller(app: Application) -> None:
                         elif r.kind == KIND_WEEKDAYS and r.weekday_time_hhmm is not None:
                             t = parse_hhmm(r.weekday_time_hhmm)
                             nxt = next_weekday_occurrence(now_u, t)
-                            await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
                         elif r.kind == KIND_WEEKLY and r.weekday_time_hhmm is not None:
                             wd, t = decode_weekly_spec(r.weekday_time_hhmm)
                             nxt = next_weekday_at(now_u, wd, t)
-                            await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
                         elif r.kind == KIND_MONTHLY and r.weekday_time_hhmm is not None:
                             day, t = decode_monthly_spec(r.weekday_time_hhmm)
                             nxt = next_monthly_at(now_u, day, t)
-                            await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
                         elif r.kind == KIND_YEARLY and r.weekday_time_hhmm is not None:
                             mo, d, t = decode_yearly_spec(r.weekday_time_hhmm)
                             nxt = next_yearly_at(now_u, mo, d, t)
-                            await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
                         elif r.kind == KIND_MULTI_WEEKLY and r.weekday_time_hhmm is not None:
                             wds, t = decode_multi_weekly_spec(r.weekday_time_hhmm)
                             nxt = next_multi_weekday_at(now_u, wds, t)
-                            await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
                         elif r.kind == KIND_CRON and r.cron_expr is not None:
                             try:
                                 itr = croniter(r.cron_expr, now_u)
                                 nxt = itr.get_next(datetime)
-                                await db.update_next_or_disable(r.id, next_run_utc_ts=int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+                                await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
                                 if getattr(r, "checklist", None):  # reset checklist on cron
                                     try:
                                         import json as _rj
@@ -313,9 +311,9 @@ async def poller(app: Application) -> None:
                                         pass
                             except Exception as e:
                                 logging.exception("cron reschedule error | id=%s expr=%r err=%r", r.id, r.cron_expr, e)
-                                await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
+                                await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, None, enabled=ENABLED_DISABLED)
                         else:
-                            await db.update_next_or_disable(r.id, next_run_utc_ts=None, enabled=ENABLED_DISABLED)
+                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, None, enabled=ENABLED_DISABLED)
                     except Exception as e:
                         logging.exception("reschedule error | id=%s err=%r", r.id, e)
 

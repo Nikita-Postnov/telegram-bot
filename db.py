@@ -215,6 +215,68 @@ class Db:
             return int(cur.rowcount)
 
 
+    async def update_due_if_unchanged(self, rid: int, original_ts: int, next_ts: Optional[int], enabled: int) -> bool:
+        #НП: Планировщик изменяет только то срабатывание, которое он прочитал.
+        changed = await self._update(
+            "UPDATE reminders SET next_run_utc_ts=COALESCE(?,next_run_utc_ts), enabled=? "
+            "WHERE id=? AND next_run_utc_ts=? AND enabled=?",
+            (next_ts, enabled, rid, original_ts, ENABLED_ACTIVE))
+        return changed == 1
+
+    async def bump_due_if_unchanged(self, rid: int, original_ts: int, next_ts: int) -> bool:
+        changed = await self._update(
+            "UPDATE reminders SET next_run_utc_ts=?, enabled=1, escalate_count=escalate_count+1 "
+            "WHERE id=? AND next_run_utc_ts=? AND enabled=?",
+            (next_ts, rid, original_ts, ENABLED_ACTIVE))
+        return changed == 1
+
+    async def apply_fired_action(self, chat_id: int, user_id: int, rid: int,
+                                 message_id: int, action: str, next_ts: int = 0):
+        #НП: Одним коммитом проверяем уведомление, отмечаем нажатие и меняем расписание.
+        def run():
+            c = self._conn
+            try:
+                c.execute("BEGIN IMMEDIATE")
+                if c.execute("SELECT 1 FROM fired_action_claims WHERE chat_id=? AND msg_id=?",
+                             (chat_id, message_id)).fetchone():
+                    c.rollback()
+                    return False
+                msg = c.execute(
+                    "SELECT 1 FROM rem_msgs WHERE rem_id=? AND chat_id=? AND msg_id=?",
+                    (rid, chat_id, message_id)).fetchone()
+                if msg is None:
+                    #НП: После первого подтверждённого действия старые незарегистрированные кнопки
+                    #НП: не должны снова активировать уже обработанное напоминание.
+                    c.rollback()
+                    return False
+                row = c.execute("SELECT kind, user_id, chat_id, enabled FROM reminders WHERE id=?", (rid,)).fetchone()
+                if not row or int(row['chat_id']) != chat_id or (
+                    int(row['user_id']) != user_id and chat_id > 0
+                ):
+                    c.rollback()
+                    return False
+                #НП: Предыдущие срабатывания защищены постоянными отметками msg_id.
+                #НП: Новый цикл получает новый msg_id; его действия разрешены независимо от старых.
+                if action == 'dismiss':
+                    enabled = ENABLED_DISABLED if row['kind'] == KIND_ONCE else ENABLED_ACTIVE
+                    when = int(next_ts) if enabled == ENABLED_ACTIVE else 0
+                elif action == 'snooze':
+                    enabled, when = ENABLED_ACTIVE, int(next_ts)
+                else:
+                    raise ValueError('Unknown fired action')
+                c.execute("UPDATE reminders SET enabled=?, next_run_utc_ts=?, escalate_count=0 WHERE id=?",
+                          (enabled, when, rid))
+                c.execute("INSERT OR IGNORE INTO fired_action_claims(rem_id,chat_id,msg_id,active) "
+                          "SELECT rem_id,chat_id,msg_id,1 FROM rem_msgs WHERE rem_id=? AND chat_id=?",
+                          (rid,chat_id))
+                c.commit()
+                return True
+            except BaseException:
+                c.rollback()
+                raise
+        async with self._lock:
+            return await asyncio.to_thread(run)
+
     async def init(self) -> None:
         async with self._lock:
             await asyncio.to_thread(self._exec, "PRAGMA journal_mode=WAL;")
@@ -275,6 +337,8 @@ class Db:
                     await asyncio.to_thread(self._exec, _sql)
                 except Exception as _te:
                     logging.warning("schema: %s — %r", _sql.split("(")[0][:60], _te)
+            await asyncio.to_thread(self._exec, "CREATE TABLE IF NOT EXISTS fired_action_claims (rem_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(chat_id,msg_id))")
+            await asyncio.to_thread(self._exec, "CREATE INDEX IF NOT EXISTS idx_fired_claims_rem ON fired_action_claims(rem_id,active)")
             await asyncio.to_thread(self._conn.commit)
 
     async def aclose(self) -> None:
