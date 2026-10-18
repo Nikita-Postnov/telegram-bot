@@ -66,12 +66,3 @@ async def relay(update: Any, context: Any) -> None:
             message.chat_id, message.message_id, chat_id,
         )
 
-
-def register(app: Any) -> None:
-    """Мост получает сообщения до общего барьера прав, не меняя его правил."""
-    from telegram.ext import MessageHandler, filters
-
-    app.add_handler(
-        MessageHandler(filters.Chat(chat_id=[GUEST_CHAT, MAIN_CHAT]), relay),
-        group=-60,
-    )
