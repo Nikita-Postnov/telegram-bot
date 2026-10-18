@@ -95,6 +95,25 @@ def decide(update: Update, bot_data: dict) -> str:
 
 
 async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    # Мост работает внутри основного барьера прав. Посторонние могут
+    # передавать только обычные сообщения через строго заданную пару чатов,
+    # а остальные обработчики NPCore для них остаются недоступны.
+    import topic_bridge
+
+    message = getattr(update, "message", None)
+    chat = getattr(update, "effective_chat", None)
+    chat_id = getattr(chat, "id", None)
+    if chat_id == topic_bridge.GUEST_CHAT or (
+        message is not None
+        and getattr(message, "chat_id", None) == topic_bridge.GUEST_CHAT
+    ):
+        if message is not None:
+            await topic_bridge.relay(update, context)
+        raise ApplicationHandlerStop
+
+    if message is not None:
+        await topic_bridge.relay(update, context)
+
     verdict = decide(update, context.application.bot_data)
     if verdict == "pass":
         return
