@@ -24,6 +24,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 import config
 import shared_core as C
+from topic_bridge_cards import mirror_card
 from config import is_allowed
 
 log = logging.getLogger("shared_addon")
@@ -126,7 +127,9 @@ def _ok(update: Update, context) -> Optional[int]:
 async def _reply(update, context, text, **kwargs):
     """Владельцу — в топик общих списков, участнику — в его текущий чат."""
     if update.effective_user.id == OWNER_ID:
-        return await context.bot.send_message(OWNER_CHAT, text, message_thread_id=OWNER_THREAD, **kwargs)
+        sent = await context.bot.send_message(OWNER_CHAT, text, message_thread_id=OWNER_THREAD, **kwargs)
+        await mirror_card(context.bot, getattr(sent, "message_id", None), text, kwargs.get("reply_markup"))
+        return sent
     return await update.effective_message.reply_text(text, **kwargs)
 
 
@@ -288,12 +291,17 @@ async def _edit(q, text, kb, context):
         message = q.message
         if q.from_user.id == OWNER_ID and (not message or message.chat.id != OWNER_CHAT
                                          or message.message_thread_id != OWNER_THREAD):
-            await context.bot.send_message(OWNER_CHAT, text, message_thread_id=OWNER_THREAD,
-                                           parse_mode="HTML", reply_markup=kb)
+            sent = await context.bot.send_message(OWNER_CHAT, text, message_thread_id=OWNER_THREAD,
+                                                  parse_mode="HTML", reply_markup=kb)
+            await mirror_card(context.bot, getattr(sent, "message_id", None), text, kb)
             if message:
                 await q.edit_message_reply_markup(reply_markup=None)
             return
         await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
+        if (q.from_user.id == OWNER_ID and message
+                and message.chat.id == OWNER_CHAT
+                and message.message_thread_id == OWNER_THREAD):
+            await mirror_card(context.bot, message.message_id, text, kb)
     except Exception as e:
         if "not modified" not in str(e).lower():
             log.warning("shared edit failed: %s", e)
