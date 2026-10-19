@@ -163,6 +163,11 @@ async def poller(app: Application) -> None:
                     # создавался во временном треде business-аккаунта).
                     _thread = r.thread_id if (r.chat_id and r.chat_id < 0) else None
                     try:
+                        #НП: Повторно проверяем срок непосредственно перед Telegram API.
+                        if not await db.is_due_unchanged(
+                            r.id, r.next_run_utc_ts
+                        ):
+                            continue
                         _fid = getattr(r, "attachment_file_id", None)
                         _ftype = getattr(r, "attachment_type", None)
                         if _fid and _ftype == "photo":
