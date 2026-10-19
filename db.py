@@ -215,13 +215,57 @@ class Db:
             return int(cur.rowcount)
 
 
-    async def update_due_if_unchanged(self, rid: int, original_ts: int, next_ts: Optional[int], enabled: int) -> bool:
-        #НП: Планировщик изменяет только то срабатывание, которое он прочитал.
+    async def update_due_if_unchanged(
+        self, rid: int, original_ts: int, next_ts: Optional[int],
+        enabled: int, reset_escalation: bool = False
+    ) -> bool:
+        #НП: Перепланирование и сброс эскалации выполняются атомарно.
         changed = await self._update(
-            "UPDATE reminders SET next_run_utc_ts=COALESCE(?,next_run_utc_ts), enabled=? "
+            "UPDATE reminders SET "
+            "next_run_utc_ts=COALESCE(?,next_run_utc_ts), "
+            "enabled=?, "
+            "escalate_count=CASE WHEN ? THEN 0 ELSE escalate_count END "
             "WHERE id=? AND next_run_utc_ts=? AND enabled=?",
-            (next_ts, enabled, rid, original_ts, ENABLED_ACTIVE))
+            (next_ts, enabled, int(reset_escalation),
+             rid, original_ts, ENABLED_ACTIVE))
         return changed == 1
+
+    async def reset_escalation_if_due_unchanged(
+        self, rid: int, original_ts: int
+    ) -> bool:
+        #НП: Сбрасываем эскалацию только для исходного срабатывания.
+        changed = await self._update(
+            "UPDATE reminders SET escalate_count=0 "
+            "WHERE id=? AND next_run_utc_ts=? AND enabled=?",
+            (rid, original_ts, ENABLED_ACTIVE),
+        )
+        return changed == 1
+
+    async def update_cron_due_and_checklist(
+        self, rid: int, original_ts: int,
+        next_ts: int, old_checklist: str,
+        new_checklist: str
+    ) -> bool:
+        #НП: Расписание и отметки чек-листа обновляются вместе.
+        changed = await self._update(
+            "UPDATE reminders SET next_run_utc_ts=?, checklist=? "
+            "WHERE id=? AND next_run_utc_ts=? "
+            "AND enabled=? AND checklist=?",
+            (next_ts, new_checklist, rid, original_ts,
+             ENABLED_ACTIVE, old_checklist),
+        )
+        return changed == 1
+
+    async def is_due_unchanged(
+        self, rid: int, original_ts: int
+    ) -> bool:
+        #НП: Проверяем актуальность срабатывания перед отправкой.
+        count = await self._fetch_scalar(
+            "SELECT COUNT(*) FROM reminders "
+            "WHERE id=? AND next_run_utc_ts=? AND enabled=?",
+            (rid, original_ts, ENABLED_ACTIVE),
+        )
+        return count == 1
 
     async def bump_due_if_unchanged(self, rid: int, original_ts: int, next_ts: int) -> bool:
         changed = await self._update(
