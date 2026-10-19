@@ -410,19 +410,15 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                     await update.message.reply_text("❌ Время в прошлом. Попробуй ещё раз.")
                     return
             fire_ts = int(dt_local.astimezone(UTC).timestamp())
-            rid = await db.add_once(
-                chat_id=voice_pending["chat_id"],
-                user_id=user_id,
-                thread_id=voice_pending.get("thread_id"),
+            #НП: Показываем черновик вместо немедленного сохранения.
+            from voice_reminder_confirm import show_draft
+            await show_draft(
+                update, context,
                 text=rem_text,
-                next_run_utc_ts=fire_ts,
-                created_at_utc_ts=_now_utc_ts(),
-            )
-            from config import wake_poller
-            await wake_poller(context.application)
-            label = dt_local.strftime("%d.%m.%Y %H:%M")
-            await update.message.reply_text(
-                f"✅ Напоминание #{rid} создано!\n📅 {label} — {rem_text}"
+                fire_ts=fire_ts,
+                chat_id=voice_pending["chat_id"],
+                thread_id=voice_pending.get("thread_id"),
+                tz=tz_key,
             )
         except ValueError as _ve:
             if str(_ve) == "past":

@@ -45,6 +45,64 @@ async def _key():
 
 
 async def handle_suggest(update, context, text):
+    #НП: Голосовую просьбу о напоминании превращаем в карточку.
+    import re
+
+    reminder_request = re.match(
+        r"^\s*(?:напомни(?:\s+мне)?|поставь\s+напоминание|"
+        r"создай\s+напоминание)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    if reminder_request:
+        try:
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            from config import UTC, now_utc_ts
+            from rem_handlers import _ai_parse_reminder
+            from voice_reminder_confirm import show_draft
+
+            user_id = update.effective_user.id
+            if not is_allowed(user_id, context.bot_data):
+                return
+
+            db = context.application.bot_data.get("db")
+            if db is None:
+                await update.message.reply_text("❌ База напоминаний недоступна.")
+                return
+
+            tz_key = await db.get_user_tz(user_id)
+            tz = ZoneInfo(tz_key)
+            dt_local, rem_text = await _ai_parse_reminder(
+                text, tz, ""
+            )
+            fire_ts = int(
+                dt_local.astimezone(UTC).timestamp()
+            )
+
+            if fire_ts <= now_utc_ts() or not rem_text.strip():
+                await update.message.reply_text(
+                    "❌ Не удалось определить будущее время напоминания."
+                )
+                return
+
+            await show_draft(
+                update,
+                context,
+                text=rem_text,
+                fire_ts=fire_ts,
+                chat_id=update.effective_chat.id,
+                thread_id=update.message.message_thread_id,
+                tz=tz_key,
+            )
+        except Exception:
+            log.exception("voice reminder suggestion failed")
+            await update.message.reply_text(
+                "❌ Не удалось подготовить напоминание. Попробуй ещё раз."
+            )
+        return
+
     key = await _key()
     drafts = []
     if key:
