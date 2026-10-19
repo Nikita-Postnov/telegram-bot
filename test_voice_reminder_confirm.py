@@ -107,7 +107,7 @@ def test_create_twice_only_one_database_write():
     ))
 
     token = context.user_data[C.DRAFT_KEY]["token"]
-    db = SimpleNamespace(add_once=AsyncMock(return_value=123))
+    db = SimpleNamespace(add_once_confirmed=AsyncMock(return_value=123))
     context.application.bot_data["db"] = db
 
     q = SimpleNamespace(
@@ -126,7 +126,7 @@ def test_create_twice_only_one_database_write():
         run(C.on_callback(update, context))
         run(C.on_callback(update, context))
 
-    assert db.add_once.await_count == 1
+    assert db.add_once_confirmed.await_count == 1
 
 
 def test_edit_requests_corrected_text():
@@ -164,7 +164,7 @@ def test_old_button_does_not_replace_created_message():
         fire_ts=now + 3600, chat_id=100,
     ))
     token = context.user_data[C.DRAFT_KEY]["token"]
-    db = SimpleNamespace(add_once=AsyncMock(return_value=123))
+    db = SimpleNamespace(add_once_confirmed=AsyncMock(return_value=123))
     context.application.bot_data["db"] = db
 
     q = SimpleNamespace(
@@ -183,7 +183,7 @@ def test_old_button_does_not_replace_created_message():
         run(C.on_callback(update, context))
         run(C.on_callback(update, context))
 
-    assert db.add_once.await_count == 1
+    assert db.add_once_confirmed.await_count == 1
     assert q.edit_message_text.await_count == 1
 
 
@@ -195,7 +195,7 @@ def test_scheduler_failure_does_not_create_duplicate():
         fire_ts=now + 3600, chat_id=100,
     ))
     token = context.user_data[C.DRAFT_KEY]["token"]
-    db = SimpleNamespace(add_once=AsyncMock(return_value=456))
+    db = SimpleNamespace(add_once_confirmed=AsyncMock(return_value=456))
     context.application.bot_data["db"] = db
 
     q = SimpleNamespace(
@@ -217,7 +217,7 @@ def test_scheduler_failure_does_not_create_duplicate():
         run(C.on_callback(update, context))
         run(C.on_callback(update, context))
 
-    assert db.add_once.await_count == 1
+    assert db.add_once_confirmed.await_count == 1
     assert C.DRAFT_KEY not in context.user_data
     assert q.edit_message_text.await_count == 1
 
@@ -245,3 +245,62 @@ def test_edit_from_other_chat_is_ignored():
 
     assert context.user_data[C.DRAFT_KEY]["text"] == "исходный текст"
     other_message.reply_text.assert_not_awaited()
+
+
+def test_npcore4_database_failure():
+    #НП: Ошибка базы не создаёт напоминание и сохраняет черновик.
+    now, update, context, message = fixture()
+    run(C.show_draft(
+        update, context, text="тест",
+        fire_ts=now + 3600, chat_id=100,
+    ))
+    token = context.user_data[C.DRAFT_KEY]["token"]
+    db = SimpleNamespace(
+        add_once_confirmed=AsyncMock(side_effect=RuntimeError("sqlite unavailable"))
+    )
+    context.application.bot_data["db"] = db
+    q = SimpleNamespace(
+        data=f"vrconfirm:create:{token}",
+        from_user=SimpleNamespace(id=1),
+        message=message,
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+    )
+    update.callback_query = q
+
+    with patch.object(C, "is_allowed", return_value=True):
+        run(C.on_callback(update, context))
+
+    assert db.add_once_confirmed.await_count == 1
+    assert context.user_data[C.DRAFT_KEY]["token"] == token
+    assert "Не удалось сохранить" in q.edit_message_text.call_args.args[0]
+
+
+def test_npcore4_expired_callback():
+    #НП: Истёкшая карточка не создаёт запись и удаляет черновик.
+    now, update, context, message = fixture()
+    run(C.show_draft(
+        update, context, text="тест",
+        fire_ts=now + 3600, chat_id=100,
+    ))
+    draft = context.user_data[C.DRAFT_KEY]
+    draft["created_at"] = now - C.TTL - 1
+    token = draft["token"]
+
+    db = SimpleNamespace(add_once_confirmed=AsyncMock(return_value=123))
+    context.application.bot_data["db"] = db
+    q = SimpleNamespace(
+        data=f"vrconfirm:create:{token}",
+        from_user=SimpleNamespace(id=1),
+        message=message,
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+    )
+    update.callback_query = q
+
+    with patch.object(C, "is_allowed", return_value=True):
+        run(C.on_callback(update, context))
+
+    db.add_once_confirmed.assert_not_awaited()
+    assert C.DRAFT_KEY not in context.user_data
+    assert "истёк" in q.edit_message_text.call_args.args[0]
