@@ -56,21 +56,27 @@ async def _try_escalate_recurring(db, r, ts: int) -> bool:
         # Эскалация выключена — счётчик не должен утечь в следующий цикл.
         if (getattr(r, "escalate_count", 0) or 0) > 0:
             try:
-                await db.reset_escalation(r.id)
+                await db.reset_escalation_if_due_unchanged(r.id, r.next_run_utc_ts)
             except Exception:
                 logging.warning("recur escalate: reset failed id=%s", r.id)
         return False
     cnt = getattr(r, "escalate_count", 0) or 0
     if RECUR_ESCALATE_MAX and cnt >= RECUR_ESCALATE_MAX:
         try:
-            await db.reset_escalation(r.id)
+            await db.reset_escalation_if_due_unchanged(r.id, r.next_run_utc_ts)
         except Exception:
             logging.warning("recur escalate: reset failed id=%s", r.id)
         return False
     _next = ts + _ee
-    await db.bump_due_if_unchanged(r.id, r.next_run_utc_ts, int(_next))
-    logging.info("recur escalate | id=%s cnt=%s next=+%ss", r.id, cnt + 1, _ee)
-    return True
+    changed = await db.bump_due_if_unchanged(
+        r.id, r.next_run_utc_ts, int(_next)
+    )
+    if changed:
+        logging.info(
+            "recur escalate | id=%s cnt=%s next=+%ss",
+            r.id, cnt + 1, _ee
+        )
+    return changed
 
 
 def _quiet_silent(user_id) -> bool:
@@ -119,6 +125,11 @@ async def poller(app: Application) -> None:
             if due:
                 now_local = datetime.now(tz=TZ)
                 for r in due:
+                    #НП: Пропускаем срабатывание, изменённое после чтения списка.
+                    if not await db.is_due_unchanged(
+                        r.id, r.next_run_utc_ts
+                    ):
+                        continue
                     # Determine if recurring for snooze keyboard
                     is_recurring = r.kind in (KIND_EVERY, KIND_WEEKDAYS, KIND_WEEKLY, KIND_MONTHLY, KIND_YEARLY, KIND_MULTI_WEEKLY, KIND_CRON)
                     #НП: Старые подтверждения остаются постоянными; новый цикл имеет новый msg_id.
@@ -267,14 +278,11 @@ async def poller(app: Application) -> None:
                             # Сдвиг произойдёт ТОЛЬКО когда пользователь нажмёт "✅ Сделано"
                             # (см. dismiss callback в bot_callbacks.py).
                             far_future = ts + 10 * 365 * 86400
-                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, far_future, enabled=ENABLED_ACTIVE)
-                            # Цикл завершён — счётчик не должен утечь
-                            # в следующий («Повторно (5)» на первом повторе).
-                            if (getattr(r, "escalate_count", 0) or 0) > 0:
-                                try:
-                                    await db.reset_escalation(r.id)
-                                except Exception:
-                                    logging.warning("every: reset escalation failed id=%s", r.id)
+                            #НП: Сдвиг срока и сброс счётчика — одна операция SQLite.
+                            await db.update_due_if_unchanged(
+                                r.id, r.next_run_utc_ts, far_future,
+                                enabled=ENABLED_ACTIVE, reset_escalation=True
+                            )
                         elif r.kind == KIND_WEEKDAYS and r.weekday_time_hhmm is not None:
                             t = parse_hhmm(r.weekday_time_hhmm)
                             nxt = next_weekday_occurrence(now_u, t)
@@ -299,19 +307,44 @@ async def poller(app: Application) -> None:
                             try:
                                 itr = croniter(r.cron_expr, now_u)
                                 nxt = itr.get_next(datetime)
-                                await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
-                                if getattr(r, "checklist", None):  # reset checklist on cron
-                                    try:
-                                        import json as _rj
-                                        _its = _rj.loads(r.checklist)
-                                        for _it in _its:
-                                            _it["d"] = False
-                                        await db.update_checklist(r.id, _rj.dumps(_its, ensure_ascii=False))
-                                    except Exception:
-                                        pass
+                                next_ts = int(nxt.astimezone(UTC).timestamp())
+
+                                #НП: Проверяем формат чек-листа перед обновлением.
+                                checklist = getattr(r, "checklist", None)
+                                if checklist:
+                                    import json as _rj
+                                    parsed = _rj.loads(checklist)
+                                    if isinstance(parsed, list):
+                                        items = [
+                                            dict(item, d=False)
+                                            for item in parsed
+                                        ]
+                                        await db.update_cron_due_and_checklist(
+                                            r.id,
+                                            r.next_run_utc_ts,
+                                            next_ts,
+                                            checklist,
+                                            _rj.dumps(items, ensure_ascii=False),
+                                        )
+                                    else:
+                                        await db.update_due_if_unchanged(
+                                            r.id, r.next_run_utc_ts,
+                                            next_ts, enabled=ENABLED_ACTIVE
+                                        )
+                                else:
+                                    await db.update_due_if_unchanged(
+                                        r.id, r.next_run_utc_ts,
+                                        next_ts, enabled=ENABLED_ACTIVE
+                                    )
                             except Exception as e:
-                                logging.exception("cron reschedule error | id=%s expr=%r err=%r", r.id, r.cron_expr, e)
-                                await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, None, enabled=ENABLED_DISABLED)
+                                logging.exception(
+                                    "cron reschedule error | id=%s expr=%r err=%r",
+                                    r.id, r.cron_expr, e
+                                )
+                                await db.update_due_if_unchanged(
+                                    r.id, r.next_run_utc_ts,
+                                    None, enabled=ENABLED_DISABLED
+                                )
                         else:
                             await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, None, enabled=ENABLED_DISABLED)
                     except Exception as e:
