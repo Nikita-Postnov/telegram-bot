@@ -980,6 +980,10 @@ class BotEnv:
 
     def __init__(self, root, big=False):
         import pytest
+        #НП: Сохраняем исходный объект кеша маршрутов до песочницы.
+        import route_addon
+        self._route_module = route_addon
+        self._route_aliases_before = route_addon._aliases_cache
         self.mp = pytest.MonkeyPatch()
         self.sb = Sandbox(self.mp, root).install().seed()
         if big:
@@ -1005,8 +1009,12 @@ class BotEnv:
         try:
             self.loop.close()
         finally:
-            self.mp.undo()
-            self.sb._restore_new_modules()
+            try:
+                self.mp.undo()
+            finally:
+                #НП: Возвращаем исходный объект, сохраняя идентичность кеша.
+                self._route_module._aliases_cache = self._route_aliases_before
+                self.sb._restore_new_modules()
 
     def run_update(self, upd, timeout=10):
         self.fb.sent.clear()
