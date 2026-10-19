@@ -645,7 +645,10 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         # === Suggest-режим: AI-черновики команд для копирования (до автоисполнения) ===
         try:
             from voice_suggest import voice_mode, handle_suggest
-            if voice_mode(context) == "suggest":
+            if (
+                voice_mode(context) == "suggest"
+                and not context.user_data.get("quick_voice_pending")
+            ):
                 await handle_suggest(update, context, text)
                 log.info("voice: suggest mode, drafts shown, exit")
                 return
@@ -707,22 +710,16 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 from datetime import timezone
                 fire_ts = int(dt_local.astimezone(timezone.utc).timestamp())
                 from time import time as _now
-                rid = await db.add_once(
-                    chat_id=voice_pending["chat_id"],
-                    user_id=user_id,
-                    thread_id=voice_pending.get("thread_id"),
-                    text=rem_text,
-                    next_run_utc_ts=fire_ts,
-                    created_at_utc_ts=int(_now()),
-                )
-                from config import wake_poller
-                await wake_poller(context.application)
+                #НП: Сначала показываем подтверждение, затем сохраняем.
+                from voice_reminder_confirm import show_draft
                 context.user_data.pop("quick_voice_pending", None)
-                label = dt_local.strftime("%d.%m.%Y %H:%M")
-                msg = await _safe_send_or_edit(
-                    message, msg,
-                    f"🎤 <b>Распознано:</b> {_safe_html(text)}\n\n✅ Напоминание #{rid}\n📅 {label} — {_safe_html(rem_text)}",
-                    parse_mode=ParseMode.HTML,
+                await show_draft(
+                    update, context,
+                    text=rem_text,
+                    fire_ts=fire_ts,
+                    chat_id=voice_pending["chat_id"],
+                    thread_id=voice_pending.get("thread_id"),
+                    tz=tz_key,
                 )
                 return
             except Exception as e:

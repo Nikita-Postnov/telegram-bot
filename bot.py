@@ -500,7 +500,10 @@ def build_app(token: str) -> Application:
         .build()
     )
     import access_gate
-    access_gate.register(app)   # группа -50: посторонних и служебное — до всех обработчиков
+    access_gate.register(app)
+    #НП: Регистрация подтверждения голосовых напоминаний.
+    import voice_reminder_confirm
+    voice_reminder_confirm.setup(app)   # группа -50: посторонних и служебное — до всех обработчиков
     app.add_handler(TypeHandler(Update, _capture_chat), group=-2)
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(CommandHandler("help", cmd_help))
