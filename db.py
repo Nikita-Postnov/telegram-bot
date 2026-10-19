@@ -383,6 +383,25 @@ class Db:
                     logging.warning("schema: %s — %r", _sql.split("(")[0][:60], _te)
             await asyncio.to_thread(self._exec, "CREATE TABLE IF NOT EXISTS fired_action_claims (rem_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(chat_id,msg_id))")
             await asyncio.to_thread(self._exec, "CREATE INDEX IF NOT EXISTS idx_fired_claims_rem ON fired_action_claims(rem_id,active)")
+            #НП: Ключ подтверждения хранится постоянно и защищает от повторной записи.
+            await asyncio.to_thread(
+                self._exec,
+                "CREATE TABLE IF NOT EXISTS voice_reminder_confirmations "
+                "(user_id INTEGER NOT NULL, token TEXT NOT NULL, "
+                "reminder_id INTEGER NOT NULL, "
+                "PRIMARY KEY(user_id, token))",
+            )
+            #НП: Черновики голосовых напоминаний переживают перезапуск бота.
+            await asyncio.to_thread(
+                self._exec,
+                "CREATE TABLE IF NOT EXISTS voice_reminder_drafts "
+                "(user_id INTEGER NOT NULL, token TEXT NOT NULL, "
+                "chat_id INTEGER NOT NULL, thread_id INTEGER, "
+                "text TEXT NOT NULL, fire_ts INTEGER NOT NULL, "
+                "tz TEXT NOT NULL, created_at INTEGER NOT NULL, "
+                "editing INTEGER NOT NULL DEFAULT 0, "
+                "PRIMARY KEY(user_id, token))",
+            )
             await asyncio.to_thread(self._conn.commit)
 
     async def aclose(self) -> None:
@@ -630,6 +649,131 @@ class Db:
             next_run_utc_ts, created_at_utc_ts, source, vk_pid,
             attachment_file_id, attachment_type,
         ))
+
+    async def save_voice_draft(self, user_id: int, draft: dict) -> None:
+        #НП: Замена состояния редактирования и запись новой карточки атомарны.
+        def save():
+            connection = self._conn
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                connection.execute(
+                    "INSERT INTO voice_reminder_drafts "
+                    "(user_id, token, chat_id, thread_id, text, "
+                    "fire_ts, tz, created_at, editing) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    (
+                        user_id, draft["token"], draft["chat_id"],
+                        draft["thread_id"], draft["text"],
+                        draft["fire_ts"], draft["tz"], draft["created_at"],
+                    ),
+                )
+                connection.execute(
+                    "UPDATE voice_reminder_drafts SET editing=0 "
+                    "WHERE user_id=? AND chat_id=? AND token<>?",
+                    (user_id, draft["chat_id"], draft["token"]),
+                )
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+
+        async with self._lock:
+            await asyncio.to_thread(save)
+
+    async def get_voice_draft(self, user_id: int, token: str):
+        #НП: Получаем карточку из постоянного хранилища.
+        async with self._lock:
+            row = await asyncio.to_thread(
+                self._exec_fetchone,
+                "SELECT * FROM voice_reminder_drafts "
+                "WHERE user_id=? AND token=?",
+                (user_id, token),
+            )
+        return dict(row) if row else None
+
+    async def get_editing_voice_draft(
+        self, user_id: int, chat_id: int,
+    ):
+        #НП: Восстанавливаем редактируемый черновик после перезапуска.
+        async with self._lock:
+            row = await asyncio.to_thread(
+                self._exec_fetchone,
+                "SELECT * FROM voice_reminder_drafts "
+                "WHERE user_id=? AND chat_id=? AND editing=1 "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (user_id, chat_id),
+            )
+        return dict(row) if row else None
+
+    async def delete_voice_draft(self, user_id: int, token: str) -> None:
+        #НП: Удаляем только указанную карточку пользователя.
+        async with self._lock:
+            await asyncio.to_thread(
+                self._exec_commit,
+                "DELETE FROM voice_reminder_drafts "
+                "WHERE user_id=? AND token=?",
+                (user_id, token),
+            )
+
+    async def set_voice_draft_editing(
+        self, user_id: int, token: str, editing: bool,
+    ) -> None:
+        #НП: Состояние редактирования тоже сохраняется после перезапуска.
+        async with self._lock:
+            await asyncio.to_thread(
+                self._exec_commit,
+                "UPDATE voice_reminder_drafts SET editing=? "
+                "WHERE user_id=? AND token=?",
+                (int(editing), user_id, token),
+            )
+
+    async def add_once_confirmed(
+        self, *, token: str, chat_id: int, user_id: int,
+        thread_id: Optional[int], text: str,
+        next_run_utc_ts: int, created_at_utc_ts: int,
+    ) -> int:
+        #НП: Напоминание и ключ подтверждения записываются одной транзакцией.
+        if not token or len(token) > 128:
+            raise ValueError("Некорректный токен подтверждения")
+
+        def save():
+            connection = self._conn
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT reminder_id FROM voice_reminder_confirmations "
+                    "WHERE user_id=? AND token=?",
+                    (user_id, token),
+                ).fetchone()
+
+                if row is not None:
+                    result = int(row[0])
+                else:
+                    vk_pid = self._vk_peer_id_default(user_id)
+                    cursor = connection.execute(
+                        self._INSERT_SQL,
+                        (
+                            chat_id, user_id, thread_id, text,
+                            KIND_ONCE, None, None,
+                            next_run_utc_ts, created_at_utc_ts,
+                            "tg", vk_pid, None, None,
+                        ),
+                    )
+                    result = int(cursor.lastrowid)
+                    connection.execute(
+                        "INSERT INTO voice_reminder_confirmations "
+                        "(user_id, token, reminder_id) VALUES (?, ?, ?)",
+                        (user_id, token, result),
+                    )
+
+                connection.commit()
+                return result
+            except BaseException:
+                connection.rollback()
+                raise
+
+        async with self._lock:
+            return await asyncio.to_thread(save)
 
     async def add_geo(
         self, chat_id: int, user_id: int, thread_id: Optional[int],

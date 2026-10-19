@@ -653,7 +653,13 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 log.info("voice: suggest mode, drafts shown, exit")
                 return
         except Exception as _e:
-            log.exception("voice suggest failed, fallback to auto: %s", _e)
+            #НП: Ошибка режима черновиков не запускает автоматическое исполнение.
+            log.exception("voice suggest failed: %s", _e)
+            await _safe_send_or_edit(
+                message, msg,
+                "❌ Не удалось обработать голосовую команду. Попробуй ещё раз.",
+            )
+            return
 
         # === Голосовой реплай на напоминание (до макросов) ===
         try:
@@ -723,8 +729,14 @@ async def on_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 )
                 return
             except Exception as e:
+                #НП: Ошибка голосового напоминания завершает маршрут без запуска других команд.
                 log.exception("voice quick_pending error: %r", e)
                 context.user_data.pop("quick_voice_pending", None)
+                await _safe_send_or_edit(
+                    message, msg,
+                    "❌ Не удалось подготовить напоминание. Попробуй ещё раз.",
+                )
+                return
         # Voice pending для /order — добавить позицию
         if context.user_data.get("pending_order"):
             try:

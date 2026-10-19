@@ -71,6 +71,12 @@ async def show_draft(
         "created_at": now_utc_ts(),
     }
 
+    #НП: Сохраняем черновик до отправки карточки пользователю.
+    db = context.application.bot_data.get("db")
+    user = getattr(update, "effective_user", None)
+    if db is not None and user is not None:
+        await db.save_voice_draft(user.id, draft)
+
     context.user_data[DRAFT_KEY] = draft
     context.user_data.pop(EDIT_KEY, None)
 
@@ -97,24 +103,57 @@ async def on_callback(update, context):
         return
 
     action, token = parts[1], parts[2]
+    db = context.application.bot_data.get("db")
     draft = context.user_data.get(DRAFT_KEY)
+
+    #НП: После перезапуска восстанавливаем карточку по токену.
+    if not draft or draft.get("token") != token:
+        if db is not None and hasattr(db, "get_voice_draft"):
+            draft = await db.get_voice_draft(user_id, token)
+            if draft is not None:
+                context.user_data[DRAFT_KEY] = draft
+
+    #НП: SQLite определяет действительность карточки даже при старом user_data.
+    if db is not None and hasattr(db, "get_voice_draft"):
+        saved = await db.get_voice_draft(user_id, token)
+        if saved is None:
+            if draft and draft.get("token") == token:
+                context.user_data.pop(DRAFT_KEY, None)
+                context.user_data.pop(EDIT_KEY, None)
+            return
+        draft = saved
+        context.user_data[DRAFT_KEY] = saved
 
     if (
         not draft
         or draft.get("token") != token
-        or now_utc_ts() - draft["created_at"] > TTL
         or q.message.chat.id != draft["chat_id"]
     ):
         #НП: Уже обработанную карточку оставляем без изменений.
         return
 
+    if now_utc_ts() - draft["created_at"] > TTL:
+        #НП: Истёкший черновик больше нельзя подтвердить.
+        context.user_data.pop(DRAFT_KEY, None)
+        context.user_data.pop(EDIT_KEY, None)
+        if db is not None and hasattr(db, "delete_voice_draft"):
+            await db.delete_voice_draft(user_id, token)
+        await q.edit_message_text(
+            "⌛ Срок действия черновика истёк. Отправь напоминание заново."
+        )
+        return
+
     if action == "cancel":
         context.user_data.pop(DRAFT_KEY, None)
         context.user_data.pop(EDIT_KEY, None)
+        if db is not None and hasattr(db, "delete_voice_draft"):
+            await db.delete_voice_draft(user_id, token)
         await q.edit_message_text("❌ Создание отменено.")
         return
 
     if action == "edit":
+        if db is not None and hasattr(db, "set_voice_draft_editing"):
+            await db.set_voice_draft_editing(user_id, token, True)
         context.user_data[EDIT_KEY] = token
         await q.edit_message_text(
             "✏️ Отправь исправленное напоминание целиком.\n"
@@ -138,7 +177,9 @@ async def on_callback(update, context):
     db = context.application.bot_data["db"]
 
     try:
-        rid = await db.add_once(
+        #НП: Токен карточки гарантирует одну запись при повторном подтверждении.
+        rid = await db.add_once_confirmed(
+            token=token,
             chat_id=draft["chat_id"],
             user_id=user_id,
             thread_id=draft["thread_id"],
@@ -147,9 +188,32 @@ async def on_callback(update, context):
             created_at_utc_ts=now_utc_ts(),
         )
     except Exception:
-        #НП: При ошибке базы сохраняем возможность повторить.
-        context.user_data[DRAFT_KEY] = draft
-        raise
+        #НП: При ошибке базы сохраняем черновик для повторной попытки.
+        import logging
+        logging.getLogger(__name__).exception(
+            "Не удалось сохранить голосовое напоминание"
+        )
+        if context.user_data.get(DRAFT_KEY) is None:
+            context.user_data[DRAFT_KEY] = draft
+        #НП: Сохраняем исходный токен и возвращаем кнопку повторного подтверждения.
+        await q.edit_message_text(
+            "❌ Не удалось сохранить напоминание. "
+            "Попробуй подтвердить эту карточку ещё раз.\\n\\n"
+            + _render(draft),
+            parse_mode="HTML",
+            reply_markup=_keyboard(token),
+        )
+        return
+
+    #НП: Удаляем завершённый черновик после успешной записи.
+    if db is not None and hasattr(db, "delete_voice_draft"):
+        try:
+            await db.delete_voice_draft(user_id, token)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "Не удалось удалить завершённый черновик"
+            )
 
     try:
         await wake_poller(context.application)
@@ -172,12 +236,33 @@ async def on_callback(update, context):
 
 
 async def on_edit_text(update, context):
-    token = context.user_data.get(EDIT_KEY)
-    if not token or update.message is None:
+    if update.message is None:
         return
 
+    db = context.application.bot_data.get("db")
+    user = getattr(update, "effective_user", None)
+    chat = getattr(update, "effective_chat", None)
+    token = context.user_data.get(EDIT_KEY)
     draft = context.user_data.get(DRAFT_KEY)
-    if not draft or draft["token"] != token:
+
+    #НП: Восстанавливаем редактирование из SQLite после перезапуска.
+    if (
+        user is not None and chat is not None
+        and (not token or not draft or draft.get("token") != token)
+        and db is not None
+        and hasattr(db, "get_editing_voice_draft")
+    ):
+        saved = await db.get_editing_voice_draft(user.id, chat.id)
+        if saved is not None:
+            token = saved["token"]
+            draft = saved
+            context.user_data[DRAFT_KEY] = draft
+            context.user_data[EDIT_KEY] = token
+
+    if not token:
+        return
+
+    if not draft or draft.get("token") != token:
         context.user_data.pop(EDIT_KEY, None)
         return
 
@@ -186,6 +271,8 @@ async def on_edit_text(update, context):
     if now_utc_ts() - draft["created_at"] > TTL:
         context.user_data.pop(EDIT_KEY, None)
         context.user_data.pop(DRAFT_KEY, None)
+        if db is not None and hasattr(db, "delete_voice_draft"):
+            await db.delete_voice_draft(update.effective_user.id, token)
         await update.message.reply_text(
             "⌛ Срок действия черновика истёк."
         )
@@ -217,6 +304,9 @@ async def on_edit_text(update, context):
             thread_id=draft["thread_id"],
             tz=draft["tz"],
         )
+        #НП: Старая карточка теряет силу после создания исправленной.
+        if db is not None and hasattr(db, "delete_voice_draft"):
+            await db.delete_voice_draft(update.effective_user.id, token)
 
     except ApplicationHandlerStop:
         raise

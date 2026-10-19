@@ -425,10 +425,16 @@ async def on_quick_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 await update.message.reply_text("❌ Время в прошлом. Попробуй ещё раз.")
             else:
                 log.exception("quick voice parse error: %r", _ve)
-                await update.message.reply_text(f"❌ Ошибка: {_ve}")
+                #НП: Не раскрываем пользователю технические сообщения исключений.
+                await update.message.reply_text(
+                    "❌ Не удалось разобрать напоминание. Попробуй ещё раз."
+                )
         except Exception as e:
             log.exception("quick voice parse error: %r", e)
-            await update.message.reply_text(f"❌ Ошибка: {e}")
+            #НП: При сбое ИИ показываем понятное сообщение вместо деталей исключения.
+            await update.message.reply_text(
+                "❌ Не удалось подготовить напоминание. Попробуй ещё раз."
+            )
         raise ApplicationHandlerStop
     custom_pending = context.user_data.get("quick_custom_pending")
     if custom_pending:
