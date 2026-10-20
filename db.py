@@ -215,6 +215,370 @@ class Db:
             return int(cur.rowcount)
 
 
+    async def get_unfinished_sent_deliveries(
+        self, limit: int = 20
+    ) -> list[dict]:
+        #НП: Находим подтверждённые обычные доставки без нового расписания.
+        #НП: Повторное сообщение Telegram для этих записей запрещено.
+        if not 1 <= limit <= 100:
+            raise ValueError("Invalid delivery reconciliation limit")
+        async with self._lock:
+            def read():
+                rows = self._conn.execute(
+                    "SELECT a.id, a.reminder_id, a.scheduled_ts "
+                    "FROM reminder_delivery_attempts AS a "
+                    "JOIN reminders AS r ON r.id=a.reminder_id "
+                    "WHERE a.state='sent' "
+                    "AND r.enabled=? "
+                    "AND r.next_run_utc_ts=a.scheduled_ts "
+                    "ORDER BY a.id LIMIT ?",
+                    (ENABLED_ACTIVE, limit),
+                ).fetchall()
+                return [dict(row) for row in rows]
+            return await asyncio.to_thread(read)
+
+    async def get_unfinished_sent_recoveries(
+        self, limit: int = 20
+    ) -> list[dict]:
+        #НП: Находим отправленные повторы с незавершённым расписанием.
+        #НП: Чтение не создаёт повторных сообщений Telegram.
+        if not 1 <= limit <= 100:
+            raise ValueError("Invalid recovery reconciliation limit")
+        async with self._lock:
+            def read():
+                rows = self._conn.execute(
+                    "SELECT q.id, q.reminder_id, q.scheduled_ts, "
+                    "q.user_id, r.chat_id "
+                    "FROM reminder_delivery_recovery AS q "
+                    "JOIN reminders AS r ON r.id=q.reminder_id "
+                    "WHERE q.state='sent' "
+                    "AND r.user_id=q.user_id "
+                    "AND r.enabled=? "
+                    "AND r.next_run_utc_ts=q.scheduled_ts "
+                    "ORDER BY q.id LIMIT ?",
+                    (ENABLED_ACTIVE, limit),
+                ).fetchall()
+                return [dict(row) for row in rows]
+            return await asyncio.to_thread(read)
+
+    async def get_pending_delivery_recoveries(
+        self, limit: int = 20
+    ) -> list[dict]:
+        #НП: Выбираем только актуальные запросы на повторную доставку.
+        #НП: Получение очереди не меняет состояние базы.
+        if not 1 <= limit <= 100:
+            raise ValueError("Invalid recovery queue limit")
+        async with self._lock:
+            def read():
+                rows = self._conn.execute(
+                    "SELECT q.id, q.reminder_id, q.scheduled_ts, "
+                    "q.user_id, r.chat_id "
+                    "FROM reminder_delivery_recovery AS q "
+                    "JOIN reminders AS r ON r.id=q.reminder_id "
+                    "WHERE q.state='pending' "
+                    "AND r.user_id=q.user_id "
+                    "AND r.enabled=? "
+                    "AND r.next_run_utc_ts=q.scheduled_ts "
+                    "ORDER BY q.created_ts, q.id LIMIT ?",
+                    (ENABLED_ACTIVE, limit),
+                ).fetchall()
+                return [dict(row) for row in rows]
+            return await asyncio.to_thread(read)
+
+    async def record_sent_recovery(
+        self, recovery_id: int, chat_id: int,
+        message_id: int, completed_ts: int
+    ) -> bool:
+        #НП: Фиксируем успешный повтор и сообщение одной транзакцией.
+        #НП: Исходное расписание и журнал попыток не изменяем.
+        async with self._lock:
+            def run():
+                try:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    row = self._conn.execute(
+                        "SELECT reminder_id FROM reminder_delivery_recovery "
+                        "WHERE id=? AND state='sending'",
+                        (recovery_id,),
+                    ).fetchone()
+                    if row is None:
+                        self._conn.rollback()
+                        return False
+                    reminder_id = int(row[0])
+                    cur = self._conn.execute(
+                        "UPDATE reminder_delivery_recovery "
+                        "SET state='sent', completed_ts=?, "
+                        "telegram_message_id=?, error_type=NULL "
+                        "WHERE id=? AND state='sending'",
+                        (completed_ts, message_id, recovery_id),
+                    )
+                    if cur.rowcount != 1:
+                        self._conn.rollback()
+                        return False
+                    self._conn.execute(
+                        "INSERT INTO rem_msgs(rem_id,chat_id,msg_id,ts) "
+                        "VALUES(?,?,?,?)",
+                        (reminder_id, chat_id, message_id, completed_ts),
+                    )
+                    self._conn.commit()
+                    return True
+                except BaseException:
+                    self._conn.rollback()
+                    raise
+            return await asyncio.to_thread(run)
+
+    async def mark_uncertain_recovery(
+        self, recovery_id: int, completed_ts: int,
+        error_type: str, telegram_message_id=None
+    ) -> bool:
+        #НП: После ошибки запрещаем автоматическую повторную отправку.
+        return bool(await self._update(
+            "UPDATE reminder_delivery_recovery "
+            "SET state='uncertain', completed_ts=?, "
+            "error_type=?, telegram_message_id=? "
+            "WHERE id=? AND state='sending'",
+            (
+                completed_ts, error_type,
+                telegram_message_id, recovery_id,
+            ),
+        ))
+
+    async def claim_delivery_recovery(
+        self, recovery_id: int
+    ) -> bool:
+        #НП: Только один исполнитель получает право на повторную отправку.
+        #НП: После перехода в sending автоматический повтор запрещён.
+        async with self._lock:
+            def run():
+                try:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    cur = self._conn.execute(
+                        "UPDATE reminder_delivery_recovery "
+                        "SET state='sending' "
+                        "WHERE id=? AND state='pending' "
+                        "AND EXISTS ("
+                        "SELECT 1 FROM reminders AS r "
+                        "WHERE r.id=reminder_delivery_recovery.reminder_id "
+                        "AND r.user_id=reminder_delivery_recovery.user_id "
+                        "AND r.enabled=? "
+                        "AND r.next_run_utc_ts="
+                        "reminder_delivery_recovery.scheduled_ts"
+                        ")",
+                        (recovery_id, ENABLED_ACTIVE),
+                    )
+                    claimed = cur.rowcount == 1
+                    self._conn.commit()
+                    return claimed
+                except BaseException:
+                    self._conn.rollback()
+                    raise
+            return await asyncio.to_thread(run)
+
+    async def request_delivery_recovery(
+        self, user_id: int, reminder_id: int,
+        scheduled_ts: int, created_ts: int
+    ) -> bool:
+        #НП: Запрос на повтор создаём атомарно и только для своего напоминания.
+        #НП: Повтор не меняет исходный срок и допускается один раз.
+        async with self._lock:
+            def run():
+                try:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    cur = self._conn.execute(
+                        "INSERT OR IGNORE INTO reminder_delivery_recovery "
+                        "(reminder_id, scheduled_ts, user_id, state, created_ts) "
+                        "SELECT r.id, a.scheduled_ts, r.user_id, 'pending', ? "
+                        "FROM reminders AS r "
+                        "JOIN reminder_delivery_attempts AS a "
+                        "ON a.reminder_id=r.id "
+                        "WHERE r.id=? AND r.user_id=? "
+                        "AND r.enabled=? "
+                        "AND r.next_run_utc_ts=? "
+                        "AND a.scheduled_ts=? "
+                        "AND a.state IN ('sending','uncertain','failed')",
+                        (
+                            created_ts, reminder_id, user_id,
+                            ENABLED_ACTIVE, scheduled_ts, scheduled_ts,
+                        ),
+                    )
+                    inserted = cur.rowcount == 1
+                    self._conn.commit()
+                    return inserted
+                except BaseException:
+                    self._conn.rollback()
+                    raise
+            return await asyncio.to_thread(run)
+
+    async def count_pending_delivery_recoveries(
+        self, user_id: int
+    ) -> int:
+        #НП: Считаем ожидающие отправки повторы только пользователя.
+        async with self._lock:
+            def read():
+                row = self._conn.execute(
+                    "SELECT COUNT(*) "
+                    "FROM reminder_delivery_recovery AS q "
+                    "JOIN reminders AS r ON r.id=q.reminder_id "
+                    "WHERE q.user_id=? AND r.user_id=q.user_id "
+                    "AND r.enabled=? "
+                    "AND r.next_run_utc_ts=q.scheduled_ts "
+                    "AND q.state='pending'",
+                    (user_id, ENABLED_ACTIVE),
+                ).fetchone()
+                return int(row[0])
+            return await asyncio.to_thread(read)
+
+    async def count_uncertain_delivery_recoveries(
+        self, user_id: int
+    ) -> int:
+        #НП: Показываем неопределённые повторы без права на автоповтор.
+        async with self._lock:
+            def read():
+                row = self._conn.execute(
+                    "SELECT COUNT(*) "
+                    "FROM reminder_delivery_recovery AS q "
+                    "JOIN reminders AS r ON r.id=q.reminder_id "
+                    "WHERE q.user_id=? AND r.user_id=q.user_id "
+                    "AND r.enabled=? "
+                    "AND r.next_run_utc_ts=q.scheduled_ts "
+                    "AND q.state='uncertain'",
+                    (user_id, ENABLED_ACTIVE),
+                ).fetchone()
+                return int(row[0])
+            return await asyncio.to_thread(read)
+
+    async def count_delivery_issues(self, user_id: int) -> int:
+        #НП: Считаем только актуальные проблемы доставки пользователя.
+        #НП: Архивные попытки сохраняются в журнале, но не в счётчике.
+        async with self._lock:
+            def read():
+                row = self._conn.execute(
+                    "SELECT COUNT(*) "
+                    "FROM reminder_delivery_attempts AS a "
+                    "JOIN reminders AS r ON r.id=a.reminder_id "
+                    "WHERE r.user_id=? "
+                    "AND r.enabled=1 "
+                    "AND r.next_run_utc_ts=a.scheduled_ts "
+                                        "AND NOT EXISTS ("
+                    "SELECT 1 FROM reminder_delivery_recovery AS q "
+                    "WHERE q.reminder_id=a.reminder_id "
+                    "AND q.scheduled_ts=a.scheduled_ts "
+                    ") "
+                    "AND a.state IN ('sending','uncertain','failed')",
+                    (user_id,),
+                ).fetchone()
+                return int(row[0])
+            return await asyncio.to_thread(read)
+
+    async def get_delivery_issues(
+        self, user_id: int, limit: int = 50
+    ) -> list[dict]:
+        #НП: Показываем пользователю только его проблемные доставки.
+        #НП: Запрос не меняет состояние напоминаний и журнала.
+        if limit < 1 or limit > 100:
+            raise ValueError("Invalid delivery issue limit")
+        async with self._lock:
+            def read():
+                rows = self._conn.execute(
+                    "SELECT a.id, a.reminder_id, a.scheduled_ts, "
+                    "a.state, a.created_ts, a.completed_ts, "
+                    "a.telegram_message_id, a.error_type "
+                    "FROM reminder_delivery_attempts AS a "
+                    "JOIN reminders AS r ON r.id=a.reminder_id "
+                    "WHERE r.user_id=? "
+                    "AND r.enabled=1 "
+                    "AND r.next_run_utc_ts=a.scheduled_ts "
+                                        "AND NOT EXISTS ("
+                    "SELECT 1 FROM reminder_delivery_recovery AS q "
+                    "WHERE q.reminder_id=a.reminder_id "
+                    "AND q.scheduled_ts=a.scheduled_ts "
+                    ") "
+                    "AND a.state IN ('sending','uncertain','failed') "
+                    "ORDER BY a.created_ts DESC, a.id DESC LIMIT ?",
+                    (user_id, limit),
+                ).fetchall()
+                return [dict(row) for row in rows]
+            return await asyncio.to_thread(read)
+
+    async def begin_delivery_attempt(
+        self, reminder_id: int, scheduled_ts: int, created_ts: int
+    ) -> bool:
+        #НП: Регистрируем срабатывание только при актуальном расписании.
+        #НП: Повторная регистрация не разрешает вторую отправку.
+        async with self._lock:
+            def run():
+                cur = self._conn.execute(
+                    "INSERT OR IGNORE INTO reminder_delivery_attempts "
+                    "(reminder_id, scheduled_ts, state, created_ts) "
+                    "SELECT id, next_run_utc_ts, 'sending', ? "
+                    "FROM reminders "
+                    "WHERE id=? AND next_run_utc_ts=? AND enabled=?",
+                    (created_ts, reminder_id, scheduled_ts, ENABLED_ACTIVE),
+                )
+                self._conn.commit()
+                return cur.rowcount == 1
+            return await asyncio.to_thread(run)
+
+    async def record_sent_delivery(
+        self, reminder_id: int, scheduled_ts: int,
+        chat_id: int, message_id: int, completed_ts: int
+    ) -> bool:
+        #НП: Подтверждение доставки и идентификатор сообщения сохраняем вместе.
+        #НП: Если запись не удалась, откатываем обе операции.
+        async with self._lock:
+            def run():
+                try:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    cur = self._conn.execute(
+                        "UPDATE reminder_delivery_attempts "
+                        "SET state='sent', completed_ts=?, "
+                        "telegram_message_id=?, error_type=NULL "
+                        "WHERE reminder_id=? AND scheduled_ts=? "
+                        "AND state='sending'",
+                        (
+                            completed_ts, message_id,
+                            reminder_id, scheduled_ts,
+                        ),
+                    )
+                    if cur.rowcount != 1:
+                        self._conn.rollback()
+                        return False
+
+                    self._conn.execute(
+                        "INSERT INTO rem_msgs(rem_id,chat_id,msg_id,ts) "
+                        "VALUES(?,?,?,?)",
+                        (
+                            reminder_id, chat_id,
+                            message_id, completed_ts,
+                        ),
+                    )
+                    self._conn.commit()
+                    return True
+                except BaseException:
+                    self._conn.rollback()
+                    raise
+
+            return await asyncio.to_thread(run)
+
+    async def finish_delivery_attempt(
+        self, reminder_id: int, scheduled_ts: int,
+        state: str, completed_ts: int,
+        telegram_message_id=None, error_type=None
+    ) -> bool:
+        #НП: Завершаем только ранее зарегистрированную попытку.
+        if state not in ("sent", "failed", "uncertain"):
+            raise ValueError("Invalid delivery state")
+        changed = await self._update(
+            "UPDATE reminder_delivery_attempts "
+            "SET state=?, completed_ts=?, telegram_message_id=?, "
+            "error_type=? "
+            "WHERE reminder_id=? AND scheduled_ts=? AND state='sending'",
+            (
+                state, completed_ts, telegram_message_id,
+                error_type, reminder_id, scheduled_ts,
+            ),
+        )
+        return changed == 1
+
     async def update_due_if_unchanged(
         self, rid: int, original_ts: int, next_ts: Optional[int],
         enabled: int, reset_escalation: bool = False
@@ -402,6 +766,57 @@ class Db:
                 "editing INTEGER NOT NULL DEFAULT 0, "
                 "PRIMARY KEY(user_id, token))",
             )
+            #НП: Журнал доставки хранится отдельно от существующих напоминаний.
+            #НП: Создание таблицы не изменяет пользовательские данные.
+            await asyncio.to_thread(
+                self._exec,
+                """
+                CREATE TABLE IF NOT EXISTS reminder_delivery_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    reminder_id INTEGER NOT NULL,
+                    scheduled_ts INTEGER NOT NULL,
+                    state TEXT NOT NULL
+                        CHECK(state IN (
+                            'sending',
+                            'sent',
+                            'failed',
+                            'uncertain'
+                        )),
+                    created_ts INTEGER NOT NULL,
+                    completed_ts INTEGER,
+                    telegram_message_id INTEGER,
+                    error_type TEXT,
+                    UNIQUE(reminder_id, scheduled_ts)
+                )
+                """,
+            )
+            await asyncio.to_thread(
+                self._exec,
+                "CREATE INDEX IF NOT EXISTS idx_delivery_attempts_reminder "
+                "ON reminder_delivery_attempts(reminder_id, scheduled_ts)",
+            )
+            #НП: Разрешённые повторы храним отдельно от исходных срабатываний.
+            #НП: Исходное расписание и историю доставки не изменяем.
+            await asyncio.to_thread(
+                self._exec,
+                """
+                CREATE TABLE IF NOT EXISTS reminder_delivery_recovery (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    reminder_id INTEGER NOT NULL,
+                    scheduled_ts INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    state TEXT NOT NULL
+                        CHECK(state IN (
+                            'pending', 'sending', 'sent', 'uncertain'
+                        )),
+                    created_ts INTEGER NOT NULL,
+                    completed_ts INTEGER,
+                    telegram_message_id INTEGER,
+                    error_type TEXT,
+                    UNIQUE(reminder_id, scheduled_ts)
+                )
+                """,
+            )
             await asyncio.to_thread(self._conn.commit)
 
     async def aclose(self) -> None:
@@ -465,8 +880,8 @@ class Db:
 
     async def get_due(self, now_utc_ts_value: int, limit: int) -> list[ReminderRow]:
         return await self._fetch_rows(
-            "SELECT * FROM reminders WHERE enabled = ? AND kind != 'geo' AND next_run_utc_ts <= ? "
-            "ORDER BY next_run_utc_ts ASC, id ASC LIMIT ?;",
+            "SELECT r.* FROM reminders AS r WHERE r.enabled = ? AND r.kind != 'geo' AND r.next_run_utc_ts <= ? AND NOT EXISTS (SELECT 1 FROM reminder_delivery_attempts AS a WHERE a.reminder_id = r.id AND a.scheduled_ts = r.next_run_utc_ts) "
+            "ORDER BY r.next_run_utc_ts ASC, r.id ASC LIMIT ?;",
             (ENABLED_ACTIVE, int(now_utc_ts_value) + POLLER_DUE_SLACK, int(limit)),
         )
 
@@ -506,7 +921,7 @@ class Db:
 
     async def get_next_enabled_run_utc_ts(self) -> Optional[int]:
         return await self._fetch_scalar(
-            "SELECT MIN(next_run_utc_ts) FROM reminders WHERE enabled = ?;",
+            "SELECT MIN(r.next_run_utc_ts) FROM reminders AS r WHERE r.enabled = ? AND NOT EXISTS (SELECT 1 FROM reminder_delivery_attempts AS a WHERE a.reminder_id = r.id AND a.scheduled_ts = r.next_run_utc_ts);",
             (ENABLED_ACTIVE,),
         )
 

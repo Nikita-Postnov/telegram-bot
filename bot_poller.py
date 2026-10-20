@@ -88,12 +88,10 @@ def _quiet_silent(user_id) -> bool:
 
 
 async def _send_with_retry(bot, r, send_text, _thread, kb, tries=(0, 2, 5, 10)):
-    """Отправка текста с ретраями при сбое прокси/сети. Возвращает message
-    при успехе; иначе пробрасывает последнее исключение в except поллера."""
-    last = None
-    for delay in tries:
-        if delay:
-            await asyncio.sleep(delay)
+    """Повторяем только запросы, явно отклонённые ограничением частоты."""
+    from telegram.error import RetryAfter
+
+    for attempt in range(len(tries)):
         try:
             return await bot.send_message(
                 chat_id=r.chat_id,
@@ -103,10 +101,204 @@ async def _send_with_retry(bot, r, send_text, _thread, kb, tries=(0, 2, 5, 10)):
                 reply_markup=kb,
                 disable_notification=_quiet_silent(r.user_id),
             )
-        except Exception as e:
-            last = e
-            logging.warning("send retry | id=%s delay=%s err=%r", r.id, delay, e)
-    raise last
+        except RetryAfter as exc:
+            if attempt + 1 >= len(tries):
+                raise
+            retry_after = exc.retry_after
+            if hasattr(retry_after, "total_seconds"):
+                retry_after = retry_after.total_seconds()
+            delay = max(float(tries[attempt + 1]), float(retry_after), 0)
+            logging.warning(
+                "send rate limited | id=%s delay=%s",
+                r.id, delay,
+            )
+            await asyncio.sleep(delay)
+        except Exception:
+            #НП: После сетевого сбоя результат отправки может быть неизвестен.
+            #НП: Немедленный повтор способен создать второе сообщение.
+            logging.warning(
+                "send uncertain or rejected | id=%s",
+                r.id,
+                exc_info=True,
+            )
+            raise
+
+
+async def send_reminder_payload(bot, r, send_text, thread, kb):
+    #НП: Одинаковая отправка исходных и восстановленных уведомлений.
+    file_id = getattr(r, "attachment_file_id", None)
+    file_type = getattr(r, "attachment_type", None)
+
+    if file_id and file_type == "photo":
+        return await bot.send_photo(
+            chat_id=r.chat_id,
+            photo=file_id,
+            caption=r.text or None,
+            message_thread_id=thread,
+            reply_markup=kb,
+        )
+
+    if file_id and file_type == "document":
+        return await bot.send_document(
+            chat_id=r.chat_id,
+            document=file_id,
+            caption=r.text or None,
+            message_thread_id=thread,
+            reply_markup=kb,
+        )
+
+    if file_id and file_type == "video":
+        return await bot.send_video(
+            chat_id=r.chat_id,
+            video=file_id,
+            caption=r.text or None,
+            message_thread_id=thread,
+            reply_markup=kb,
+        )
+
+    return await _send_with_retry(
+        bot, r, send_text, thread, kb
+    )
+
+
+async def finalize_delivered_reminder(app, db, bot, r, ts):
+    #НП: Единое завершение обычной и восстановленной доставки.
+    # Удаляем команду и карточку-подтверждение (только одноразовые)
+    if r.kind == KIND_ONCE:
+        for _mid in (getattr(r, "cmd_msg_id", None), getattr(r, "card_msg_id", None)):
+            if _mid:
+                try:
+                    await bot.delete_message(chat_id=r.chat_id, message_id=_mid)
+                except Exception as _de:
+                    logging.debug("cleanup delete failed | id=%s mid=%s err=%r", r.id, _mid, _de)
+
+    # Reschedule
+    try:
+        user_tz_key = app.bot_data.get("user_tz", {}).get(r.user_id, DEFAULT_TZ_KEY)
+        try:
+            u_tz = ZoneInfo(user_tz_key)
+        except Exception:
+            u_tz = TZ
+        now_u = datetime.now(tz=u_tz)
+
+        if r.kind == KIND_ONCE:
+            _cnt = getattr(r, "escalate_count", 0)
+            try:
+                _ee = await db.get_escalate_every(r.user_id)
+            except Exception:
+                _ee = ESCALATE_EVERY
+            _can_escalate = (
+                _ee > 0
+                and (ESCALATE_MAX == 0 or _cnt < ESCALATE_MAX)
+            )
+            if _can_escalate:
+                _next = ts + _ee
+                await db.bump_due_if_unchanged(r.id, r.next_run_utc_ts, int(_next))
+            else:
+                await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, None, enabled=ENABLED_DISABLED)
+        elif await _try_escalate_recurring(db, r, ts):
+            pass
+        elif r.kind == KIND_EVERY and r.interval_seconds is not None:
+            # Для interval-напоминаний НЕ сдвигаем next_run автоматически.
+            # Ставим заглушку (10 лет вперёд), чтобы поллер не повторял уведомление.
+            # Сдвиг произойдёт ТОЛЬКО когда пользователь нажмёт "✅ Сделано"
+            # (см. dismiss callback в bot_callbacks.py).
+            far_future = ts + 10 * 365 * 86400
+            #НП: Сдвиг срока и сброс счётчика — одна операция SQLite.
+            await db.update_due_if_unchanged(
+                r.id, r.next_run_utc_ts, far_future,
+                enabled=ENABLED_ACTIVE, reset_escalation=True
+            )
+        elif r.kind == KIND_WEEKDAYS and r.weekday_time_hhmm is not None:
+            t = parse_hhmm(r.weekday_time_hhmm)
+            nxt = next_weekday_occurrence(now_u, t)
+            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+        elif r.kind == KIND_WEEKLY and r.weekday_time_hhmm is not None:
+            wd, t = decode_weekly_spec(r.weekday_time_hhmm)
+            nxt = next_weekday_at(now_u, wd, t)
+            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+        elif r.kind == KIND_MONTHLY and r.weekday_time_hhmm is not None:
+            day, t = decode_monthly_spec(r.weekday_time_hhmm)
+            nxt = next_monthly_at(now_u, day, t)
+            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+        elif r.kind == KIND_YEARLY and r.weekday_time_hhmm is not None:
+            mo, d, t = decode_yearly_spec(r.weekday_time_hhmm)
+            nxt = next_yearly_at(now_u, mo, d, t)
+            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+        elif r.kind == KIND_MULTI_WEEKLY and r.weekday_time_hhmm is not None:
+            wds, t = decode_multi_weekly_spec(r.weekday_time_hhmm)
+            nxt = next_multi_weekday_at(now_u, wds, t)
+            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
+        elif r.kind == KIND_CRON and r.cron_expr is not None:
+            try:
+                itr = croniter(r.cron_expr, now_u)
+                nxt = itr.get_next(datetime)
+                next_ts = int(nxt.astimezone(UTC).timestamp())
+
+                #НП: Проверяем формат чек-листа перед обновлением.
+                checklist = getattr(r, "checklist", None)
+                if checklist:
+                    import json as _rj
+                    parsed = _rj.loads(checklist)
+                    if isinstance(parsed, list):
+                        items = [
+                            dict(item, d=False)
+                            for item in parsed
+                        ]
+                        await db.update_cron_due_and_checklist(
+                            r.id,
+                            r.next_run_utc_ts,
+                            next_ts,
+                            checklist,
+                            _rj.dumps(items, ensure_ascii=False),
+                        )
+                    else:
+                        await db.update_due_if_unchanged(
+                            r.id, r.next_run_utc_ts,
+                            next_ts, enabled=ENABLED_ACTIVE
+                        )
+                else:
+                    await db.update_due_if_unchanged(
+                        r.id, r.next_run_utc_ts,
+                        next_ts, enabled=ENABLED_ACTIVE
+                    )
+            except Exception as e:
+                logging.exception(
+                    "cron reschedule error | id=%s expr=%r err=%r",
+                    r.id, r.cron_expr, e
+                )
+                await db.update_due_if_unchanged(
+                    r.id, r.next_run_utc_ts,
+                    None, enabled=ENABLED_DISABLED
+                )
+        else:
+            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, None, enabled=ENABLED_DISABLED)
+    except Exception as e:
+        logging.exception("reschedule error | id=%s err=%r", r.id, e)
+        raise
+
+
+async def reconcile_normal_sent_deliveries(app, db, bot):
+    #НП: Завершаем только расписание уже подтверждённой отправки.
+    #НП: Telegram API отправки сообщений здесь не вызывается.
+    rows = await db.get_unfinished_sent_deliveries(limit=20)
+    for item in rows:
+        try:
+            reminder = await db.get_by_id(int(item["reminder_id"]))
+            if (
+                reminder is None
+                or reminder.enabled != ENABLED_ACTIVE
+                or reminder.next_run_utc_ts != int(item["scheduled_ts"])
+            ):
+                continue
+            await finalize_delivered_reminder(
+                app, db, bot, reminder, now_utc_ts()
+            )
+        except Exception:
+            logging.exception(
+                "normal sent reconciliation failed | reminder=%s",
+                item["reminder_id"],
+            )
 
 
 async def poller(app: Application) -> None:
@@ -119,6 +311,8 @@ async def poller(app: Application) -> None:
 
     while True:
         try:
+            #НП: До очереди завершаем подтверждённые отправки после сбоя.
+            await reconcile_normal_sent_deliveries(app, db, bot)
             ts = now_utc_ts()
             due = await db.get_due(ts, limit=50)
             _db_err_count = 0
@@ -162,49 +356,60 @@ async def poller(app: Application) -> None:
                     # отбивает "Message thread not found" (особенно если ДР
                     # создавался во временном треде business-аккаунта).
                     _thread = r.thread_id if (r.chat_id and r.chat_id < 0) else None
+                    _tg_delivery_ok = False
+                    _sent = None
                     try:
                         #НП: Повторно проверяем срок непосредственно перед Telegram API.
                         if not await db.is_due_unchanged(
                             r.id, r.next_run_utc_ts
                         ):
                             continue
-                        _fid = getattr(r, "attachment_file_id", None)
-                        _ftype = getattr(r, "attachment_type", None)
-                        if _fid and _ftype == "photo":
-                            _sent = await bot.send_photo(
-                                chat_id=r.chat_id, photo=_fid,
-                                caption=r.text or None,
-                                message_thread_id=_thread, reply_markup=kb,
+                        #НП: Фиксируем попытку до обращения к Telegram API.
+                        #НП: Повторная попытка этого срабатывания запрещена.
+                        claimed = await db.begin_delivery_attempt(
+                            r.id, r.next_run_utc_ts, now_utc_ts()
+                        )
+                        if not claimed:
+                            continue
+                        _sent = await send_reminder_payload(
+                            bot, r, send_text, _thread, kb
+                        )
+                        #НП: Сохраняем сообщение и подтверждение одной транзакцией.
+                        recorded = await db.record_sent_delivery(
+                            r.id,
+                            r.next_run_utc_ts,
+                            r.chat_id,
+                            _sent.message_id,
+                            now_utc_ts(),
+                        )
+                        if not recorded:
+                            raise RuntimeError(
+                                "Delivery confirmation was not recorded"
                             )
-                        elif _fid and _ftype == "document":
-                            _sent = await bot.send_document(
-                                chat_id=r.chat_id, document=_fid,
-                                caption=r.text or None,
-                                message_thread_id=_thread, reply_markup=kb,
-                            )
-                        elif _fid and _ftype == "video":
-                            _sent = await bot.send_video(
-                                chat_id=r.chat_id, video=_fid,
-                                caption=r.text or None,
-                                message_thread_id=_thread, reply_markup=kb,
-                            )
-                        else:
-                            _sent = await _send_with_retry(
-                                bot, r, send_text, _thread, kb
-                            )
-                        #НП: Учитываем отправку текста и вложений через одно подключение Db.
-                        try:
-                            await db._update(
-                                "INSERT INTO rem_msgs(rem_id,chat_id,msg_id,ts) VALUES(?,?,?,?)",
-                                (r.id, r.chat_id, _sent.message_id, now_utc_ts()))
-                        except Exception as _e:
-                            logging.warning('rem_msgs insert FAILED | id=%s err=%r', r.id, _e)
+                        _tg_delivery_ok = True
                         logging.info(
                             "send | id=%s chat_id=%s user_id=%s thread_id=%s kind=%s",
                             r.id, r.chat_id, r.user_id, r.thread_id, r.kind,
                         )
                     except Exception as e:
                         logging.exception("send error | id=%s chat_id=%s err=%r", r.id, r.chat_id, e)
+                        #НП: Неопределённую отправку сохраняем без автоматического повтора.
+                        try:
+                            await db.finish_delivery_attempt(
+                                r.id,
+                                r.next_run_utc_ts,
+                                "uncertain",
+                                now_utc_ts(),
+                                telegram_message_id=(
+                                    getattr(_sent, "message_id", None)
+                                ),
+                                error_type=type(e).__name__,
+                            )
+                        except Exception:
+                            logging.exception(
+                                "delivery journal update failed | id=%s",
+                                r.id,
+                            )
                         # Алерт владельцу о недоставленном напоминании.
                         # Не шлём, если падает чат самого владельца (алерт тоже
                         # не дойдёт) и не чаще одного раза на reminder за прогон.
@@ -225,6 +430,7 @@ async def poller(app: Application) -> None:
                                 except Exception:
                                     logging.exception("failed to alert owner about undelivered #%s", r.id)
 
+                        #НП: Ошибка Telegram не должна блокировать доставку в VK.
                     # Кросс-уведомление в VK — НЕЗАВИСИМО от TG.
                     # Падение TG (прокси) не мешает VK и наоборот. vk_peer_id
                     # заполнен только у напоминаний владельца (у гостей None),
@@ -242,119 +448,16 @@ async def poller(app: Application) -> None:
                         except Exception as _ve:
                             logging.exception("vk send error | id=%s peer=%s err=%r",
                                               r.id, r.vk_peer_id, _ve)
-                    # Удаляем команду и карточку-подтверждение (только одноразовые)
-                    if r.kind == KIND_ONCE:
-                        for _mid in (getattr(r, "cmd_msg_id", None), getattr(r, "card_msg_id", None)):
-                            if _mid:
-                                try:
-                                    await bot.delete_message(chat_id=r.chat_id, message_id=_mid)
-                                except Exception as _de:
-                                    logging.debug("cleanup delete failed | id=%s mid=%s err=%r", r.id, _mid, _de)
-
-                    # Reschedule
-                    try:
-                        user_tz_key = app.bot_data.get("user_tz", {}).get(r.user_id, DEFAULT_TZ_KEY)
-                        try:
-                            u_tz = ZoneInfo(user_tz_key)
-                        except Exception:
-                            u_tz = TZ
-                        now_u = datetime.now(tz=u_tz)
-
-                        if r.kind == KIND_ONCE:
-                            _cnt = getattr(r, "escalate_count", 0)
-                            try:
-                                _ee = await db.get_escalate_every(r.user_id)
-                            except Exception:
-                                _ee = ESCALATE_EVERY
-                            _can_escalate = (
-                                _ee > 0
-                                and (ESCALATE_MAX == 0 or _cnt < ESCALATE_MAX)
-                            )
-                            if _can_escalate:
-                                _next = ts + _ee
-                                await db.bump_due_if_unchanged(r.id, r.next_run_utc_ts, int(_next))
-                            else:
-                                await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, None, enabled=ENABLED_DISABLED)
-                        elif await _try_escalate_recurring(db, r, ts):
-                            pass
-                        elif r.kind == KIND_EVERY and r.interval_seconds is not None:
-                            # Для interval-напоминаний НЕ сдвигаем next_run автоматически.
-                            # Ставим заглушку (10 лет вперёд), чтобы поллер не повторял уведомление.
-                            # Сдвиг произойдёт ТОЛЬКО когда пользователь нажмёт "✅ Сделано"
-                            # (см. dismiss callback в bot_callbacks.py).
-                            far_future = ts + 10 * 365 * 86400
-                            #НП: Сдвиг срока и сброс счётчика — одна операция SQLite.
-                            await db.update_due_if_unchanged(
-                                r.id, r.next_run_utc_ts, far_future,
-                                enabled=ENABLED_ACTIVE, reset_escalation=True
-                            )
-                        elif r.kind == KIND_WEEKDAYS and r.weekday_time_hhmm is not None:
-                            t = parse_hhmm(r.weekday_time_hhmm)
-                            nxt = next_weekday_occurrence(now_u, t)
-                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
-                        elif r.kind == KIND_WEEKLY and r.weekday_time_hhmm is not None:
-                            wd, t = decode_weekly_spec(r.weekday_time_hhmm)
-                            nxt = next_weekday_at(now_u, wd, t)
-                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
-                        elif r.kind == KIND_MONTHLY and r.weekday_time_hhmm is not None:
-                            day, t = decode_monthly_spec(r.weekday_time_hhmm)
-                            nxt = next_monthly_at(now_u, day, t)
-                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
-                        elif r.kind == KIND_YEARLY and r.weekday_time_hhmm is not None:
-                            mo, d, t = decode_yearly_spec(r.weekday_time_hhmm)
-                            nxt = next_yearly_at(now_u, mo, d, t)
-                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
-                        elif r.kind == KIND_MULTI_WEEKLY and r.weekday_time_hhmm is not None:
-                            wds, t = decode_multi_weekly_spec(r.weekday_time_hhmm)
-                            nxt = next_multi_weekday_at(now_u, wds, t)
-                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, int(nxt.astimezone(UTC).timestamp()), enabled=ENABLED_ACTIVE)
-                        elif r.kind == KIND_CRON and r.cron_expr is not None:
-                            try:
-                                itr = croniter(r.cron_expr, now_u)
-                                nxt = itr.get_next(datetime)
-                                next_ts = int(nxt.astimezone(UTC).timestamp())
-
-                                #НП: Проверяем формат чек-листа перед обновлением.
-                                checklist = getattr(r, "checklist", None)
-                                if checklist:
-                                    import json as _rj
-                                    parsed = _rj.loads(checklist)
-                                    if isinstance(parsed, list):
-                                        items = [
-                                            dict(item, d=False)
-                                            for item in parsed
-                                        ]
-                                        await db.update_cron_due_and_checklist(
-                                            r.id,
-                                            r.next_run_utc_ts,
-                                            next_ts,
-                                            checklist,
-                                            _rj.dumps(items, ensure_ascii=False),
-                                        )
-                                    else:
-                                        await db.update_due_if_unchanged(
-                                            r.id, r.next_run_utc_ts,
-                                            next_ts, enabled=ENABLED_ACTIVE
-                                        )
-                                else:
-                                    await db.update_due_if_unchanged(
-                                        r.id, r.next_run_utc_ts,
-                                        next_ts, enabled=ENABLED_ACTIVE
-                                    )
-                            except Exception as e:
-                                logging.exception(
-                                    "cron reschedule error | id=%s expr=%r err=%r",
-                                    r.id, r.cron_expr, e
-                                )
-                                await db.update_due_if_unchanged(
-                                    r.id, r.next_run_utc_ts,
-                                    None, enabled=ENABLED_DISABLED
-                                )
-                        else:
-                            await db.update_due_if_unchanged(r.id, r.next_run_utc_ts, None, enabled=ENABLED_DISABLED)
-                    except Exception as e:
-                        logging.exception("reschedule error | id=%s err=%r", r.id, e)
-
+                    #НП: После ошибки Telegram не удаляем карточку и не меняем срок.
+                    if not _tg_delivery_ok:
+                        continue
+                    #НП: Завершаем доставку общим механизмом.
+                    await finalize_delivered_reminder(
+                        app, db, bot, r, ts
+                    )
+            #НП: Выполняем подтверждённые повторы после штатной очереди.
+            from delivery_recovery_executor import process_delivery_recoveries
+            await process_delivery_recoveries(app, db, bot)
         except asyncio.CancelledError:
             raise
         except sqlite3.DatabaseError as e:
