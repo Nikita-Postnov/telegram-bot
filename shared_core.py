@@ -180,6 +180,13 @@ def _connect() -> sqlite3.Connection:
 def init_db() -> None:
     with _lock, _connect() as c:
         c.executescript(_SCHEMA)
+        #НП: Ключ адресной записи защищает от повторного сохранения.
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS shared_voice_requests ("
+            "uid INTEGER NOT NULL, request_id TEXT NOT NULL, "
+            "payload TEXT NOT NULL, item_ids TEXT NOT NULL, "
+            "PRIMARY KEY(uid, request_id))"
+        )
         c.execute('BEGIN IMMEDIATE')
         if 'group_id' not in {row['name'] for row in c.execute('PRAGMA table_info(shared_items)')}:
             c.execute('ALTER TABLE shared_items ADD COLUMN group_id INTEGER')
@@ -542,7 +549,9 @@ def set_quantity(item_id, uid, quantity, unit, version):
         return {'changed': True, 'version': version + 1, 'quantity': quantity, 'unit': unit}
 
 
-def add_items(list_id: int, uid: int, texts: list[str], quantity=None, unit=None) -> list[int]:
+def add_items(list_id: int, uid: int, texts: list[str], quantity=None, unit=None,
+              expected_title=None, expected_participant_uid=None,
+              expected_participant_name=None, request_id=None) -> list[int]:
     """Добавить пункты (через запятую/перенос — несколько за раз)."""
     clean = []
     for t in texts:
@@ -552,8 +561,62 @@ def add_items(list_id: int, uid: int, texts: list[str], quantity=None, unit=None
                 clean.append(_clean_text(part, 200))
     if not clean:
         raise ValueError("пустой текст")
+    #НП: Для адресной команды проверка участника и вставка атомарны.
+    guarded = any(value is not None for value in (
+        expected_title, expected_participant_uid, expected_participant_name
+    ))
+    if guarded:
+        if (
+            not isinstance(expected_title, str)
+            or not expected_title.strip()
+            or type(expected_participant_uid) is not int
+            or expected_participant_uid <= 0
+            or expected_participant_uid == uid
+            or not isinstance(expected_participant_name, str)
+            or not expected_participant_name.strip()
+            or not isinstance(request_id, str)
+            or len(request_id) != 32
+            or any(ch not in "0123456789abcdef" for ch in request_id)
+        ):
+            raise ValueError("Неверное подтверждение общего списка")
+
+    payload = json.dumps(
+        [list_id, expected_title, expected_participant_uid,
+         expected_participant_name, clean],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ) if guarded else None
+
     with _lock, _connect() as c:
-        _require(c, list_id, uid)
+        if guarded:
+            #НП: SQLite блокирует конкурирующие записи до конца операции.
+            c.execute("BEGIN IMMEDIATE")
+        membership = _require(c, list_id, uid)
+        if guarded:
+            previous = c.execute(
+                "SELECT payload, item_ids FROM shared_voice_requests "
+                "WHERE uid=? AND request_id=?",
+                (uid, request_id),
+            ).fetchone()
+            if previous:
+                if previous["payload"] != payload:
+                    raise ValueError(
+                        "Этот ключ уже использован для другой записи"
+                    )
+                return json.loads(previous["item_ids"])
+        if guarded:
+            if membership["title"] != expected_title:
+                raise ValueError("Название общего списка изменилось")
+            participant = c.execute(
+                "SELECT status FROM shared_members "
+                "WHERE list_id=? AND uid=?",
+                (list_id, expected_participant_uid),
+            ).fetchone()
+            if not participant or participant["status"] != "active":
+                raise ValueError("Участник больше не состоит в общем списке")
+            if user_name(expected_participant_uid) != expected_participant_name:
+                raise ValueError("Имя участника изменилось")
+
         kind = c.execute('SELECT kind FROM shared_lists WHERE id=?', (list_id,)).fetchone()[0]
         if kind != 'shop' and (quantity is not None or unit is not None):
             raise ValueError('Количество доступно в списках покупок')
@@ -573,6 +636,13 @@ def add_items(list_id: int, uid: int, texts: list[str], quantity=None, unit=None
                                  "VALUES(?,?,?,?,?,?,?,?)", (list_id, t, uid, now, now, rank, amount, measure)).lastrowid)
             _event(c, list_id, uid, "add", t)
         _bump(c, list_id)
+        if guarded:
+            #НП: Результат и покупка фиксируются одной транзакцией.
+            c.execute(
+                "INSERT INTO shared_voice_requests"
+                "(uid,request_id,payload,item_ids) VALUES(?,?,?,?)",
+                (uid, request_id, payload, json.dumps(ids)),
+            )
         return ids
 
 
