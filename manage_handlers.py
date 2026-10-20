@@ -214,10 +214,51 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         else:
             body_lines.append("😴 Нет запланированных напоминаний")
 
+        issue_count = 0
+        #НП: Проблемы доставки показываем только владельцу напоминаний в личном чате.
+        if (
+            user is not None
+            and chat.type == "private"
+            and int(chat.id) == int(user.id)
+        ):
+            try:
+                issue_count = await db.count_delivery_issues(int(user.id))
+                if issue_count:
+                    body_lines.append(
+                        f"⚠️ Требуют проверки доставки: {issue_count}"
+                    )
+                uncertain_count = await db.count_uncertain_delivery_recoveries(
+                    int(user.id)
+                )
+                if uncertain_count:
+                    body_lines.append(
+                        "⚠️ Неизвестен результат повторной доставки: "
+                        f"{uncertain_count}"
+                    )
+                pending_count = await db.count_pending_delivery_recoveries(
+                    int(user.id)
+                )
+                if pending_count:
+                    body_lines.append(
+                        f"🔁 Ожидают повторной отправки: {pending_count}"
+                    )
+            except Exception:
+                logging.exception("status delivery diagnostics failed")
         body_lines.append(f"🤖 Uptime: {uptime_str}")
 
         text = "📊 Статус бота\n─────────────────\n" + "\n".join(body_lines)
-        await send_to_context(update, context, text)
+        markup = None
+        if (
+            user is not None
+            and chat.type == "private"
+            and int(chat.id) == int(user.id)
+            and issue_count > 0
+        ):
+            from delivery_recovery_addon import status_keyboard
+            markup = status_keyboard()
+        await send_to_context(
+            update, context, text, reply_markup=markup
+        )
     except Exception as exc:
         logging.exception("cmd_status error: %r", exc)
         err_msg = f"⚠️ Ошибка при получении статуса:\n{type(exc).__name__}: {exc}"

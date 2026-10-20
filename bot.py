@@ -504,6 +504,8 @@ def build_app(token: str) -> Application:
     #НП: Регистрация подтверждения голосовых напоминаний.
     import voice_reminder_confirm
     voice_reminder_confirm.setup(app)   # группа -50: посторонних и служебное — до всех обработчиков
+    import delivery_recovery_addon
+    delivery_recovery_addon.setup(app)
     app.add_handler(TypeHandler(Update, _capture_chat), group=-2)
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(CommandHandler("help", cmd_help))
