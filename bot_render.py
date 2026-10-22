@@ -207,6 +207,9 @@ def fired_reminder_kb(reminder_id: int, is_recurring: bool) -> InlineKeyboardMar
     rows = [
         [
             InlineKeyboardButton("5м.", callback_data=f"snooze:{reminder_id}:300"),
+            # Постнов Никита
+            # Быстрый перенос уведомления на десять минут.
+            InlineKeyboardButton("10м.", callback_data=f"snooze:{reminder_id}:600"),
             InlineKeyboardButton("15м.", callback_data=f"snooze:{reminder_id}:900"),
             InlineKeyboardButton("30м.", callback_data=f"snooze:{reminder_id}:1800"),
             InlineKeyboardButton("1ч.", callback_data=f"snooze:{reminder_id}:3600"),
@@ -219,6 +222,9 @@ def fired_reminder_kb(reminder_id: int, is_recurring: bool) -> InlineKeyboardMar
         ],
         [
             InlineKeyboardButton("⏱ Указать минуты", callback_data=f"snooze_custom:{reminder_id}"),
+            # Постнов Никита
+            # Перенос на произвольную дату через существующий обработчик.
+            InlineKeyboardButton("📅 Перенести", callback_data=f"edittime:{reminder_id}"),
         ],
     ]
     rows.append([InlineKeyboardButton("✅ Сделано", callback_data=f"dismiss:{reminder_id}")])

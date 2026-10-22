@@ -410,6 +410,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     m_edittime = re.match(r"^edittime:(\d+)$", data)
     if m_edittime:
         rid = int(m_edittime.group(1))
+        # Постнов Никита
+        # Изменять время может только пользователь с доступом к напоминанию.
+        if not await _rem_accessible(db, rid, user_id, chat_id):
+            await _safe_answer(q, "🔒 Нет доступа")
+            return
         context.user_data["pending_edittime_id"] = rid
         context.user_data["pending_edittime_at"] = now_utc_ts()
         context.user_data["pending_edittime_chat_id"] = chat_id
