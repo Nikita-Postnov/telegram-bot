@@ -89,7 +89,7 @@ async def cmd_del_topic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 def parse_pause_deadline(value: str, tz: ZoneInfo, now_ts: Optional[int] = None) -> Optional[int]:
     raw = value.strip()
-    relative = re.fullmatch(r"(?:на|через)\\s+(\\d+)\\s*(минут[уы]?|мин|час(?:а|ов)?|д(?:ень|ня|ней)|дн(?:я|ей)?)", raw.casefold())
+    relative = re.fullmatch(r"(?:на|через)\s+(\d+)\s*(минут[уы]?|мин|час(?:а|ов)?|д(?:ень|ня|ней)|дн(?:я|ей)?)", raw.casefold())
     if relative:
         amount = int(relative.group(1))
         unit = relative.group(2)
