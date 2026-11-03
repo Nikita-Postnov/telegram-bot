@@ -314,6 +314,16 @@ async def poller(app: Application) -> None:
             #НП: До очереди завершаем подтверждённые отправки после сбоя.
             await reconcile_normal_sent_deliveries(app, db, bot)
             ts = now_utc_ts()
+            expired_pauses = await db.get_due_pause_expirations(ts)
+            if expired_pauses:
+                from bot_callbacks import resolve_resume_next_run_utc_ts
+                from config import _user_tz
+                for paused in expired_pauses:
+                    tz = _user_tz(app.bot_data, paused.user_id)
+                    next_run = resolve_resume_next_run_utc_ts(paused, tz)
+                    if paused.kind == KIND_ONCE:
+                        next_run = max(ts + 1, paused.next_run_utc_ts)
+                    await db.resume_expired_pause(paused.id, paused.pause_until_utc_ts, next_run)
             due = await db.get_due(ts, limit=50)
             _db_err_count = 0
             if due:
@@ -473,6 +483,9 @@ async def poller(app: Application) -> None:
         try:
             ts = now_utc_ts()
             next_ts = await db.get_next_enabled_run_utc_ts()
+            pause_ts = await db.next_pause_expiration()
+            if pause_ts is not None:
+                next_ts = min(next_ts, pause_ts) if next_ts is not None else pause_ts
             _db_err_count = 0
             if next_ts is None:
                 timeout = float(IDLE_SLEEP_SECONDS)

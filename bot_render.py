@@ -87,6 +87,9 @@ def render_rows_with_numbers(
             head = f"{i}) 📍 ({render_kind(r)}{tid})"
         else:
             head = f"{i}) [{utc_ts_to_local_str(r.next_run_utc_ts, tz)}] ({render_kind(r)}{tid})"
+        pause_until = getattr(r, "pause_until_utc_ts", None)
+        if r.enabled == ENABLED_PAUSED and pause_until:
+            head += f" · ⏸ до {utc_ts_to_local_str(pause_until, tz)}"
         lines.append(f"{head}\n   {full_text}")
     return "\n".join(lines)
 
@@ -104,6 +107,7 @@ def build_rows_kb_numbered(rows: list[ReminderRow], limit: int = 10, start: int 
         kb_rows.append([
             InlineKeyboardButton(f"🗑 {i}", callback_data=f"del:{r.id}"),
             InlineKeyboardButton(f"⏸ {i}", callback_data=f"pause:{r.id}"),
+            InlineKeyboardButton(f"📅 {i}", callback_data=f"pause_until:{r.id}"),
             InlineKeyboardButton(f"✏️ {i}", callback_data=f"edit:{r.id}"),
         ])
         # Сдвиги времени бессмысленны для гео-напоминаний — пропускаем
@@ -128,6 +132,7 @@ def build_mixed_rows_kb_numbered(
         kb_rows.append([
             InlineKeyboardButton(f"🗑 {i}", callback_data=f"del:{r.id}"),
             InlineKeyboardButton(f"⏸ {i}", callback_data=f"pause:{r.id}"),
+            InlineKeyboardButton(f"📅 {i}", callback_data=f"pause_until:{r.id}"),
             InlineKeyboardButton(f"✏️ {i}", callback_data=f"edit:{r.id}"),
         ])
         if r.kind != KIND_GEO:
@@ -172,6 +177,7 @@ def reminder_actions_kb(
             [
                 InlineKeyboardButton("🗑 Удалить", callback_data=f"del:{reminder_id}"),
                 InlineKeyboardButton("⏸ Пауза", callback_data=f"pause:{reminder_id}"),
+                InlineKeyboardButton("📅 До даты", callback_data=f"pause_until:{reminder_id}"),
             ],
             [
                 InlineKeyboardButton("✏️ Текст", callback_data=f"edit:{reminder_id}"),

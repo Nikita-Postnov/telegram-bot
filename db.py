@@ -48,6 +48,7 @@ class ReminderRow:
     cmd_msg_id: Optional[int] = None
     card_msg_id: Optional[int] = None
     escalate_count: int = 0
+    pause_until_utc_ts: Optional[int] = None
 
 
 POLLER_DUE_SLACK = 1  # сек look-ahead: дело на границе секунды не промахивается
@@ -62,6 +63,7 @@ _REMINDER_EXTRA_COLUMNS = [
     ("was_in_zone", "INTEGER NOT NULL DEFAULT 0"), ("not_before_local_hhmm", "TEXT"), ("not_after_local_hhmm", "TEXT"),
     ("checklist", "TEXT"), ("cmd_msg_id", "INTEGER"), ("card_msg_id", "INTEGER"),
     ("escalate_count", "INTEGER NOT NULL DEFAULT 0"), ("attachments", "TEXT"),
+    ("pause_until_utc_ts", "INTEGER"),
 ]
 
 
@@ -149,6 +151,7 @@ class Db:
             cmd_msg_id=int(r["cmd_msg_id"]) if "cmd_msg_id" in keys and r["cmd_msg_id"] is not None else None,
             card_msg_id=int(r["card_msg_id"]) if "card_msg_id" in keys and r["card_msg_id"] is not None else None,
             escalate_count=int(r["escalate_count"]) if "escalate_count" in keys and r["escalate_count"] is not None else 0,
+            pause_until_utc_ts=int(r["pause_until_utc_ts"]) if "pause_until_utc_ts" in keys and r["pause_until_utc_ts"] is not None else None,
         )
 
     def _exec_fetchall(self, sql: str, params: tuple) -> list:
@@ -1363,10 +1366,12 @@ class Db:
             ),
         )
 
-    async def pause_by_id_for_user(self, chat_id: int, user_id: int, reminder_id: int) -> bool:
+    async def pause_by_id_for_user(self, chat_id: int, user_id: int, reminder_id: int, pause_until_utc_ts: Optional[int] = None) -> bool:
+        if pause_until_utc_ts is not None and int(pause_until_utc_ts) <= now_utc_ts():
+            return False
         cnt = await self._update(
-            "UPDATE reminders SET enabled = ? WHERE id = ? AND chat_id = ? AND user_id = ? AND enabled = ?;",
-            (ENABLED_PAUSED, reminder_id, chat_id, user_id, ENABLED_ACTIVE),
+            "UPDATE reminders SET enabled = ?, pause_until_utc_ts = ? WHERE id = ? AND chat_id = ? AND user_id = ? AND enabled IN (?, ?);",
+            (ENABLED_PAUSED, pause_until_utc_ts, reminder_id, chat_id, user_id, ENABLED_ACTIVE, ENABLED_PAUSED),
         )
         return cnt > 0
 
@@ -1378,7 +1383,7 @@ class Db:
         next_run_utc_ts: int,
     ) -> bool:
         cnt = await self._update(
-            "UPDATE reminders SET enabled = ?, next_run_utc_ts = ? "
+            "UPDATE reminders SET enabled = ?, next_run_utc_ts = ?, pause_until_utc_ts = NULL "
             "WHERE id = ? AND chat_id = ? AND user_id = ? AND enabled = ?;",
             (
                 ENABLED_ACTIVE,
@@ -1391,12 +1396,33 @@ class Db:
         )
         return cnt > 0
 
+    async def get_due_pause_expirations(self, now_ts: int, limit: int = 100) -> list[ReminderRow]:
+        return await self._fetch_rows(
+            "SELECT * FROM reminders WHERE enabled = ? AND pause_until_utc_ts IS NOT NULL "
+            "AND pause_until_utc_ts <= ? ORDER BY pause_until_utc_ts, id LIMIT ?;",
+            (ENABLED_PAUSED, int(now_ts), int(limit)),
+        )
+
+    async def next_pause_expiration(self) -> Optional[int]:
+        return await self._fetch_scalar(
+            "SELECT MIN(pause_until_utc_ts) FROM reminders "
+            "WHERE enabled = ? AND pause_until_utc_ts IS NOT NULL;",
+            (ENABLED_PAUSED,),
+        )
+
+    async def resume_expired_pause(self, reminder_id: int, expiration: int, next_run: int) -> bool:
+        return bool(await self._update(
+            "UPDATE reminders SET enabled = ?, pause_until_utc_ts = NULL, next_run_utc_ts = ? "
+            "WHERE id = ? AND enabled = ? AND pause_until_utc_ts = ?;",
+            (ENABLED_ACTIVE, int(next_run), int(reminder_id), ENABLED_PAUSED, int(expiration)),
+        ))
+
     async def snooze_by_id_for_user(self, chat_id: int, user_id: int, reminder_id: int, delta_seconds: int) -> bool:
         next_ts = now_utc_ts() + max(1, int(delta_seconds))
         # Включаем ENABLED_DISABLED чтобы snooze работал и для разовых напоминаний
         # которые уже отработали (kind=once → disabled после срабатывания)
         cnt = await self._update(
-            "UPDATE reminders SET next_run_utc_ts = ?, enabled = ? WHERE id = ? AND chat_id = ? AND user_id = ? AND enabled IN (?, ?, ?);",
+            "UPDATE reminders SET next_run_utc_ts = ?, enabled = ?, pause_until_utc_ts = NULL WHERE id = ? AND chat_id = ? AND user_id = ? AND enabled IN (?, ?, ?);",
             (next_ts, ENABLED_ACTIVE, reminder_id, chat_id, user_id, ENABLED_ACTIVE, ENABLED_PAUSED, ENABLED_DISABLED),
         )
         return cnt > 0
