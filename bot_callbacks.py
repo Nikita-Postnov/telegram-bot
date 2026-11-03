@@ -502,7 +502,19 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         logging.info("cb snooze custom prompt | id=%s chat_id=%s user_id=%s", rid, chat_id, user_id)
         return
 
-    m_pause = re.match(r"^pause:(\d+)$", data)
+    m_pause_until = re.match(r"^pause_until:(\\d+)$", data)
+    if m_pause_until:
+        rid = int(m_pause_until.group(1))
+        reminder = await db.get_by_id(rid)
+        if reminder is None or reminder.chat_id != chat_id or reminder.user_id != user_id or reminder.enabled not in (ENABLED_ACTIVE, ENABLED_PAUSED):
+            await _safe_answer(q, "Нет доступа к напоминанию.")
+            return
+        context.user_data["pending_pause_until"] = (rid, chat_id, scope_tid, now_utc_ts())
+        await _safe_answer(q, "Укажите дату и время следующим сообщением.", show_alert=False)
+        await context.bot.send_message(chat_id=chat_id, text="⏸ До какой даты приостановить напоминание?\\nПример: 15.11.2026 09:00")
+        return
+
+    m_pause = re.match(r"^pause:(\\d+)$", data)
     if m_pause:
         rid = int(m_pause.group(1))
         ok = await db.pause_by_id_for_user(chat_id, user_id, rid)
@@ -676,6 +688,27 @@ async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYP
 
     db: Db = context.application.bot_data["db"]
     text_value = (ctx.message.text or "").strip()
+
+    pending_pause = context.user_data.get("pending_pause_until")
+    if pending_pause is not None and pending_pause[1:3] == (ctx.chat_id, ctx.thread_id):
+        from manage_handlers import parse_pause_deadline
+        rid, _, _, requested_at = pending_pause
+        if now_utc_ts() - requested_at > 300:
+            context.user_data.pop("pending_pause_until", None)
+            await send_to_context(update, context, "Время ожидания истекло. Нажмите «До даты» ещё раз.")
+            raise ApplicationHandlerStop
+        pause_ts = parse_pause_deadline(text_value, _user_tz(context.application.bot_data, ctx.user_id))
+        if pause_ts is None:
+            await send_to_context(update, context, "Укажите будущую дату: ДД.ММ.ГГГГ ЧЧ:ММ, например 15.11.2026 09:00.")
+            raise ApplicationHandlerStop
+        context.user_data.pop("pending_pause_until", None)
+        ok = await db.pause_by_id_for_user(ctx.chat_id, ctx.user_id, rid, pause_ts)
+        if ok:
+            await wake_poller(context.application)
+            await send_to_context(update, context, f"⏸ Напоминание #{rid} на паузе до {utc_ts_to_local_str(pause_ts, _user_tz(context.application.bot_data, ctx.user_id))}.")
+        else:
+            await send_to_context(update, context, "Не найдено ваше активное напоминание.")
+        raise ApplicationHandlerStop
 
     pending_snooze_id = context.user_data.get("pending_snooze_id")
     if pending_snooze_id is not None:
