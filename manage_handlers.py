@@ -4,6 +4,7 @@ manage_handlers.py — обработчики /del, /del_all, /del_topic, /pause
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -88,6 +89,14 @@ async def cmd_del_topic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 def parse_pause_deadline(value: str, tz: ZoneInfo, now_ts: Optional[int] = None) -> Optional[int]:
     raw = value.strip()
+    relative = re.fullmatch(r"(?:на|через)\\s+(\\d+)\\s*(минут[уы]?|мин|час(?:а|ов)?|д(?:ень|ня|ней)|дн(?:я|ей)?)", raw.casefold())
+    if relative:
+        amount = int(relative.group(1))
+        unit = relative.group(2)
+        if not 1 <= amount <= 36500:
+            return None
+        seconds = amount * (60 if unit.startswith("мин") else 3600 if unit.startswith("час") else 86400)
+        return (now_utc_ts() if now_ts is None else now_ts) + seconds
     formats = ("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M", "%d.%m.%Y", "%Y-%m-%d")
     dt = None
     for fmt in formats:
