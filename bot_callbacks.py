@@ -502,7 +502,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         logging.info("cb snooze custom prompt | id=%s chat_id=%s user_id=%s", rid, chat_id, user_id)
         return
 
-    m_pause_until = re.match(r"^pause_until:(\\d+)$", data)
+    m_pause_until = re.match(r"^pause_until:(\d+)$", data)
     if m_pause_until:
         rid = int(m_pause_until.group(1))
         reminder = await db.get_by_id(rid)
@@ -511,10 +511,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
         context.user_data["pending_pause_until"] = (rid, chat_id, scope_tid, now_utc_ts())
         await _safe_answer(q, "Укажите дату и время следующим сообщением.", show_alert=False)
-        await context.bot.send_message(chat_id=chat_id, text="⏸ До какой даты приостановить напоминание?\\nПример: 15.11.2026 09:00")
+        await context.bot.send_message(chat_id=chat_id, text="⏸ До какой даты приостановить напоминание?\nПример: 15.11.2026 09:00")
         return
 
-    m_pause = re.match(r"^pause:(\\d+)$", data)
+    m_pause = re.match(r"^pause:(\d+)$", data)
     if m_pause:
         rid = int(m_pause.group(1))
         ok = await db.pause_by_id_for_user(chat_id, user_id, rid)
