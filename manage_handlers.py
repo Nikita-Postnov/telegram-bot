@@ -4,7 +4,7 @@ manage_handlers.py — обработчики /del, /del_all, /del_topic, /pause
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -86,6 +86,27 @@ async def cmd_del_topic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await cmd_list(update, context)
 
 
+def parse_pause_deadline(value: str, tz: ZoneInfo, now_ts: Optional[int] = None) -> Optional[int]:
+    raw = value.strip()
+    formats = ("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M", "%d.%m.%Y", "%Y-%m-%d")
+    dt = None
+    for fmt in formats:
+        try:
+            dt = datetime.strptime(raw, fmt)
+            break
+        except ValueError:
+            continue
+    if dt is None:
+        return None
+    if len(raw) == 10:
+        dt = dt.replace(hour=9)
+    local = dt.replace(tzinfo=tz)
+    ts = int(local.timestamp())
+    if datetime.fromtimestamp(ts, tz).replace(tzinfo=None) != dt:
+        return None
+    return ts if ts > (now_utc_ts() if now_ts is None else now_ts) else None
+
+
 # ─── /pause, /resume ─────────────────────────
 
 
@@ -94,20 +115,27 @@ async def cmd_pause(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if ctx is None:
         return
     args = context.args
-    if len(args) != 1:
-        await send_to_context(update, context, "Формат: /pause ID")
+    if len(args) < 1:
+        await send_to_context(update, context, "Формат: /pause ID [ДД.ММ.ГГГГ ЧЧ:ММ]. Без даты — бессрочно.")
         return
     rid = resolve_rid(context, args[0])
     if rid is None:
         await send_to_context(update, context, "Укажи номер из /list (или ID).")
         return
     db: Db = context.application.bot_data["db"]
-    ok = await db.pause_by_id_for_user(ctx.chat_id, ctx.user_id, rid)
+    pause_until = None
+    if len(args) > 1:
+        pause_until = parse_pause_deadline(" ".join(args[1:]), _user_tz(context.application.bot_data, ctx.user_id))
+        if pause_until is None:
+            await send_to_context(update, context, "Некорректная дата или время. Пример: /pause 42 15.11.2026 09:00 (дата должна быть в будущем).")
+            return
+    ok = await db.pause_by_id_for_user(ctx.chat_id, ctx.user_id, rid, pause_until)
     if ok:
         await wake_poller(context.application)
     logging.info("pause | id=%s chat_id=%s user_id=%s ok=%s", rid, ctx.chat_id, ctx.user_id, ok)
     if ok:
-        await send_to_context(update, context, f"⏸ Напоминание #{rid} поставлено на паузу. Возобновить: /resume {rid}")
+        deadline_text = (f" до {datetime.fromtimestamp(pause_until, _user_tz(context.application.bot_data, ctx.user_id)):%d.%m.%Y %H:%M}" if pause_until else " бессрочно")
+        await send_to_context(update, context, f"⏸ Напоминание #{rid} поставлено на паузу{deadline_text}. Возобновить: /resume {rid}")
     else:
         await send_to_context(update, context, "Не найдено активное напоминание с таким ID (или оно создано не вами).")
 
