@@ -675,8 +675,26 @@ class Db:
                     enabled, when = ENABLED_ACTIVE, int(next_ts)
                 else:
                     raise ValueError('Unknown fired action')
+                #НП: Проставляем источник события для общего журнала Dashboard.
+                #НП: Контекст и UPDATE атомарны; без схемы аудита старый бот работает как прежде.
+                _audit_enabled = bool(c.execute(
+                    "SELECT 1 FROM sqlite_master "
+                    "WHERE type='table' AND name='reminder_schedule_audit_context'"
+                ).fetchone())
+                if _audit_enabled:
+                    c.execute(
+                        "INSERT INTO reminder_schedule_audit_context "
+                        "(reminder_id,action,source,actor_user_id) VALUES (?,?,?,?) "
+                        "ON CONFLICT(reminder_id) DO UPDATE SET "
+                        "action=excluded.action,source=excluded.source,"
+                        "actor_user_id=excluded.actor_user_id",
+                        (rid, 'done' if action == 'dismiss' else 'snooze',
+                         'telegram_bot', user_id),
+                    )
                 c.execute("UPDATE reminders SET enabled=?, next_run_utc_ts=?, escalate_count=0 WHERE id=?",
                           (enabled, when, rid))
+                if _audit_enabled:
+                    c.execute("DELETE FROM reminder_schedule_audit_context WHERE reminder_id=?", (rid,))
                 c.execute("INSERT OR IGNORE INTO fired_action_claims(rem_id,chat_id,msg_id,active) "
                           "SELECT rem_id,chat_id,msg_id,1 FROM rem_msgs WHERE rem_id=? AND chat_id=?",
                           (rid,chat_id))
