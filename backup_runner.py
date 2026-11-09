@@ -111,7 +111,8 @@ def _make_verified_archive(staging, day, root):
                         raise BackupFailure("Не удалось проверить файл в архиве")
                     while stream.read(1024 * 1024):
                         pass
-        digest = hashlib.file_digest(target.open("rb"), "sha256").hexdigest()
+        with target.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
         return target, digest
     except Exception:
         target.unlink(missing_ok=True)
