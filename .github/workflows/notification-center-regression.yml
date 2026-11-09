@@ -1,0 +1,37 @@
+name: Notification Center Bot Regression
+
+on:
+  push:
+    branches:
+      - fix/notification-center-delivery-audit-20261109
+    paths:
+      - birthday_addon.py
+      - bot.py
+      - notification_test_auth.py
+      - test_notification_center.py
+      - .github/workflows/notification-center-regression.yml
+  pull_request:
+    paths:
+      - birthday_addon.py
+      - bot.py
+      - notification_test_auth.py
+      - test_notification_center.py
+      - .github/workflows/notification-center-regression.yml
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements-test.txt
+      - name: Syntax check
+        run: python -m compileall -q birthday_addon.py bot.py notification_test_auth.py test_notification_center.py
+      - name: Regression tests
+        run: python -m pytest -q test_notification_center.py test_birthday_gifts.py test_birthday_nodupe.py test_birthday_isolation.py
