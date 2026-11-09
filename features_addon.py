@@ -42,9 +42,19 @@ def is_quiet_now(user_id: int) -> bool:
         now_m   = now_local.hour * 60 + now_local.minute
         start_m = sh * 60 + sm
         end_m   = eh * 60 + em
+        days = entry.get("days")
+        # НП: У промежутка через полночь часы после 00:00 относятся к предыдущему дню.
+        weekday = now_local.weekday()
         if start_m <= end_m:
-            return start_m <= now_m < end_m
-        return now_m >= start_m or now_m < end_m   # переход через полночь
+            active = start_m <= now_m < end_m
+        else:
+            active = now_m >= start_m or now_m < end_m
+            if now_m < end_m:
+                weekday = (weekday - 1) % 7
+        if days is not None:
+            if not isinstance(days, list) or weekday not in days:
+                return False
+        return active
     except Exception:
         return False
 

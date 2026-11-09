@@ -319,7 +319,9 @@ def _dest(uid: int) -> tuple[int, Optional[int]]:
 def _is_quiet(uid: int) -> bool:
     try:
         from features_addon import is_quiet_now
-        return bool(is_quiet_now(uid))
+        from notification_preferences import user_preferences
+        prefs = user_preferences(uid)
+        return not prefs["shared_sound"] or bool(is_quiet_now(uid))
     except Exception:
         return False
 

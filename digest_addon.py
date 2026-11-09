@@ -245,7 +245,10 @@ async def _send_digest(app: Application, user_id: int, chat_id: int, user_cfg: d
         tz        = ZoneInfo(tz_key)
         now_local = datetime.now(tz=tz)
         rows      = _get_todays_reminders(user_id, tz)
-        birthday_lines = _get_upcoming_birthdays(tz, user_id)
+        from notification_preferences import user_preferences
+        from features_addon import is_quiet_now
+        birthday_lines = (_get_upcoming_birthdays(tz, user_id)
+                          if user_preferences(user_id)["birthday_enabled"] else [])
         todo_lines     = _get_digest_todos(user_id)
         text      = _format_digest(rows, tz, now_local, birthday_lines, todo_lines)
         # Погода
@@ -262,6 +265,7 @@ async def _send_digest(app: Application, user_id: int, chat_id: int, user_cfg: d
             chat_id=chat_id,
             text=text,
             message_thread_id=thread_id,
+            disable_notification=is_quiet_now(user_id),
         )
         log.info("digest sent | user=%s chat=%s | items=%d", user_id, chat_id, len(rows))
     except Exception as e:
@@ -294,6 +298,11 @@ async def _digest_loop(app: Application) -> None:
                     tz = ZoneInfo(DEFAULT_TZ_KEY)
 
                 now_local = datetime.now(tz=tz)
+                if now_local.weekday() >= 5:
+                    from notification_preferences import user_preferences
+                    weekend_time = user_preferences(int(user_id_str))["weekend_digest_time"]
+                    if weekend_time:
+                        digest_time = weekend_time
                 hh, mm    = map(int, digest_time.split(":"))
 
                 # Проверяем — сейчас время дайджеста? (с точностью до минуты)
@@ -309,13 +318,6 @@ async def _digest_loop(app: Application) -> None:
             raise
         except Exception as e:
             log.exception("digest_loop error: %r", e)
-
-        # Проверка дней рождения
-        try:
-            from birthday_addon import check_birthdays_daily
-            await check_birthdays_daily(app)
-        except Exception as e:
-            log.debug("birthday auto check: %r", e)
 
         # Проверяем каждые 30 секунд
         await asyncio.sleep(30)
@@ -342,7 +344,9 @@ async def cmd_digest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     rows      = _get_todays_reminders(user_id, tz)
 
     # Добавляем дни рождения на ближайшие 7 дней
-    birthday_lines = _get_upcoming_birthdays(tz, user_id)
+    from notification_preferences import user_preferences
+    birthday_lines = (_get_upcoming_birthdays(tz, user_id)
+                      if user_preferences(user_id)["birthday_enabled"] else [])
     todo_lines     = _get_digest_todos(user_id)
     text           = _format_digest(rows, tz, now_local, birthday_lines, todo_lines)
     # Погода
