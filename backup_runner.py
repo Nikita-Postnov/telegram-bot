@@ -145,7 +145,7 @@ def telegram_deliver(archive, data, day, files, size):
         raise BackupFailure("Не заданы параметры Telegram")
     command = [
         "proxychains", "curl", "-sS", "--connect-timeout", "15", "--max-time", "180",
-        "https://api.telegram.org/bot" + token + "/sendDocument",
+        "--config", "-",
         "-F", "chat_id=" + chat_id, "-F", "document=@" + str(archive),
         "-F", "caption=📦 Бэкап " + day + " (" + str(files) + " файлов, " + str(size) + " байт)",
     ]
@@ -154,7 +154,7 @@ def telegram_deliver(archive, data, day, files, size):
         try:
             env = dict(os.environ)
             env.pop("LD_PRELOAD", None)
-            result = subprocess.run(command, capture_output=True, text=True, timeout=200, env=env)
+            result = subprocess.run(command, input='url = "https://api.telegram.org/bot' + token + '/sendDocument"\n', capture_output=True, text=True, timeout=200, env=env)
             if result.returncode == 0:
                 response = json.loads(result.stdout)
                 if response.get("ok") is True:
@@ -211,10 +211,15 @@ def run(data=DATA_DIR, now=None, deliver=telegram_deliver):
             event["sha256"] = digest
             _publish_snapshot(staging, root, day)
             message_id = deliver(archive, data, day, files, event["size_bytes"])
+            if type(message_id) is not int or message_id <= 0:
+                raise BackupFailure("Telegram не вернул идентификатор сообщения")
             event["telegram_message_id"] = message_id
             event["status"] = "success"
             event["error"] = ""
-            _prune(root, date)
+            try:
+                _prune(root, date)
+            except OSError:
+                pass
             return event
         except Exception as exc:
             event["error"] = str(exc)[:300]
