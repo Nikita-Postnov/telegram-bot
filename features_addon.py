@@ -6,6 +6,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
@@ -61,13 +62,29 @@ def _save_quiet(data: dict) -> None:
     QUIET_HOURS_FILE.write_text(json.dumps(data), encoding="utf-8")
 
 
+def _quiet_user_timezone(user_id: int) -> ZoneInfo:
+    """Тихие часы используют персональный пояс, как и обычные напоминания."""
+    try:
+        if DB_PATH.exists():
+            with sqlite3.connect(DB_PATH, timeout=3) as connection:
+                row = connection.execute(
+                    "SELECT timezone FROM user_settings WHERE user_id = ?",
+                    (int(user_id),),
+                ).fetchone()
+            if row and row[0]:
+                return ZoneInfo(row[0])
+    except (sqlite3.Error, ValueError, TypeError, KeyError):
+        pass
+    return TZ
+
+
 def is_quiet_now(user_id: int) -> bool:
     """True, если сейчас тихие часы для данного пользователя."""
     entry = _load_quiet().get(str(user_id))
     if not entry:
         return False
     try:
-        now_local = datetime.now(tz=TZ)
+        now_local = datetime.now(tz=_quiet_user_timezone(user_id))
         sh, sm = map(int, entry["start"].split(":"))
         eh, em = map(int, entry["end"].split(":"))
         now_m   = now_local.hour * 60 + now_local.minute
@@ -96,7 +113,7 @@ def quiet_hours_end_ts(user_id: int) -> Optional[int]:
     if not entry:
         return None
     try:
-        now_local = datetime.now(tz=TZ)
+        now_local = datetime.now(tz=_quiet_user_timezone(user_id))
         eh, em = map(int, entry["end"].split(":"))
         candidate = now_local.replace(hour=eh, minute=em, second=0, microsecond=0)
         if candidate <= now_local:

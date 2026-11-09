@@ -217,3 +217,37 @@ def test_forced_birthday_test_does_not_update_daily_tracking(monkeypatch, tmp_pa
     bot.send_message.assert_awaited_once()
     assert bot.send_message.call_args.kwargs["chat_id"] == 100
     assert json.loads(mark_path.read_text()) == {"users": {"200": "2026-01-01"}}
+
+
+
+def test_quiet_hours_use_personal_timezone(monkeypatch, tmp_path):
+    import sqlite3
+    import features_addon as F
+    database = tmp_path / "reminders.db"
+    with sqlite3.connect(database) as c:
+        c.execute("CREATE TABLE user_settings (user_id INTEGER PRIMARY KEY, timezone TEXT)")
+        c.execute("INSERT INTO user_settings VALUES (100, 'Europe/Amsterdam')")
+    monkeypatch.setattr(F, "DB_PATH", database)
+    assert F._quiet_user_timezone(100).key == "Europe/Amsterdam"
+    assert F._quiet_user_timezone(200).key == F.TZ.key
+
+    real_datetime = datetime
+    class Clock:
+        @staticmethod
+        def now(*, tz):
+            return real_datetime(2026, 11, 10, 1, 30, tzinfo=tz)
+    monkeypatch.setattr(F, "datetime", Clock)
+    monkeypatch.setattr(F, "_load_quiet", lambda: {
+        "100": {"start": "23:00", "end": "08:00", "days": [0]}
+    })
+    assert F.is_quiet_now(100) is True
+    monkeypatch.setattr(F, "_load_quiet", lambda: {
+        "100": {"start": "23:00", "end": "08:00", "days": [1]}
+    })
+    assert F.is_quiet_now(100) is False
+
+
+def test_quiet_timezone_falls_back_when_db_is_missing(monkeypatch, tmp_path):
+    import features_addon as F
+    monkeypatch.setattr(F, "DB_PATH", tmp_path / "no-such.db")
+    assert F._quiet_user_timezone(100) == F.TZ
