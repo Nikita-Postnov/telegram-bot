@@ -350,6 +350,7 @@ async def post_init(app: Application) -> None:
         async def _test_notification_handler(request):
             import time as _tcheck
             from bot_poller import _quiet_silent
+            from notification_test_auth import verify_notification_test
             from telegram.error import Forbidden as _TgForbidden
             try:
                 payload = await request.json()
@@ -357,6 +358,14 @@ async def post_init(app: Application) -> None:
                 if type(uid) is not int or uid <= 0 or uid >= 10**16:
                     return _aiohttp_web.json_response(
                         {"ok": False, "error": "invalid_user"}, status=400)
+                timestamp = int(request.headers.get("X-NPCore-Notify-Timestamp", "0"))
+                signature = request.headers.get("X-NPCore-Notify-Signature", "")
+                if not verify_notification_test(uid, timestamp, signature):
+                    return _aiohttp_web.json_response(
+                        {"ok": False, "error": "unauthorized"}, status=403)
+            except (TypeError, ValueError):
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "unauthorized"}, status=403)
             except Exception:
                 return _aiohttp_web.json_response(
                     {"ok": False, "error": "bad_request"}, status=400)

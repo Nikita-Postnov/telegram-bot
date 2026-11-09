@@ -1018,19 +1018,15 @@ async def cmd_birthday_test(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if not found:
         out.append("Нет ДР в ближайшие 4 дня.")
 
-    # Сбрасываем дневной флаг и запускаем реальную рассылку
-    try:
-        if _birthday_auto_state_path.exists():
-            _birthday_auto_state_path.unlink()
-    except Exception:
-        pass
+    # НП: Тестовая команда не сбрасывает общую историю рассылки и не затрагивает чужие чаты.
     sent_note = ""
     try:
-        await check_birthdays_daily(context.application)
-        if found:
-            sent_note = "\n\n📤 Уведомления отправлены в чаты, привязанные к ДР."
+        sent = await check_birthdays_daily(
+            context.application, only_user_id=user_id, force=True
+        )
+        sent_note = f"\n\n📤 Тестовая отправка: {sent} сообщений. История ежедневной рассылки не изменена."
     except Exception as e:
-        sent_note = f"\n\n❌ Ошибка рассылки: {e}"
+        sent_note = f"\n\n❌ Ошибка тестовой рассылки: {e}"
 
     await reply("\n".join(out) + sent_note, parse_mode="HTML")
 
@@ -1069,7 +1065,25 @@ def _gift_lines(b) -> str:
     return "\n    \U0001f381 " + "; ".join(_h.escape(x) for x in g[:5]) + more
 
 
-async def check_birthdays_daily(app, *, due_only=False) -> None:
+def _persist_birthday_auto_state(state: dict) -> None:
+    # НП: Сохраняем подтверждённые отправки до обработки следующего получателя.
+    import os
+    import tempfile
+    path = _birthday_auto_state_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".birthday-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(state, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+async def check_birthdays_daily(app, *, due_only=False, only_user_id=None, force=False) -> int:
     """Рассылка ДР из birthdays.json, персонально и без дублей в течение дня."""
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
@@ -1092,7 +1106,9 @@ async def check_birthdays_daily(app, *, due_only=False) -> None:
     except Exception:
         return
     if not isinstance(bdays, list):
-        return
+        return 0
+
+    message_count = 0
 
     months = {1: "января", 2: "февраля", 3: "марта", 4: "апреля", 5: "мая",
               6: "июня", 7: "июля", 8: "августа", 9: "сентября",
@@ -1123,6 +1139,8 @@ async def check_birthdays_daily(app, *, due_only=False) -> None:
         by_owner.setdefault(uid, []).append(b)
 
     for uid, mine in by_owner.items():
+        if only_user_id is not None and uid != int(only_user_id):
+            continue
         tz = ZoneInfo("Europe/Moscow")
         try:
             tz_map = getattr(app, "bot_data", {}).get("user_tz", {})
@@ -1132,23 +1150,22 @@ async def check_birthdays_daily(app, *, due_only=False) -> None:
         now = datetime.now(tz=tz)
         today = now.strftime("%Y-%m-%d")
         key = str(uid)
-        if users_sent.get(key) == today:
+        if not force and users_sent.get(key) == today:
             continue
         # НП: Старый глобальный маркер предотвращает повторную рассылку в день миграции.
-        if legacy_state and str(state.get("last", "")).startswith(today):
+        if not force and legacy_state and str(state.get("last", "")).startswith(today):
             users_sent[key] = today
             continue
 
         prefs = user_preferences(uid)
-        if due_only:
+        if due_only and not force:
             digest_time = _notify_time_for_user(uid)
             setting = prefs["birthday_time"] or digest_time
             hh, mm = map(int, setting.split(":"))
             if (now.hour, now.minute) < (hh, mm):
                 continue
 
-        if not prefs["birthday_enabled"]:
-            users_sent[key] = today
+        if not prefs["birthday_enabled"] and not force:
             continue
 
         by_chat = {}
@@ -1163,7 +1180,17 @@ async def check_birthdays_daily(app, *, due_only=False) -> None:
                 slot = by_chat.setdefault(cid, {"tid": b.get("thread_id"), "by_delta": {}})
                 slot["by_delta"].setdefault(delta, (day.year, []))[1].append(b)
 
+        # НП: У каждого чата отдельное подтверждение, чтобы сбой одного чата
+        # НП: не вызвал повторную отправку уже доставленного другому чату.
+        chat_mark = f"{uid}:{today}"
+        sent_chats = state.get("sent_chats")
+        if not isinstance(sent_chats, dict):
+            sent_chats = {}
+        delivered = set(str(value) for value in sent_chats.get(chat_mark, []))
+        failed = False
         for cid, slot in by_chat.items():
+            if not force and str(cid) in delivered:
+                continue
             lines = []
             for delta in prefs["birthday_days"]:
                 if delta not in slot["by_delta"]:
@@ -1183,13 +1210,23 @@ async def check_birthdays_daily(app, *, due_only=False) -> None:
                     parse_mode="HTML",
                     disable_notification=is_quiet_now(uid),
                 )
+                message_count += 1
+                if not force:
+                    delivered.add(str(cid))
+                    sent_chats[chat_mark] = sorted(delivered)
+                    state["sent_chats"] = sent_chats
+                    _persist_birthday_auto_state(state)
             except Exception as exc:
-                log.error("birthday send error for uid=%s: %r", uid, exc)
-        users_sent[key] = today
+                failed = True
+                log.error("birthday send error for uid=%s chat=%s: %r", uid, cid, exc)
+        if not failed and not force:
+            users_sent[key] = today
 
-    state["users"] = users_sent
-    state["last"] = datetime.now(tz=ZoneInfo("Europe/Moscow")).strftime("%Y-%m-%d")
-    _birthday_auto_state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    if not force:
+        state["users"] = users_sent
+        state["last"] = datetime.now(tz=ZoneInfo("Europe/Moscow")).strftime("%Y-%m-%d")
+        _persist_birthday_auto_state(state)
+    return message_count
 
 
 def _notify_time_for_user(user_id: int) -> str:
