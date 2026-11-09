@@ -54,9 +54,31 @@ def _get_user_config(user_id: int) -> dict:
 
 
 def _set_user_config(user_id: int, data: dict) -> None:
-    cfg = _load_config()
-    cfg[str(user_id)] = data
-    _save_config(cfg)
+    # НП: Не перезаписываем настройки, пока MiniApp меняет их в другом процессе.
+    import fcntl
+    import os
+    import tempfile
+    import json
+    lock_path = _DIGEST_CFG_PATH.with_name(_DIGEST_CFG_PATH.name + ".lock")
+    _DIGEST_CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        cfg = _load_config()
+        current = cfg.get(str(user_id))
+        current = dict(current) if isinstance(current, dict) else {}
+        current.update(data)
+        cfg[str(user_id)] = current
+        fd, temporary = tempfile.mkstemp(prefix=".digest-", suffix=".tmp",
+                                        dir=str(_DIGEST_CFG_PATH.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(cfg, stream, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, _DIGEST_CFG_PATH)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
 
 # ── Доступ ────────────────────────────────────────────────────────────────────
@@ -312,7 +334,7 @@ async def _digest_loop(app: Application) -> None:
                     if last_sent != today_str:
                         await _send_digest(app, int(user_id_str), chat_id, user_cfg)
                         user_cfg["last_sent_date"] = today_str
-                        _set_user_config(int(user_id_str), user_cfg)
+                        _set_user_config(int(user_id_str), {"last_sent_date": today_str})
 
         except asyncio.CancelledError:
             raise

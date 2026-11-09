@@ -337,6 +337,17 @@ async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
             n = notes[0]
             if not await asyncio.to_thread(C.delivery_current, n):
                 continue
+            # НП: Отключаем выбранную категорию сообщений, не изменяя задачи списка.
+            from notification_preferences import user_preferences
+            settings = user_preferences(n["to"])
+            category_switch = {
+                "digest": "shared_changes_enabled",
+                "broadcast": "shared_manual_nudges_enabled",
+                "invite": "shared_invites_enabled",
+            }.get(n["kind"])
+            if category_switch and not settings[category_switch]:
+                await asyncio.to_thread(C.finish_notification, n, permanent=True)
+                continue
             app = getattr(context, 'application', None)
             if app is not None and not is_allowed(n['to'], app.bot_data):
                 await asyncio.to_thread(C.finish_notification, n, permanent=True)

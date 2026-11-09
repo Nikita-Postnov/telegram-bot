@@ -23,8 +23,16 @@ DEFAULTS = {
     "shared_sound": True,
     "quiet_days": [0, 1, 2, 3, 4, 5, 6],
     "quiet_escalated_sound": False,
+    "shared_changes_enabled": True,
+    "shared_manual_nudges_enabled": True,
+    "shared_invites_enabled": True,
+    "system_delivery_errors_enabled": True,
+    "system_delivery_errors_sound": True,
 }
-BOOLEAN_FIELDS = {"birthday_enabled", "reminder_sound", "shared_sound", "quiet_escalated_sound"}
+BOOLEAN_FIELDS = {"birthday_enabled", "reminder_sound", "shared_sound",
+                  "quiet_escalated_sound", "shared_changes_enabled",
+                  "shared_manual_nudges_enabled", "shared_invites_enabled",
+                  "system_delivery_errors_enabled", "system_delivery_errors_sound"}
 TIME_FIELDS = {"birthday_time", "weekend_digest_time"}
 DAYS_FIELDS = {"birthday_days", "quiet_days"}
 ALLOWED_BIRTHDAY_DAYS = {0, 1, 2, 3, 4, 7}

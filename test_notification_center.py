@@ -85,3 +85,53 @@ def test_photo_reminder_respects_silent_mode(monkeypatch, tmp_path, prefs):
                         attachment_type="photo", escalate_count=0)
     asyncio.run(POLLER.send_reminder_payload(bot, r, "Тест", None, None))
     assert bot.send_photo.call_args.kwargs["disable_notification"] is True
+
+
+
+def test_each_shared_notification_category_can_be_disabled(monkeypatch, prefs):
+    for kind, key in [
+        ("digest", "shared_changes_enabled"),
+        ("broadcast", "shared_manual_nudges_enabled"),
+        ("invite", "shared_invites_enabled"),
+    ]:
+        P.update_preferences(100, {key: False})
+        events = [{"kind": kind, "to": 100, "list_id": 50, "text": "Тест",
+                   "delivery_id": 1, "lease": "test"}]
+        completed = []
+        def claim():
+            return [events.pop(0)] if events else []
+        monkeypatch.setattr(SHARED.C, "claim_notifications", claim)
+        monkeypatch.setattr(SHARED.C, "delivery_current", lambda n: True)
+        monkeypatch.setattr(SHARED.C, "finish_notification",
+                            lambda n, **kw: completed.append((n, kw)))
+        bot = SimpleNamespace(send_message=AsyncMock())
+        asyncio.run(SHARED._tick(SimpleNamespace(application=None, bot=bot)))
+        assert len(completed) == 1
+        assert completed[0][1]["permanent"] is True
+        bot.send_message.assert_not_called()
+        P.update_preferences(100, {key: True})
+
+
+def test_category_defaults_do_not_suppress_legacy_notifications(prefs):
+    for key in ("shared_changes_enabled", "shared_manual_nudges_enabled",
+                "shared_invites_enabled", "system_delivery_errors_enabled"):
+        assert P.user_preferences(100)[key] is True
+
+
+def test_personal_birthday_times_are_independent(monkeypatch, tmp_path, prefs):
+    config_path = tmp_path / "digest_config.json"
+    config_path.write_text(json.dumps({
+        "100": {"time": "09:15"}, "200": {"time": "11:40"}
+    }))
+    monkeypatch.setattr(B, "_DIGEST_CFG_PATH", config_path)
+    assert B._notify_time_for_user(100) == "09:15"
+    assert B._notify_time_for_user(200) == "11:40"
+
+
+def test_notification_test_handler_requires_local_bot_route():
+    import inspect
+    import bot
+    src = inspect.getsource(bot)
+    assert '127.0.0.1", 9102' in src
+    assert '_health_app.router.add_post("/test_notification"' in src
+    assert 'status=429' in src

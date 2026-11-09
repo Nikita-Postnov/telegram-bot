@@ -436,20 +436,29 @@ async def poller(app: Application) -> None:
                         # не дойдёт) и не чаще одного раза на reminder за прогон.
                         _OWNER_ID = 507121583
                         if r.chat_id != _OWNER_ID:
-                            if not hasattr(poller, "_alerted"):
-                                poller._alerted = set()
-                            if r.id not in poller._alerted:
-                                poller._alerted.add(r.id)
-                                try:
-                                    await bot.send_message(
-                                        chat_id=_OWNER_ID,
-                                        text=(f"⚠️ Не доставлено напоминание #{r.id}\n"
-                                              f"chat={r.chat_id} user={r.user_id}\n"
-                                              f"причина: {type(e).__name__}: {str(e)[:150]}"),
-                                        disable_web_page_preview=True,
-                                    )
-                                except Exception:
-                                    logging.exception("failed to alert owner about undelivered #%s", r.id)
+                            from notification_preferences import user_preferences
+                            owner_cfg = user_preferences(_OWNER_ID)
+                            if owner_cfg["system_delivery_errors_enabled"]:
+                                if not hasattr(poller, "_alerted"):
+                                    poller._alerted = set()
+                                if r.id not in poller._alerted:
+                                    poller._alerted.add(r.id)
+                                    try:
+                                        await bot.send_message(
+                                            chat_id=_OWNER_ID,
+                                            text=(f"⚠️ Не доставлено напоминание #{r.id}\n"
+                                                  f"chat={r.chat_id} user={r.user_id}\n"
+                                                  f"причина: {type(e).__name__}: {str(e)[:150]}"),
+                                            disable_web_page_preview=True,
+                                            disable_notification=(
+                                                not owner_cfg["system_delivery_errors_sound"]
+                                                or is_quiet_now(_OWNER_ID)
+                                            ),
+                                        )
+                                    except Exception:
+                                        logging.exception(
+                                            "failed to alert owner about undelivered #%s", r.id
+                                        )
 
                         #НП: Ошибка Telegram не должна блокировать доставку в VK.
                     # Кросс-уведомление в VK — НЕЗАВИСИМО от TG.
