@@ -79,9 +79,15 @@ async def _try_escalate_recurring(db, r, ts: int) -> bool:
     return changed
 
 
-def _quiet_silent(user_id) -> bool:
-    """True -> слать без звука (тихий час). Fail-open: при ошибке со звуком."""
+def _quiet_silent(user_id, escalated=False) -> bool:
+    """Никогда не пропускаем доставку, только управляем звуком сообщения."""
     try:
+        from notification_preferences import user_preferences
+        prefs = user_preferences(user_id)
+        if not prefs["reminder_sound"]:
+            return True
+        if escalated and prefs["quiet_escalated_sound"]:
+            return False
         return bool(is_quiet_now(user_id))
     except Exception:
         return False
@@ -99,7 +105,7 @@ async def _send_with_retry(bot, r, send_text, _thread, kb, tries=(0, 2, 5, 10)):
                 message_thread_id=_thread,
                 disable_web_page_preview=True,
                 reply_markup=kb,
-                disable_notification=_quiet_silent(r.user_id),
+                disable_notification=_quiet_silent(r.user_id, getattr(r, "escalate_count", 0) > 0),
             )
         except RetryAfter as exc:
             if attempt + 1 >= len(tries):
@@ -129,6 +135,8 @@ async def send_reminder_payload(bot, r, send_text, thread, kb):
     file_id = getattr(r, "attachment_file_id", None)
     file_type = getattr(r, "attachment_type", None)
 
+    _silent = _quiet_silent(r.user_id, getattr(r, "escalate_count", 0) > 0)
+
     if file_id and file_type == "photo":
         return await bot.send_photo(
             chat_id=r.chat_id,
@@ -136,6 +144,7 @@ async def send_reminder_payload(bot, r, send_text, thread, kb):
             caption=r.text or None,
             message_thread_id=thread,
             reply_markup=kb,
+            disable_notification=_silent,
         )
 
     if file_id and file_type == "document":
@@ -145,6 +154,7 @@ async def send_reminder_payload(bot, r, send_text, thread, kb):
             caption=r.text or None,
             message_thread_id=thread,
             reply_markup=kb,
+            disable_notification=_silent,
         )
 
     if file_id and file_type == "video":
@@ -154,6 +164,7 @@ async def send_reminder_payload(bot, r, send_text, thread, kb):
             caption=r.text or None,
             message_thread_id=thread,
             reply_markup=kb,
+            disable_notification=_silent,
         )
 
     return await _send_with_retry(
@@ -425,20 +436,29 @@ async def poller(app: Application) -> None:
                         # не дойдёт) и не чаще одного раза на reminder за прогон.
                         _OWNER_ID = 507121583
                         if r.chat_id != _OWNER_ID:
-                            if not hasattr(poller, "_alerted"):
-                                poller._alerted = set()
-                            if r.id not in poller._alerted:
-                                poller._alerted.add(r.id)
-                                try:
-                                    await bot.send_message(
-                                        chat_id=_OWNER_ID,
-                                        text=(f"⚠️ Не доставлено напоминание #{r.id}\n"
-                                              f"chat={r.chat_id} user={r.user_id}\n"
-                                              f"причина: {type(e).__name__}: {str(e)[:150]}"),
-                                        disable_web_page_preview=True,
-                                    )
-                                except Exception:
-                                    logging.exception("failed to alert owner about undelivered #%s", r.id)
+                            from notification_preferences import user_preferences
+                            owner_cfg = user_preferences(_OWNER_ID)
+                            if owner_cfg["system_delivery_errors_enabled"]:
+                                if not hasattr(poller, "_alerted"):
+                                    poller._alerted = set()
+                                if r.id not in poller._alerted:
+                                    poller._alerted.add(r.id)
+                                    try:
+                                        await bot.send_message(
+                                            chat_id=_OWNER_ID,
+                                            text=(f"⚠️ Не доставлено напоминание #{r.id}\n"
+                                                  f"chat={r.chat_id} user={r.user_id}\n"
+                                                  f"причина: {type(e).__name__}: {str(e)[:150]}"),
+                                            disable_web_page_preview=True,
+                                            disable_notification=(
+                                                not owner_cfg["system_delivery_errors_sound"]
+                                                or is_quiet_now(_OWNER_ID)
+                                            ),
+                                        )
+                                    except Exception:
+                                        logging.exception(
+                                            "failed to alert owner about undelivered #%s", r.id
+                                        )
 
                         #НП: Ошибка Telegram не должна блокировать доставку в VK.
                     # Кросс-уведомление в VK — НЕЗАВИСИМО от TG.

@@ -1069,26 +1069,24 @@ def _gift_lines(b) -> str:
     return "\n    \U0001f381 " + "; ".join(_h.escape(x) for x in g[:5]) + more
 
 
-async def check_birthdays_daily(app) -> None:
-    """Автопроверка ДР — вызывается job_queue ежедневно в 07:30."""
-    import json
-    from datetime import datetime
+async def check_birthdays_daily(app, *, due_only=False) -> None:
+    """Рассылка ДР из birthdays.json, персонально и без дублей в течение дня."""
+    from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
-    TZ_check = ZoneInfo("Europe/Moscow")
-    now = datetime.now(tz=TZ_check)
-
+    from notification_preferences import user_preferences
+    from features_addon import is_quiet_now
 
     try:
-        st = json.loads(_birthday_auto_state_path.read_text()) if _birthday_auto_state_path.exists() else {}
+        state = json.loads(_birthday_auto_state_path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            state = {}
     except Exception:
-        st = {}
+        state = {}
+    users_sent = state.get("users")
+    legacy_state = not isinstance(users_sent, dict)
+    users_sent = users_sent if isinstance(users_sent, dict) else {}
 
-    today_str = now.strftime("%Y-%m-%d")
-    if st.get("last", "").startswith(today_str):
-        return
-
-    # Загрузить birthdays
-    bdays_path = __import__("pathlib").Path("/root/telegram_bot/Data/birthdays.json")
+    bdays_path = Path("/root/telegram_bot/Data/birthdays.json")
     try:
         bdays = json.loads(bdays_path.read_text(encoding="utf-8"))
     except Exception:
@@ -1096,21 +1094,10 @@ async def check_birthdays_daily(app) -> None:
     if not isinstance(bdays, list):
         return
 
-    from datetime import timedelta
-    RU_M = {1:"января",2:"февраля",3:"марта",4:"апреля",5:"мая",6:"июня",
-            7:"июля",8:"августа",9:"сентября",10:"октября",11:"ноября",12:"декабря"}
-
-    def _match(b, d):
-        return b.get("day") == d.day and b.get("month") == d.month
-
-    def _fmt(b, target_year):
-        name = b.get("name", "?")
-        year = b.get("birth_year")
-        age_str = f" ({target_year - year} лет)" if year else ""
-        return f"\U0001f382 {name}{age_str}" + _gift_lines(b)
-
-    d0 = now.date()
-    DELTA_LABELS = {
+    months = {1: "января", 2: "февраля", 3: "марта", 4: "апреля", 5: "мая",
+              6: "июня", 7: "июля", 8: "августа", 9: "сентября",
+              10: "октября", 11: "ноября", 12: "декабря"}
+    labels = {
         0: "\U0001f382 <b>Сегодня день рождения:</b>",
         1: "\u23f0 <b>Завтра день рождения:</b>",
         2: "\U0001f4c5 <b>Послезавтра день рождения:</b>",
@@ -1118,57 +1105,104 @@ async def check_birthdays_daily(app) -> None:
         4: "\U0001f4c5 <b>Через 4 дня день рождения:</b>",
         7: "\U0001f381 <b>Через неделю день рождения — время выбрать подарок:</b>",
     }
-    # BDAYGIFT v1: за неделю — только тем, у кого записаны идеи подарков
-    DELTAS = (0, 1, 2, 3, 4, 7)
-    # Группируем ДР по чату-владельцу: в каждый чат уходят ТОЛЬКО его записи,
-    # чтобы ДР одного пользователя не утекали в чат другого.
-    any_hits = False
-    # chat_id -> {"tid": thread_id, "bds": [(b, target_year), ...]}
-    per_chat: dict = {}
-    for delta in DELTAS:
-        d = d0 + timedelta(days=delta)
-        for b in bdays:
-            if not _match(b, d):
-                continue
-            if delta == 7 and not _gifts_of(b):
-                continue
-            cid = b.get("chat_id")
-            if not cid:
-                continue
-            any_hits = True
-            slot = per_chat.setdefault(cid, {"tid": b.get("thread_id"),
-                                             "by_delta": {}})
-            slot["by_delta"].setdefault(delta, (d.year, []))[1].append(b)
 
-    if not any_hits:
-        st["last"] = today_str
-        _birthday_auto_state_path.write_text(json.dumps(st))
-        return
+    def format_birthday(b, year):
+        name = b.get("name", "?")
+        birth_year = b.get("birth_year")
+        age = f" ({year - birth_year} лет)" if isinstance(birth_year, int) else ""
+        return f"\U0001f382 {name}{age}" + _gift_lines(b)
 
-    for cid, slot in per_chat.items():
-        lines_out = []
-        for delta in DELTAS:
-            if delta not in slot["by_delta"]:
-                continue
-            yr, bds = slot["by_delta"][delta]
-            lines_out.append(DELTA_LABELS[delta])
-            lines_out.append("")
-            for b in bds:
-                lines_out.append(_fmt(b, yr))
-            lines_out.append("")
-        text = "\n".join(lines_out).strip()
-        if not text:
+    by_owner = {}
+    for b in bdays:
+        if not isinstance(b, dict) or not b.get("chat_id"):
             continue
         try:
-            await app.bot.send_message(
-                chat_id=cid, message_thread_id=slot["tid"],
-                text=text, parse_mode="HTML",
-            )
-        except Exception as e:
-            __import__("logging").getLogger("birthday_auto").error("send error: %r", e)
+            uid = int(b.get("user_id") or _OWNER_ID_STR)
+        except (ValueError, TypeError):
+            continue
+        by_owner.setdefault(uid, []).append(b)
 
-    st["last"] = today_str
-    _birthday_auto_state_path.write_text(json.dumps(st))
+    for uid, mine in by_owner.items():
+        tz = ZoneInfo("Europe/Moscow")
+        try:
+            tz_map = getattr(app, "bot_data", {}).get("user_tz", {})
+            tz = ZoneInfo(tz_map.get(uid, "Europe/Moscow"))
+        except (ValueError, KeyError, TypeError):
+            pass
+        now = datetime.now(tz=tz)
+        today = now.strftime("%Y-%m-%d")
+        key = str(uid)
+        if users_sent.get(key) == today:
+            continue
+        # НП: Старый глобальный маркер предотвращает повторную рассылку в день миграции.
+        if legacy_state and str(state.get("last", "")).startswith(today):
+            users_sent[key] = today
+            continue
+
+        prefs = user_preferences(uid)
+        if due_only:
+            digest_time = _notify_time_for_user(uid)
+            setting = prefs["birthday_time"] or digest_time
+            hh, mm = map(int, setting.split(":"))
+            if (now.hour, now.minute) < (hh, mm):
+                continue
+
+        if not prefs["birthday_enabled"]:
+            users_sent[key] = today
+            continue
+
+        by_chat = {}
+        for delta in prefs["birthday_days"]:
+            day = now.date() + timedelta(days=delta)
+            for b in mine:
+                if b.get("day") != day.day or b.get("month") != day.month:
+                    continue
+                if delta == 7 and not _gifts_of(b):
+                    continue
+                cid = b["chat_id"]
+                slot = by_chat.setdefault(cid, {"tid": b.get("thread_id"), "by_delta": {}})
+                slot["by_delta"].setdefault(delta, (day.year, []))[1].append(b)
+
+        for cid, slot in by_chat.items():
+            lines = []
+            for delta in prefs["birthday_days"]:
+                if delta not in slot["by_delta"]:
+                    continue
+                year, matched = slot["by_delta"][delta]
+                lines.extend([labels[delta], ""])
+                lines.extend(format_birthday(b, year) for b in matched)
+                lines.append("")
+            message = "\n".join(lines).strip()
+            if not message:
+                continue
+            try:
+                await app.bot.send_message(
+                    chat_id=cid,
+                    message_thread_id=slot["tid"] if int(cid) < 0 else None,
+                    text=message,
+                    parse_mode="HTML",
+                    disable_notification=is_quiet_now(uid),
+                )
+            except Exception as exc:
+                log.error("birthday send error for uid=%s: %r", uid, exc)
+        users_sent[key] = today
+
+    state["users"] = users_sent
+    state["last"] = datetime.now(tz=ZoneInfo("Europe/Moscow")).strftime("%Y-%m-%d")
+    _birthday_auto_state_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+
+def _notify_time_for_user(user_id: int) -> str:
+    """Время ДР по умолчанию следует за временем дайджеста этого пользователя."""
+    try:
+        config = json.loads(_DIGEST_CFG_PATH.read_text(encoding="utf-8"))
+        value = config.get(str(user_id), {}).get("time", "07:30")
+        hour, minute = map(int, value.split(":"))
+        if 0 <= hour < 24 and 0 <= minute < 60:
+            return f"{hour:02d}:{minute:02d}"
+    except Exception:
+        pass
+    return "07:30"
 
 
 _DIGEST_CFG_PATH = Path("/root/telegram_bot/Data/digest_config.json")
@@ -1188,24 +1222,18 @@ def _notify_time() -> tuple[int, int]:
 
 
 async def schedule_birthday_check(app: Application) -> None:
-    """Запускает фоновую задачу проверки ДР каждый день в 07:30 MSK."""
+    """Проверка пользовательского времени ДР; уже отправленные сутки не дублируем."""
     import asyncio
-    from datetime import datetime as _dt
 
     async def _loop():
         while True:
-            now = _dt.now(tz=TZ)
-            _bh, _bm = _notify_time()
-            target = now.replace(hour=_bh, minute=_bm, second=0, microsecond=0)
-            if now >= target:
-                target = target + __import__("datetime").timedelta(days=1)
-            wait = (target - now).total_seconds()
-            log.info("birthday_check | next run in %.0f seconds (%s)", wait, target.strftime("%d.%m %H:%M"))
-            await asyncio.sleep(wait)
             try:
-                await check_birthdays_daily(app)
-            except Exception as e:
-                log.exception("birthday_check error: %r", e)
+                await check_birthdays_daily(app, due_only=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.exception("birthday_check error: %r", exc)
+            await asyncio.sleep(30)
 
     app.bot_data["birthday_check_task"] = asyncio.create_task(_loop())
-    log.info("birthday_addon | scheduled daily check at 07:30")
+    log.info("birthday_addon | personal notification times enabled")

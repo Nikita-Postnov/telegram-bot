@@ -344,11 +344,49 @@ async def post_init(app: Application) -> None:
                 return _aiohttp_web.json_response(
                     {"ok": False, "error": str(_e)[:200]}, status=500)
 
+        # НП: Тестовое сообщение отправляется только через локальный бот по запросу MiniApp.
+        # НП: Сервис слушает 127.0.0.1; внешний API проверяет подпись Telegram.
+        _test_notification_last = {}
+        async def _test_notification_handler(request):
+            import time as _tcheck
+            from bot_poller import _quiet_silent
+            from telegram.error import Forbidden as _TgForbidden
+            try:
+                payload = await request.json()
+                uid = payload.get("uid") if isinstance(payload, dict) else None
+                if type(uid) is not int or uid <= 0 or uid >= 10**16:
+                    return _aiohttp_web.json_response(
+                        {"ok": False, "error": "invalid_user"}, status=400)
+            except Exception:
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "bad_request"}, status=400)
+            now = _tcheck.monotonic()
+            if now - _test_notification_last.get(uid, -1e9) < 60:
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "rate_limited"}, status=429)
+            try:
+                await app.bot.send_message(
+                    chat_id=uid,
+                    text="🔔 NPCore — тестовое уведомление.\n"
+                         "Настройки звука применены; итоговый звук зависит и от Telegram.",
+                    disable_notification=_quiet_silent(uid),
+                )
+                _test_notification_last[uid] = now
+                return _aiohttp_web.json_response({"ok": True, "sent": True})
+            except _TgForbidden:
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "bot_not_started"}, status=403)
+            except Exception:
+                logging.exception("test notification failed to user %s", uid)
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "delivery_failed"}, status=502)
+
         _health_app = _aiohttp_web.Application()
         _health_app.router.add_get("/healthz", _health_handler)
         _health_app.router.add_post("/wake", _wake_handler)
         _health_app.router.add_post("/doctor_fix", _doctor_fix_handler)
         _health_app.router.add_post("/notify_dm", _notify_dm_handler)
+        _health_app.router.add_post("/test_notification", _test_notification_handler)
         try:
             import recall_addon as _recall
             _health_app.router.add_post("/recall", _recall.http_handler(app))

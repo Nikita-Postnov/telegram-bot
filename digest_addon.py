@@ -54,9 +54,31 @@ def _get_user_config(user_id: int) -> dict:
 
 
 def _set_user_config(user_id: int, data: dict) -> None:
-    cfg = _load_config()
-    cfg[str(user_id)] = data
-    _save_config(cfg)
+    # НП: Не перезаписываем настройки, пока MiniApp меняет их в другом процессе.
+    import fcntl
+    import os
+    import tempfile
+    import json
+    lock_path = _DIGEST_CFG_PATH.with_name(_DIGEST_CFG_PATH.name + ".lock")
+    _DIGEST_CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        cfg = _load_config()
+        current = cfg.get(str(user_id))
+        current = dict(current) if isinstance(current, dict) else {}
+        current.update(data)
+        cfg[str(user_id)] = current
+        fd, temporary = tempfile.mkstemp(prefix=".digest-", suffix=".tmp",
+                                        dir=str(_DIGEST_CFG_PATH.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(cfg, stream, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, _DIGEST_CFG_PATH)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
 
 # ── Доступ ────────────────────────────────────────────────────────────────────
@@ -245,7 +267,10 @@ async def _send_digest(app: Application, user_id: int, chat_id: int, user_cfg: d
         tz        = ZoneInfo(tz_key)
         now_local = datetime.now(tz=tz)
         rows      = _get_todays_reminders(user_id, tz)
-        birthday_lines = _get_upcoming_birthdays(tz, user_id)
+        from notification_preferences import user_preferences
+        from features_addon import is_quiet_now
+        birthday_lines = (_get_upcoming_birthdays(tz, user_id)
+                          if user_preferences(user_id)["birthday_enabled"] else [])
         todo_lines     = _get_digest_todos(user_id)
         text      = _format_digest(rows, tz, now_local, birthday_lines, todo_lines)
         # Погода
@@ -262,6 +287,7 @@ async def _send_digest(app: Application, user_id: int, chat_id: int, user_cfg: d
             chat_id=chat_id,
             text=text,
             message_thread_id=thread_id,
+            disable_notification=is_quiet_now(user_id),
         )
         log.info("digest sent | user=%s chat=%s | items=%d", user_id, chat_id, len(rows))
     except Exception as e:
@@ -294,6 +320,11 @@ async def _digest_loop(app: Application) -> None:
                     tz = ZoneInfo(DEFAULT_TZ_KEY)
 
                 now_local = datetime.now(tz=tz)
+                if now_local.weekday() >= 5:
+                    from notification_preferences import user_preferences
+                    weekend_time = user_preferences(int(user_id_str))["weekend_digest_time"]
+                    if weekend_time:
+                        digest_time = weekend_time
                 hh, mm    = map(int, digest_time.split(":"))
 
                 # Проверяем — сейчас время дайджеста? (с точностью до минуты)
@@ -303,19 +334,12 @@ async def _digest_loop(app: Application) -> None:
                     if last_sent != today_str:
                         await _send_digest(app, int(user_id_str), chat_id, user_cfg)
                         user_cfg["last_sent_date"] = today_str
-                        _set_user_config(int(user_id_str), user_cfg)
+                        _set_user_config(int(user_id_str), {"last_sent_date": today_str})
 
         except asyncio.CancelledError:
             raise
         except Exception as e:
             log.exception("digest_loop error: %r", e)
-
-        # Проверка дней рождения
-        try:
-            from birthday_addon import check_birthdays_daily
-            await check_birthdays_daily(app)
-        except Exception as e:
-            log.debug("birthday auto check: %r", e)
 
         # Проверяем каждые 30 секунд
         await asyncio.sleep(30)
@@ -342,7 +366,9 @@ async def cmd_digest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     rows      = _get_todays_reminders(user_id, tz)
 
     # Добавляем дни рождения на ближайшие 7 дней
-    birthday_lines = _get_upcoming_birthdays(tz, user_id)
+    from notification_preferences import user_preferences
+    birthday_lines = (_get_upcoming_birthdays(tz, user_id)
+                      if user_preferences(user_id)["birthday_enabled"] else [])
     todo_lines     = _get_digest_todos(user_id)
     text           = _format_digest(rows, tz, now_local, birthday_lines, todo_lines)
     # Погода

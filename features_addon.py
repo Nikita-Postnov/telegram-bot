@@ -19,6 +19,37 @@ QUIET_HOURS_FILE = BASE_DIR / "quiet_hours.json"
 
 # ─── Тихие часы: утилиты (вызываются из bot.py) ──────────────────────────────
 
+def _patch_quiet(uid: int, value: dict | None) -> None:
+    # НП: Согласованная запись с Dashboard, без потери соседних пользователей.
+    import fcntl
+    import os
+    import tempfile
+    QUIET_HOURS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = QUIET_HOURS_FILE.with_name(QUIET_HOURS_FILE.name + ".lock")
+    with open(lock_path, "a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        data = _load_quiet()
+        if value is None:
+            data.pop(str(uid), None)
+        else:
+            current = data.get(str(uid))
+            current = current if isinstance(current, dict) else {}
+            data[str(uid)] = {**current, **value}
+        fd, temporary = tempfile.mkstemp(prefix=".quiet-", suffix=".tmp",
+                                        dir=str(QUIET_HOURS_FILE.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(data, stream, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, QUIET_HOURS_FILE)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+
+
+
 def _load_quiet() -> dict:
     try:
         return json.loads(QUIET_HOURS_FILE.read_text(encoding="utf-8"))
@@ -42,9 +73,19 @@ def is_quiet_now(user_id: int) -> bool:
         now_m   = now_local.hour * 60 + now_local.minute
         start_m = sh * 60 + sm
         end_m   = eh * 60 + em
+        days = entry.get("days")
+        # НП: У промежутка через полночь часы после 00:00 относятся к предыдущему дню.
+        weekday = now_local.weekday()
         if start_m <= end_m:
-            return start_m <= now_m < end_m
-        return now_m >= start_m or now_m < end_m   # переход через полночь
+            active = start_m <= now_m < end_m
+        else:
+            active = now_m >= start_m or now_m < end_m
+            if now_m < end_m:
+                weekday = (weekday - 1) % 7
+        if days is not None:
+            if not isinstance(days, list) or weekday not in days:
+                return False
+        return active
     except Exception:
         return False
 
@@ -80,9 +121,10 @@ async def cmd_quieton(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not re.match(r"^\d{1,2}:\d{2}$", start) or not re.match(r"^\d{1,2}:\d{2}$", end):
         await update.message.reply_text("Неверный формат. Пример: /quieton 23:00 08:00")
         return
-    data = _load_quiet()
-    data[str(update.effective_user.id)] = {"start": start, "end": end}
-    _save_quiet(data)
+    from notification_preferences import user_preferences
+    days = user_preferences(update.effective_user.id)["quiet_days"]
+    _patch_quiet(update.effective_user.id,
+                 {"start": start, "end": end, "days": days})
     await update.message.reply_text(
         f"🔕 Тихие часы установлены: {start} — {end}\n"
         "Напоминания в этот период приходят без звука."
@@ -94,8 +136,7 @@ async def cmd_quietoff(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     uid = str(update.effective_user.id)
     data = _load_quiet()
     if uid in data:
-        del data[uid]
-        _save_quiet(data)
+        _patch_quiet(update.effective_user.id, None)
         await update.message.reply_text("🔔 Тихие часы отключены.")
     else:
         await update.message.reply_text("Тихие часы не были установлены.")
