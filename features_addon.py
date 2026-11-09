@@ -91,7 +91,10 @@ async def cmd_quieton(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text("Неверный формат. Пример: /quieton 23:00 08:00")
         return
     data = _load_quiet()
-    data[str(update.effective_user.id)] = {"start": start, "end": end}
+    uid = str(update.effective_user.id)
+    old = data.get(uid) or {}
+    data[uid] = {"start": start, "end": end,
+                 "days": old.get("days", list(range(7)))}
     _save_quiet(data)
     await update.message.reply_text(
         f"🔕 Тихие часы установлены: {start} — {end}\n"
