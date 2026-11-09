@@ -52,6 +52,13 @@ class BackupTests(unittest.TestCase):
         self.assertIn("ok=false", self.status()["error"])
         self.assertTrue((self.root / "backups/2026-11-09/reminders.db").exists())
 
+    def test_cleanup_failure_does_not_mark_delivery_failed(self):
+        with patch.object(runner, "_prune", side_effect=OSError("readonly")):
+            event = runner.run(data=self.root, now=self.date, deliver=lambda *args: 9876)
+        self.assertEqual(event["status"], "success")
+        self.assertEqual(event["telegram_message_id"], 9876)
+        self.assertEqual(self.status()["status"], "success")
+
     def test_corrupted_database_does_not_send(self):
         (self.root / "reminders.db").write_text("not a sqlite database")
         with self.assertRaises(Exception):
