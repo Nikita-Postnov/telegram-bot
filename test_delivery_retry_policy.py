@@ -26,7 +26,7 @@ def test_uncertain_or_rejected_send_is_not_retried(env, monkeypatch, error):
     import bot_poller
 
     monkeypatch.setattr(
-        bot_poller, "_quiet_silent", lambda user_id: False
+        bot_poller, "_quiet_silent", lambda user_id, escalated=False: False
     )
 
     class Bot:
@@ -53,7 +53,7 @@ def test_rate_limit_allows_retry(env, monkeypatch):
     import bot_poller
 
     monkeypatch.setattr(
-        bot_poller, "_quiet_silent", lambda user_id: False
+        bot_poller, "_quiet_silent", lambda user_id, escalated=False: False
     )
 
     delays = []
