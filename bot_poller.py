@@ -167,6 +167,39 @@ async def send_reminder_payload(bot, r, send_text, thread, kb):
             disable_notification=_silent,
         )
 
+    #НП: MiniApp хранит файлы локально и записывает JSON в reminders.attachments.
+    #НП: Эти вложения не имеют Telegram file_id; отправляем исходные файлы.
+    from reminder_media import caption_fits, send_file, stored_files
+
+    files = stored_files(r)
+    if files:
+        if caption_fits(send_text):
+            # Первое вложение является самим уведомлением с кнопками.
+            sent = await send_file(
+                bot, r, files[0], thread, _silent,
+                caption=send_text, keyboard=kb,
+            )
+            additional = files[1:]
+        else:
+            # Длинный текст не помещается в caption Telegram (1024 UTF-16).
+            sent = await _send_with_retry(bot, r, send_text, thread, kb)
+            additional = files
+
+        for file in additional:
+            try:
+                await send_file(
+                    bot, r, file, thread, _silent,
+                    caption="📎 " + file[1][:900],
+                )
+            except Exception:
+                # Основное напоминание уже отправлено; ошибка дополнительного
+                # вложения не должна вызвать повтор его сообщения с кнопками.
+                logging.exception(
+                    "reminder extra attachment failed | id=%s name=%s",
+                    r.id, file[1],
+                )
+        return sent
+
     return await _send_with_retry(
         bot, r, send_text, thread, kb
     )
