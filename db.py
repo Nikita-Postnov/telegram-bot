@@ -36,6 +36,7 @@ class ReminderRow:
     vk_peer_id: Optional[int] = None
     attachment_file_id: Optional[str] = None
     attachment_type: Optional[str] = None
+    attachments: Optional[str] = None
     cron_expr: Optional[str] = None
     geo_lat: Optional[float] = None
     geo_lon: Optional[float] = None
@@ -139,6 +140,7 @@ class Db:
             vk_peer_id=int(r["vk_peer_id"]) if "vk_peer_id" in keys and r["vk_peer_id"] is not None else None,
             attachment_file_id=str(r["attachment_file_id"]) if "attachment_file_id" in keys and r["attachment_file_id"] is not None else None,
             attachment_type=str(r["attachment_type"]) if "attachment_type" in keys and r["attachment_type"] is not None else None,
+            attachments=str(r["attachments"]) if "attachments" in keys and r["attachments"] is not None else None,
             cron_expr=str(r["cron_expr"]) if "cron_expr" in keys and r["cron_expr"] is not None else None,
             geo_lat=float(r["geo_lat"]) if "geo_lat" in keys and r["geo_lat"] is not None else None,
             geo_lon=float(r["geo_lon"]) if "geo_lon" in keys and r["geo_lon"] is not None else None,
