@@ -36,7 +36,6 @@ class ReminderRow:
     vk_peer_id: Optional[int] = None
     attachment_file_id: Optional[str] = None
     attachment_type: Optional[str] = None
-    attachments: Optional[str] = None
     cron_expr: Optional[str] = None
     geo_lat: Optional[float] = None
     geo_lon: Optional[float] = None
@@ -50,6 +49,7 @@ class ReminderRow:
     card_msg_id: Optional[int] = None
     escalate_count: int = 0
     pause_until_utc_ts: Optional[int] = None
+    attachments: Optional[str] = None
 
 
 POLLER_DUE_SLACK = 1  # сек look-ahead: дело на границе секунды не промахивается
