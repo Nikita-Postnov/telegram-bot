@@ -284,6 +284,17 @@ class TestNotifications:
 
 
 class TestBotRender:
+    def test_tick_runs_daily_cleanup_even_without_notifications(self, monkeypatch):
+        import asyncio
+        from types import SimpleNamespace
+        import shared_addon as A
+
+        calls = []
+        monkeypatch.setattr(A.C, 'cleanup_completed', lambda: calls.append('cleanup'))
+        monkeypatch.setattr(A.C, 'claim_notifications', lambda: [])
+        asyncio.run(A._tick(SimpleNamespace()))
+        assert calls == ['cleanup']
+
     def test_notification_job_checks_within_five_seconds_including_startup(self, monkeypatch):
         from types import SimpleNamespace
 
