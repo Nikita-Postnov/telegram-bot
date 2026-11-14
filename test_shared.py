@@ -10,12 +10,19 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, "/root/telegram_bot")
+# Импортируем проверяемый кандидат из текущей рабочей копии, а не службу VPS.
+_test_root = Path(__file__).resolve().parent
+sys.path.insert(0, str(_test_root))
 
 import shared_core as C
+
+assert Path(C.__file__).resolve() == (_test_root / "shared_core.py").resolve(), (
+    "Регрессионные тесты импортировали рабочий shared_core вместо кандидата"
+)
 
 O, M, X, Z = 1, 2, 3, 4          # владелец, участник, посторонний, ещё один
 
