@@ -327,6 +327,10 @@ def _is_quiet(uid: int) -> bool:
 
 
 async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        await asyncio.to_thread(C.cleanup_completed)
+    except Exception as e:
+        log.warning("shared daily completed-item cleanup failed: %r", e)
     # Claim one recipient at a time: a slow send cannot expire the leases of
     # recipients still waiting in this batch. Successful sends are not retried.
     for _ in range(50):
