@@ -4,7 +4,6 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
 
 import shared_core as S
 
@@ -122,12 +121,15 @@ class CompletedNextDayTests(unittest.TestCase):
                       "VALUES (1,'Старый выполненный',1,111,111,100,100)")
         S.DB_PATH = original
         S.init_db()
+        list_id = S.create_list(111, "Старый список")
+        self.assertEqual(list_id, 1)
         stamped = self.rows("SELECT done_at FROM shared_items WHERE id=1")[0][0]
         self.assertEqual(stamped, self.clock)
         self.assertEqual(S.cleanup_completed(now=self.clock), 0)
-        self.move(15, 0, 1)
-        self.assertEqual(S.cleanup_completed(now=self.clock), 0)  # нет активного списка
         self.assertEqual(len(self.rows("SELECT id FROM shared_items")), 1)
+        self.move(15, 0, 1)
+        self.assertEqual(S.cleanup_completed(now=self.clock), 1)
+        self.assertEqual(len(self.rows("SELECT id FROM shared_items")), 0)
 
     def test_repeated_same_day_cleanup_no_duplicate_history_or_premature_delete(self):
         lid = S.create_list(111, "Календарь")
