@@ -87,6 +87,26 @@ for name in sys.argv[1:]:
 print('SYNTAX_PASS')
 PY
 
+echo "=== КОНТРОЛЬ ИЗОЛЯЦИИ МОДУЛЕЙ ==="
+(
+  cd "$wt"
+  PYTHONPATH="$wt" "$python" - "$wt" <<'PY'
+import pathlib
+import sys
+import shared_core
+import shared_addon
+root = pathlib.Path(sys.argv[1]).resolve()
+for module in (shared_core, shared_addon):
+    actual = pathlib.Path(module.__file__).resolve()
+    expected = root / (module.__name__ + '.py')
+    if actual != expected:
+        raise RuntimeError(f'Загружена рабочая версия вместо тестовой: {actual}')
+if not callable(getattr(shared_core, 'cleanup_completed', None)):
+    raise RuntimeError('В кандидате отсутствует очистка общих списков')
+print('TEST_IMPORT_ISOLATED')
+PY
+)
+
 echo "=== ТЕСТЫ НА ВРЕМЕННОЙ БАЗЕ ==="
 (
   cd "$wt"
