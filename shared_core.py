@@ -22,6 +22,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from contextlib import closing
 from pathlib import Path
 from typing import Optional
@@ -39,9 +40,11 @@ DELIVERY_TTL_SEC = 7 * 86400
 MAX_PERSONAL_REMINDERS = 50
 MAX_REMINDER_AHEAD_SEC = 366 * 86400
 BROADCAST_COOLDOWN_SEC = 60
+SHARED_DAY_TZ = timezone(timedelta(hours=3))  # Московское время, единое для списка
 KINDS = ("shop", "todo")
 
 _lock = threading.Lock()
+_last_completed_cleanup_day = None
 
 
 class AccessDenied(Exception):
@@ -84,6 +87,7 @@ CREATE TABLE IF NOT EXISTS shared_items (
     done INTEGER NOT NULL DEFAULT 0,
     added_by INTEGER NOT NULL,
     done_by INTEGER,
+    done_at REAL,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     version INTEGER NOT NULL DEFAULT 1
@@ -178,6 +182,7 @@ def _connect() -> sqlite3.Connection:
 
 
 def init_db() -> None:
+    global _last_completed_cleanup_day
     with _lock, _connect() as c:
         c.executescript(_SCHEMA)
         #НП: Ключ адресной записи защищает от повторного сохранения.
@@ -200,15 +205,64 @@ def init_db() -> None:
             c.execute("ALTER TABLE shared_items ADD COLUMN quantity TEXT NOT NULL DEFAULT '1'")
         if 'unit' not in columns:
             c.execute("ALTER TABLE shared_items ADD COLUMN unit TEXT NOT NULL DEFAULT 'шт'")
+        if 'done_at' not in columns:
+            c.execute('ALTER TABLE shared_items ADD COLUMN done_at REAL')
+            # Старые отметки безопасно сохраняются до следующего дня после обновления.
+            c.execute('UPDATE shared_items SET done_at=? WHERE done=1', (_now(),))
+        c.execute('CREATE INDEX IF NOT EXISTS idx_shared_items_completed '
+                  'ON shared_items(done,done_at,list_id)')
         # Retained notification events can seed the journal; already purged events cannot.
         registry = users()
         for event in c.execute("SELECT * FROM shared_events WHERE id NOT IN (SELECT source_event_id FROM shared_history WHERE source_event_id IS NOT NULL)").fetchall():
             _history(c, event["list_id"], event["uid"], event["action"], event["text"],
                      event["target_uid"], ts=event["ts"], source=event["id"], registry=registry)
+    _last_completed_cleanup_day = None
 
 
 def _now() -> float:
     return time.time()
+
+
+def cleanup_completed(now: Optional[float] = None) -> int:
+    """Удаляет выполненные пункты с прошлых календарных дней по времени Москвы.
+
+    Работает один раз в день в каждом процессе; повторный вызов и параллельные
+    процессы безопасны благодаря атомарной транзакции SQLite.
+    """
+    global _last_completed_cleanup_day
+    timestamp = _now() if now is None else float(now)
+    today = datetime.fromtimestamp(timestamp, SHARED_DAY_TZ).date()
+    if _last_completed_cleanup_day == today:
+        return 0
+    cutoff = datetime(today.year, today.month, today.day,
+                      tzinfo=SHARED_DAY_TZ).timestamp()
+    total = 0
+    with _lock:
+        if _last_completed_cleanup_day == today:
+            return 0
+        with closing(_connect()) as c, c:
+            c.execute('BEGIN IMMEDIATE')
+            rows = c.execute(
+                'SELECT i.list_id, COUNT(*) AS n FROM shared_items i '
+                'JOIN shared_lists l ON l.id=i.list_id '
+                'WHERE i.done=1 AND i.done_at IS NOT NULL '
+                'AND i.done_at<? AND l.archived=0 GROUP BY i.list_id',
+                (cutoff,),
+            ).fetchall()
+            for row in rows:
+                lid = row['list_id']
+                n = c.execute(
+                    'DELETE FROM shared_items WHERE list_id=? AND done=1 '
+                    'AND done_at IS NOT NULL AND done_at<?',
+                    (lid, cutoff),
+                ).rowcount
+                if n:
+                    _history(c, lid, 0, 'clear', str(n), ts=timestamp,
+                             registry={0: {'name': 'NPCore'}})
+                    _bump(c, lid)
+                    total += n
+        _last_completed_cleanup_day = today
+    return total
 
 
 # ─────────────────────────────────────────────
@@ -348,6 +402,7 @@ def create_list(uid: int, title: str, kind: str = "shop") -> int:
 
 def lists_for(uid: int) -> dict:
     """Активные списки пользователя и входящие приглашения."""
+    cleanup_completed()
     reg = users()
     with _lock, _connect() as c:
         rows = c.execute(
@@ -377,6 +432,7 @@ def lists_for(uid: int) -> dict:
 
 
 def list_detail(list_id: int, uid: int) -> dict:
+    cleanup_completed()
     reg = users()
     with _lock, _connect() as c:
         m = _require(c, list_id, uid)
@@ -401,6 +457,7 @@ def list_detail(list_id: int, uid: int) -> dict:
 
 
 def list_rev(list_id: int, uid: int) -> int:
+    cleanup_completed()
     with _lock, _connect() as c:
         _require(c, list_id, uid)
         return c.execute("SELECT rev FROM shared_lists WHERE id=?", (list_id,)).fetchone()[0]
@@ -749,8 +806,9 @@ def set_done(item_id: int, uid: int, done: bool, version: Optional[int] = None) 
             raise Conflict("Пункт изменён на другом устройстве. Проверить правку в очереди")
         if bool(it["done"]) == bool(done):
             return {"changed": False, "version": it["version"]}
-        c.execute("UPDATE shared_items SET done=?, done_by=?, updated_at=?, version=version+1 WHERE id=?",
-                  (1 if done else 0, uid if done else None, _now(), item_id))
+        c.execute("UPDATE shared_items SET done=?, done_by=?, done_at=?, updated_at=?, version=version+1 WHERE id=?",
+                  (1 if done else 0, uid if done else None,
+                   _now() if done else None, _now(), item_id))
         _event(c, it["list_id"], uid, "done" if done else "undone", it["text"])
         _bump(c, it["list_id"])
         return {"changed": True, "version": it["version"] + 1}
