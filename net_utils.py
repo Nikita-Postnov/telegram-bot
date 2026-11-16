@@ -154,7 +154,9 @@ GROQ_BREAKER = CircuitBreaker(name="groq", failure_threshold=5, recovery_timeout
 GROQ_CALL_TIMEOUT = 45.0  # потолок на любой Groq-вызов, сек
 
 _OPENROUTER_KEY_PATH = "/root/telegram_bot/Data/openrouter_key.txt"
-_OPENROUTER_MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
+# Постнов Никита
+# Используем маршрутизатор бесплатных моделей OpenRouter вместо исчезающего slug.
+_OPENROUTER_MODEL = "openrouter/free"
 _OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 
