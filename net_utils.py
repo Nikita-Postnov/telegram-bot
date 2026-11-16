@@ -180,11 +180,54 @@ class _ORResponse:
         self.choices = [_ORChoice(content)]
 
 
+# Постнов Никита
+# Временная изоляция неисправных бесплатных моделей и заблокированного выхода Groq.
+_OPENROUTER_COOLDOWNS = {}
+_GROQ_NETWORK_BLOCKED_UNTIL = 0.0
+
+
+def _http_error_status(exc):
+    status = getattr(exc, "status_code", None)
+    if not isinstance(status, int):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return status
+    import re
+    match = re.search(r"(?:HTTP|error code|status code)\s*[:=]?\s*(401|403|429)\b",
+                      str(exc), re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
+def _openrouter_cooldown(status, response=None):
+    if status in (400, 404, 410):
+        return 1800.0
+    if status in (401, 403, 402):
+        return 600.0
+    if status == 429:
+        value = (response.headers.get("retry-after", "") if response is not None else "")
+        try:
+            return max(90.0, min(3600.0, float(value)))
+        except (ValueError, TypeError):
+            return 180.0
+    return 45.0
+
+
+def ai_route_status():
+    now = time.monotonic()
+    return {
+        "groq_retry_in_seconds": max(0, int(_GROQ_NETWORK_BLOCKED_UNTIL - now)),
+        "openrouter_cooldowns": {
+            model: max(0, int(until - now))
+            for model, until in _OPENROUTER_COOLDOWNS.items() if until > now
+        },
+    }
+
+
 async def _openrouter_chat(messages, model=None, temperature=None,
-                           max_tokens=None, timeout=45.0):
+                           max_tokens=None, timeout=65.0):
     key = _openrouter_key()
     if not key:
-        raise RuntimeError("openrouter: no key")
+        raise RuntimeError("OpenRouter: API-ключ не настроен")
     import httpx
     try:
         from proxy_config import PROXY_URL as _proxy
@@ -192,21 +235,34 @@ async def _openrouter_chat(messages, model=None, temperature=None,
         _proxy = None
     headers = {"Authorization": "Bearer " + key,
                "Content-Type": "application/json"}
-    _kw = {"timeout": timeout}
+    _kw = {"timeout": min(22.0, float(timeout))}
     if _proxy:
         _kw["proxy"] = _proxy
-    models = [model] if model else [_OPENROUTER_MODEL, _OPENROUTER_SECONDARY_MODEL, _OPENROUTER_TERTIARY_MODEL]
-    last_error = RuntimeError("openrouter: no text response")
+    models = ([model] if model else
+              [_OPENROUTER_MODEL, _OPENROUTER_SECONDARY_MODEL,
+               _OPENROUTER_TERTIARY_MODEL])
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    failures = []
     async with httpx.AsyncClient(**_kw) as cli:
         for selected in models:
-            # Постнов Никита
-            # Параметр reasoning не передаём: некоторые бесплатные модели требуют его включения.
+            now = time.monotonic()
+            if _OPENROUTER_COOLDOWNS.get(selected, 0.0) > now:
+                failures.append(selected + ":cooldown")
+                continue
+            remaining = deadline - now
+            if remaining <= 2.0:
+                failures.append(selected + ":timeout_budget")
+                break
             body = {"model": selected, "messages": messages,
                     "max_tokens": max(int(max_tokens or 0), 2048)}
             # Постнов Никита
-            # Температуру резервному провайдеру не передаём: часть reasoning-моделей её не принимает.
+            # Reasoning и temperature не задаём: модели с обязательными рассуждениями
+            # могут отклонять эти параметры даже с HTTP 400.
             try:
-                response = await cli.post(_OPENROUTER_URL, json=body, headers=headers)
+                response = await asyncio.wait_for(
+                    cli.post(_OPENROUTER_URL, json=body, headers=headers),
+                    timeout=min(20.0, remaining - 1.0),
+                )
                 response.raise_for_status()
                 data = response.json()
                 choices = data.get("choices") or []
@@ -219,43 +275,58 @@ async def _openrouter_chat(messages, model=None, temperature=None,
                         if isinstance(item, dict) and isinstance(item.get("text"), str)
                     )
                 if isinstance(content, str) and content.strip():
+                    _OPENROUTER_COOLDOWNS.pop(selected, None)
                     return _ORResponse(content)
-                last_error = RuntimeError(
-                    "openrouter: empty text response model=%s finish=%s" %
-                    (data.get("model", selected), choice.get("finish_reason")))
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-                last_error = exc
-            log.warning("openrouter model %s failed: %s",
-                        selected, type(last_error).__name__)
-    raise last_error
+                failures.append(selected + ":empty:" + str(choice.get("finish_reason", "?"))[:24])
+                _OPENROUTER_COOLDOWNS[selected] = time.monotonic() + 45.0
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                failures.append(selected + ":HTTP" + str(status))
+                _OPENROUTER_COOLDOWNS[selected] = (
+                    time.monotonic() + _openrouter_cooldown(status, exc.response))
+            except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, TypeError) as exc:
+                failures.append(selected + ":" + type(exc).__name__)
+                _OPENROUTER_COOLDOWNS[selected] = time.monotonic() + 45.0
+            log.warning("openrouter candidate unavailable: %s", failures[-1])
+    raise RuntimeError("Резервные модели временно недоступны: " +
+                       ", ".join(failures[-3:]))
 
 
 async def groq_call(method, *args, **kwargs):
-    """Call any AsyncGroq bound-method through GROQ_BREAKER.
+    """Единый шлюз для Groq с ограниченным по времени резервированием текста.
 
-    Usage:
-        await groq_call(client.chat.completions.create, model=..., messages=...)
-        await groq_call(client.audio.transcriptions.create, file=..., model=...)
+    Аудио вызовы остаются у Groq: текстовый OpenRouter не заменяет Whisper.
     """
+    global _GROQ_NETWORK_BLOCKED_UNTIL
     timeout = kwargs.pop("_groq_timeout", GROQ_CALL_TIMEOUT)
     is_chat = "messages" in kwargs
+    groq_error = None
+    # Постнов Никита
+    # При сетевом 401/403 не тратим время и запросы на тот же блокируемый маршрут.
+    if not (is_chat and time.monotonic() < _GROQ_NETWORK_BLOCKED_UNTIL):
+        try:
+            return await asyncio.wait_for(
+                GROQ_BREAKER.call(method, *args, **kwargs), timeout=timeout)
+        except Exception as exc:
+            groq_error = exc
+            if not is_chat:
+                raise
+            if _http_error_status(exc) in (401, 403):
+                _GROQ_NETWORK_BLOCKED_UNTIL = time.monotonic() + 1800.0
+            log.warning("groq unavailable for text (%s), trying OpenRouter",
+                        type(exc).__name__)
     try:
         return await asyncio.wait_for(
-            GROQ_BREAKER.call(method, *args, **kwargs), timeout=timeout)
-    except Exception as e:
-        if not is_chat:
-            raise
-        log.warning("groq failed (%s), fallback -> openrouter", type(e).__name__)
-        try:
-            return await asyncio.wait_for(_openrouter_chat(
-                messages=kwargs.get("messages"),
-                temperature=kwargs.get("temperature"),
-                max_tokens=kwargs.get("max_tokens"),
-                timeout=timeout,
-            ), timeout=timeout + 5)
-        except Exception as e2:
-            log.warning("openrouter fallback also failed: %s", type(e2).__name__)
-            raise e
+            _openrouter_chat(messages=kwargs.get("messages"),
+                             temperature=kwargs.get("temperature"),
+                             max_tokens=kwargs.get("max_tokens"),
+                             timeout=65.0), timeout=70.0)
+    except Exception as exc:
+        log.warning("AI failover exhausted: %s", type(exc).__name__)
+        raise RuntimeError(
+            "ИИ временно недоступен: Groq и резервные бесплатные модели не ответили. "
+            "Повтори запрос позднее."
+        ) from exc
 
 
 STABILITY_BREAKER = CircuitBreaker(name="stability", failure_threshold=3, recovery_timeout=600)
