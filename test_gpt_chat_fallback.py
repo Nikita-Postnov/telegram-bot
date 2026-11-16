@@ -93,7 +93,56 @@ class ChatFallbackTest(unittest.TestCase):
     def test_fallback_uses_free_model_router(self):
         # Постнов Никита
         # Резервный провайдер должен выбирать доступную бесплатную модель.
-        self.assertEqual(net_utils._OPENROUTER_MODEL, "openrouter/free")
+        self.assertEqual(net_utils._OPENROUTER_MODEL, "google/gemma-4-26b-a4b-it:free")
+        self.assertEqual(net_utils._OPENROUTER_SECONDARY_MODEL, "openrouter/free")
+
+    def test_openrouter_retries_empty_text_with_free_router(self):
+        # Постнов Никита
+        # Ответ HTTP 200 с пустым content должен переключать на вторую модель.
+        requests = []
+
+        class Response:
+            def __init__(self, content, model):
+                self.content = content
+                self.model = model
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"model": self.model, "choices": [
+                    {"message": {"content": self.content}, "finish_reason": "stop"}
+                ]}
+
+        class Client:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None, headers=None):
+                requests.append(json)
+                return Response("" if len(requests) == 1 else "Текст ответа",
+                                json["model"])
+
+        import httpx
+        proxy = types.ModuleType("proxy_config")
+        proxy.PROXY_URL = None
+        with patch.object(net_utils, "_openrouter_key", return_value="test-key"), \
+             patch.object(httpx, "AsyncClient", Client), \
+             patch.dict(sys.modules, {"proxy_config": proxy}):
+            response = asyncio.run(net_utils._openrouter_chat(
+                [{"role": "user", "content": "Привет"}], max_tokens=100))
+
+        self.assertEqual(response.choices[0].message.content, "Текст ответа")
+        self.assertEqual([body["model"] for body in requests],
+                         ["google/gemma-4-26b-a4b-it:free", "openrouter/free"])
+        self.assertTrue(all(body["max_tokens"] >= 1024 for body in requests))
+        self.assertTrue(all(body["reasoning"]["enabled"] is False for body in requests))
 
     def test_openai_provider_unchanged(self):
         async def working(**kwargs):
