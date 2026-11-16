@@ -90,6 +90,11 @@ class ChatFallbackTest(unittest.TestCase):
             response = asyncio.run(_load_ask()(42, "Привет", ctx))
         self.assertEqual(response, "Ответ Groq")
 
+    def test_fallback_uses_free_model_router(self):
+        # Постнов Никита
+        # Резервный провайдер должен выбирать доступную бесплатную модель.
+        self.assertEqual(net_utils._OPENROUTER_MODEL, "openrouter/free")
+
     def test_openai_provider_unchanged(self):
         async def working(**kwargs):
             return net_utils._ORResponse("Ответ OpenAI")
