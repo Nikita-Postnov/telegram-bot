@@ -60,11 +60,11 @@ print(json.dumps({
 PY
 )
   code=$(
-    printf 'header = "Authorization: Bearer %s"\\n' "$(tr -d '\\r\\n' < "$keyfile")" |
-      /usr/bin/curl -sS --connect-timeout 10 --max-time 80 \\
-        --noproxy '' --socks5-hostname 127.0.0.1:1081 \\
-        --config - --header 'Content-Type: application/json' \\
-        --data "$request" --output "$body" --write-out '%{http_code}' \\
+    printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '\r\n' < "$keyfile")" |
+      /usr/bin/curl -sS --connect-timeout 10 --max-time 80 \
+        --noproxy '' --socks5-hostname 127.0.0.1:1081 \
+        --config - --header 'Content-Type: application/json' \
+        --data "$request" --output "$body" --write-out '%{http_code}' \
         https://openrouter.ai/api/v1/chat/completions
   ) || code=000
   echo "OPENROUTER_MODEL=$model HTTP=$code"
