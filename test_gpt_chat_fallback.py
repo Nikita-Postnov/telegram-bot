@@ -1,0 +1,104 @@
+"""Регрессия резервного ИИ для /gpt и /chat без обращения к внешним API."""
+import ast
+import asyncio
+import logging
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import net_utils
+
+
+def _load_ask():
+    source = Path(__file__).with_name("gpt_addon.py").read_text(encoding="utf-8")
+    parsed = ast.parse(source)
+    function = next(n for n in parsed.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_ask")
+    future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
+    module = ast.fix_missing_locations(ast.Module(body=[future, function], type_ignores=[]))
+    ns = {
+        "_get_model": lambda ctx: ctx.provider,
+        "_get_history": lambda ctx, uid: ctx.history,
+        "_set_history": lambda ctx, uid, history: setattr(ctx, "saved", list(history)),
+        "_get_system": lambda ctx, uid: "Отвечай по-русски.",
+        "_read_key": lambda path: "test-key",
+        "_GROQ_KEY_PATH": "unused",
+        "_OPENAI_KEY_PATH": "unused",
+        "MAX_TOKENS": 1000,
+        "MAX_HISTORY": 20,
+        "log": logging.getLogger("test.groq-fallback"),
+        "groq_call": net_utils.groq_call,
+    }
+    exec(compile(module, "gpt_addon.py", "exec"), ns)
+    return ns["_ask"]
+
+
+def _provider(name, create):
+    module = types.ModuleType(name)
+    class Client:
+        def __init__(self, **kwargs):
+            self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=create))
+    if name == "groq":
+        module.AsyncGroq = Client
+    else:
+        module.AsyncOpenAI = Client
+    return module
+
+
+class ChatFallbackTest(unittest.TestCase):
+    def setUp(self):
+        self.breaker = net_utils.GROQ_BREAKER
+        self.breaker._transition(self.breaker.STATE_CLOSED)
+        self.breaker.failures = 0
+
+    def tearDown(self):
+        self.breaker._transition(self.breaker.STATE_CLOSED)
+        self.breaker.failures = 0
+
+    def test_groq_403_uses_openrouter_and_preserves_history(self):
+        requests = []
+        async def blocked(**kwargs):
+            requests.append(kwargs)
+            raise RuntimeError("HTTP 403 Access denied")
+        backup_requests = []
+        async def backup(**kwargs):
+            backup_requests.append(kwargs)
+            return net_utils._ORResponse("Ответ от резервного ИИ")
+        ctx = types.SimpleNamespace(provider=("groq", "openai/gpt-oss-120b"),
+                                    history=[], saved=None)
+        with patch.dict(sys.modules, {"groq": _provider("groq", blocked)}), \
+             patch.object(net_utils, "_openrouter_chat", backup):
+            response = asyncio.run(_load_ask()(42, "Привет", ctx, keep_history=True))
+        self.assertEqual(response, "Ответ от резервного ИИ")
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(len(backup_requests), 1)
+        self.assertEqual(ctx.saved[-2:], [
+            {"role": "user", "content": "Привет"},
+            {"role": "assistant", "content": "Ответ от резервного ИИ"},
+        ])
+
+    def test_healthy_groq_does_not_call_backup(self):
+        async def working(**kwargs):
+            return net_utils._ORResponse("Ответ Groq")
+        async def forbidden(**kwargs):
+            raise AssertionError("OpenRouter не должен вызываться")
+        ctx = types.SimpleNamespace(provider=("groq", "openai/gpt-oss-120b"),
+                                    history=[], saved=None)
+        with patch.dict(sys.modules, {"groq": _provider("groq", working)}), \
+             patch.object(net_utils, "_openrouter_chat", forbidden):
+            response = asyncio.run(_load_ask()(42, "Привет", ctx))
+        self.assertEqual(response, "Ответ Groq")
+
+    def test_openai_provider_unchanged(self):
+        async def working(**kwargs):
+            return net_utils._ORResponse("Ответ OpenAI")
+        ctx = types.SimpleNamespace(provider=("openai", "gpt-4o-mini"),
+                                    history=[], saved=None)
+        with patch.dict(sys.modules, {"openai": _provider("openai", working)}):
+            response = asyncio.run(_load_ask()(42, "Привет", ctx))
+        self.assertEqual(response, "Ответ OpenAI")
+
+
+if __name__ == "__main__":
+    unittest.main()
