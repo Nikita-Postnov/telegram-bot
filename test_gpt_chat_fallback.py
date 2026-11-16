@@ -51,10 +51,14 @@ class ChatFallbackTest(unittest.TestCase):
         self.breaker = net_utils.GROQ_BREAKER
         self.breaker._transition(self.breaker.STATE_CLOSED)
         self.breaker.failures = 0
+        net_utils._OPENROUTER_COOLDOWNS.clear()
+        net_utils._GROQ_NETWORK_BLOCKED_UNTIL = 0.0
 
     def tearDown(self):
         self.breaker._transition(self.breaker.STATE_CLOSED)
         self.breaker.failures = 0
+        net_utils._OPENROUTER_COOLDOWNS.clear()
+        net_utils._GROQ_NETWORK_BLOCKED_UNTIL = 0.0
 
     def test_groq_403_uses_openrouter_and_preserves_history(self):
         requests = []
