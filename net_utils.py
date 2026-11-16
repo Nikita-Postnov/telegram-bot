@@ -214,6 +214,11 @@ async def _openrouter_chat(messages, model=None, temperature=None,
                 choice = choices[0] if choices else {}
                 message = choice.get("message") or {}
                 content = message.get("content")
+                if isinstance(content, list):
+                    content = "".join(
+                        item.get("text", "") for item in content
+                        if isinstance(item, dict) and isinstance(item.get("text"), str)
+                    )
                 if isinstance(content, str) and content.strip():
                     return _ORResponse(content)
                 last_error = RuntimeError(
