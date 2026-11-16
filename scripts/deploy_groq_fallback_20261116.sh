@@ -45,7 +45,7 @@ systemctl is-active --quiet "$service"
 echo '=== ПРОВЕРКА ДОСТУПНОСТИ РЕЗЕРВНОГО API ==='
 test -s "$keyfile" || { echo OPENROUTER_KEY_MISSING; exit 1; }
 body="$report/openrouter-response.json"
-req='{"model":"openrouter/free","messages":[{"role":"user","content":"Ответь одним словом: ОК"}],"max_tokens":24}'
+req='{"model":"openrouter/free","messages":[{"role":"user","content":"Ответь одним словом: ОК"}],"max_tokens":256}'
 code=$(
   printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '\r\n' < "$keyfile")" |
     /usr/bin/curl -sS --connect-timeout 10 --max-time 55 \
