@@ -93,8 +93,9 @@ class ChatFallbackTest(unittest.TestCase):
     def test_fallback_uses_free_model_router(self):
         # Постнов Никита
         # Резервный провайдер должен выбирать доступную бесплатную модель.
-        self.assertEqual(net_utils._OPENROUTER_MODEL, "google/gemma-4-26b-a4b-it:free")
+        self.assertEqual(net_utils._OPENROUTER_MODEL, "inclusionai/ling-3.2-flash:free")
         self.assertEqual(net_utils._OPENROUTER_SECONDARY_MODEL, "openrouter/free")
+        self.assertEqual(net_utils._OPENROUTER_TERTIARY_MODEL, "nvidia/nemotron-3-ultra-550b-a55b:free")
 
     def test_openrouter_retries_empty_text_with_free_router(self):
         # Постнов Никита
@@ -140,9 +141,9 @@ class ChatFallbackTest(unittest.TestCase):
 
         self.assertEqual(response.choices[0].message.content, "Текст ответа")
         self.assertEqual([body["model"] for body in requests],
-                         ["google/gemma-4-26b-a4b-it:free", "openrouter/free"])
-        self.assertTrue(all(body["max_tokens"] >= 1024 for body in requests))
-        self.assertTrue(all(body["reasoning"]["enabled"] is False for body in requests))
+                         ["inclusionai/ling-3.2-flash:free", "openrouter/free"])
+        self.assertTrue(all(body["max_tokens"] >= 2048 for body in requests))
+        self.assertTrue(all("reasoning" not in body for body in requests))
 
     def test_openai_provider_unchanged(self):
         async def working(**kwargs):
