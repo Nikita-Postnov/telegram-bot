@@ -144,6 +144,55 @@ class ChatFallbackTest(unittest.TestCase):
                          ["inclusionai/ling-3.2-flash:free", "openrouter/free"])
         self.assertTrue(all(body["max_tokens"] >= 2048 for body in requests))
         self.assertTrue(all("reasoning" not in body for body in requests))
+        self.assertTrue(all("temperature" not in body for body in requests))
+
+    def test_openrouter_http_429_falls_back_to_second_free_model(self):
+        # Постнов Никита
+        # Временный лимит модели 429 не должен ломать резервный ИИ.
+        import httpx
+        models = []
+
+        class FakeResponse:
+            def __init__(self, model):
+                self.model = model
+
+            def raise_for_status(self):
+                if self.model == net_utils._OPENROUTER_MODEL:
+                    request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+                    response = httpx.Response(429, request=request)
+                    raise httpx.HTTPStatusError("Rate limited", request=request, response=response)
+
+            def json(self):
+                return {"model": self.model, "choices": [
+                    {"message": {"content": "Ответ второго провайдера"}, "finish_reason": "stop"}
+                ]}
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None, headers=None):
+                models.append(json["model"])
+                return FakeResponse(json["model"])
+
+        proxy = types.ModuleType("proxy_config")
+        proxy.PROXY_URL = None
+        with patch.object(net_utils, "_openrouter_key", return_value="test-key"), \
+             patch.object(httpx, "AsyncClient", FakeClient), \
+             patch.dict(sys.modules, {"proxy_config": proxy}):
+            answer = asyncio.run(net_utils._openrouter_chat(
+                [{"role": "user", "content": "Привет"}],
+                temperature=0.7, max_tokens=50))
+        self.assertEqual(answer.choices[0].message.content, "Ответ второго провайдера")
+        self.assertEqual(models, [
+            "inclusionai/ling-3.2-flash:free", "openrouter/free",
+        ])
 
     def test_openai_provider_unchanged(self):
         async def working(**kwargs):
