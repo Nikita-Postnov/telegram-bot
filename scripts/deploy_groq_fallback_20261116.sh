@@ -44,40 +44,68 @@ systemctl is-active --quiet "$service"
 
 echo '=== ПРОВЕРКА ДОСТУПНОСТИ РЕЗЕРВНОГО API ==='
 test -s "$keyfile" || { echo OPENROUTER_KEY_MISSING; exit 1; }
-body="$report/openrouter-response.json"
-req='{"model":"openrouter/free","messages":[{"role":"user","content":"Ответь одним словом: ОК"}],"max_tokens":256}'
-code=$(
-  printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '\r\n' < "$keyfile")" |
-    /usr/bin/curl -sS --connect-timeout 10 --max-time 55 \
-      --noproxy '' --socks5-hostname 127.0.0.1:1081 \
-      --config - --header 'Content-Type: application/json' \
-      --data "$req" --output "$body" --write-out '%{http_code}' \
-      https://openrouter.ai/api/v1/chat/completions
-) || code=000
-echo "OPENROUTER_HTTP=$code"
-if [[ "$code" != 200 ]]; then
-  "$python" - "$body" <<'PY'
-import json, sys
-try:
-    with open(sys.argv[1], encoding='utf-8') as f:
-        data=json.load(f)
-    err=data.get('error', {})
-    print('ERROR_TYPE='+str(err.get('type',''))[:100])
-    print('ERROR_MESSAGE='+str(err.get('message',''))[:240])
-except Exception:
-    print('ERROR_BODY_UNAVAILABLE')
+# Постнов Никита
+# Сначала проверяем конкретную бесплатную модель, затем бесплатный маршрутизатор.
+preflight=0
+for model in google/gemma-4-26b-a4b-it:free openrouter/free; do
+  body="$report/openrouter-$(echo "$model" | tr '/:' '--').json"
+  request=$("$python" - "$model" <<'PY'
+import json,sys
+print(json.dumps({
+    "model": sys.argv[1],
+    "messages": [{"role": "user", "content": "Ответь одним словом: ОК"}],
+    "max_tokens": 1024,
+    "reasoning": {"enabled": False},
+}, ensure_ascii=False))
 PY
-  echo 'Резервный провайдер недоступен; сервер не изменён'
+)
+  code=$(
+    printf 'header = "Authorization: Bearer %s"\\n' "$(tr -d '\\r\\n' < "$keyfile")" |
+      /usr/bin/curl -sS --connect-timeout 10 --max-time 80 \\
+        --noproxy '' --socks5-hostname 127.0.0.1:1081 \\
+        --config - --header 'Content-Type: application/json' \\
+        --data "$request" --output "$body" --write-out '%{http_code}' \\
+        https://openrouter.ai/api/v1/chat/completions
+  ) || code=000
+  echo "OPENROUTER_MODEL=$model HTTP=$code"
+  if "$python" - "$body" "$code" <<'PY'
+import json,sys
+path, status = sys.argv[1:3]
+try:
+    with open(path,encoding="utf-8") as f:
+        data=json.load(f)
+except (OSError, ValueError):
+    print("OPENROUTER_RESPONSE_NOT_JSON")
+    sys.exit(1)
+error=data.get("error") or {}
+if error:
+    print("API_ERROR="+str(error.get("message",""))[:180])
+choices=data.get("choices") or []
+first=choices[0] if choices else {}
+message=first.get("message") or {}
+content=message.get("content")
+if isinstance(content,list):
+    content="".join(x.get("text","") for x in content if isinstance(x,dict))
+if status=="200" and isinstance(content,str) and content.strip():
+    print("OPENROUTER_CHAT_PASS")
+    print("SELECTED_MODEL="+str(data.get("model","unknown"))[:100])
+    sys.exit(0)
+usage=data.get("usage") or {}
+print("EMPTY_CONTENT_MODEL="+str(data.get("model","unknown"))[:100])
+print("FINISH_REASON="+str(first.get("finish_reason","unknown"))[:40])
+print("COMPLETION_TOKENS="+str(usage.get("completion_tokens","unknown"))[:20])
+print("REASONING_PRESENT="+str(bool(message.get("reasoning") or message.get("reasoning_details"))))
+sys.exit(1)
+PY
+  then
+    preflight=1
+    break
+  fi
+done
+if (( preflight != 1 )); then
+  echo 'Резервный провайдер не вернул текст; сервер не изменён'
   exit 1
 fi
-"$python" - "$body" <<'PY'
-import json,sys
-with open(sys.argv[1],encoding='utf-8') as f:
-    data=json.load(f)
-choices=data.get('choices') or []
-assert choices and isinstance(choices[0].get('message',{}).get('content'),str) and choices[0]['message']['content'].strip(), 'OpenRouter не вернул текст'
-print('OPENROUTER_CHAT_PASS')
-PY
 
 echo '=== ПОЛУЧЕНИЕ ИЗОЛИРОВАННОГО КАНДИДАТА ==='
 git -C "$repo" fetch -q origin "refs/heads/master:refs/remotes/origin/master" "refs/heads/$branch:refs/remotes/origin/$branch"
