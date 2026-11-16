@@ -45,17 +45,16 @@ systemctl is-active --quiet "$service"
 echo '=== ПРОВЕРКА ДОСТУПНОСТИ РЕЗЕРВНОГО API ==='
 test -s "$keyfile" || { echo OPENROUTER_KEY_MISSING; exit 1; }
 # Постнов Никита
-# Сначала проверяем конкретную бесплатную модель, затем бесплатный маршрутизатор.
+# Последовательно проверяем три бесплатных текстовых маршрута.
 preflight=0
-for model in google/gemma-4-26b-a4b-it:free openrouter/free; do
+for model in inclusionai/ling-3.2-flash:free openrouter/free nvidia/nemotron-3-ultra-550b-a55b:free; do
   body="$report/openrouter-$(echo "$model" | tr '/:' '--').json"
   request=$("$python" - "$model" <<'PY'
 import json,sys
 print(json.dumps({
     "model": sys.argv[1],
     "messages": [{"role": "user", "content": "Ответь одним словом: ОК"}],
-    "max_tokens": 1024,
-    "reasoning": {"enabled": False},
+    "max_tokens": 2048,
 }, ensure_ascii=False))
 PY
 )
