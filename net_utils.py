@@ -155,9 +155,10 @@ GROQ_CALL_TIMEOUT = 45.0  # потолок на любой Groq-вызов, се
 
 _OPENROUTER_KEY_PATH = "/root/telegram_bot/Data/openrouter_key.txt"
 # Постнов Никита
-# При недоступности основной бесплатной модели используем автоматический маршрутизатор.
-_OPENROUTER_MODEL = "google/gemma-4-26b-a4b-it:free"
+# Бесплатные текстовые модели: при 429, 400 либо пустом ответе переходим к следующей.
+_OPENROUTER_MODEL = "inclusionai/ling-3.2-flash:free"
 _OPENROUTER_SECONDARY_MODEL = "openrouter/free"
+_OPENROUTER_TERTIARY_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
 _OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 
@@ -194,18 +195,16 @@ async def _openrouter_chat(messages, model=None, temperature=None,
     _kw = {"timeout": timeout}
     if _proxy:
         _kw["proxy"] = _proxy
-    models = [model] if model else [_OPENROUTER_MODEL, _OPENROUTER_SECONDARY_MODEL]
+    models = [model] if model else [_OPENROUTER_MODEL, _OPENROUTER_SECONDARY_MODEL, _OPENROUTER_TERTIARY_MODEL]
     last_error = RuntimeError("openrouter: no text response")
     async with httpx.AsyncClient(**_kw) as cli:
         for selected in models:
+            # Постнов Никита
+            # Параметр reasoning не передаём: некоторые бесплатные модели требуют его включения.
             body = {"model": selected, "messages": messages,
-                    "reasoning": {"enabled": False}}
+                    "max_tokens": max(int(max_tokens or 0), 2048)}
             if temperature is not None:
                 body["temperature"] = temperature
-            # Постнов Никита
-            # Оставляем запас на ответ, даже если провайдер выделяет токены на рассуждения.
-            if max_tokens is not None:
-                body["max_tokens"] = max(int(max_tokens), 1024)
             try:
                 response = await cli.post(_OPENROUTER_URL, json=body, headers=headers)
                 response.raise_for_status()
