@@ -45,7 +45,7 @@ systemctl is-active --quiet "$service"
 echo '=== ПРОВЕРКА ДОСТУПНОСТИ РЕЗЕРВНОГО API ==='
 test -s "$keyfile" || { echo OPENROUTER_KEY_MISSING; exit 1; }
 body="$report/openrouter-response.json"
-req='{"model":"nvidia/nemotron-3-super-120b-a12b:free","messages":[{"role":"user","content":"Ответь одним словом: ОК"}],"max_tokens":24}'
+req='{"model":"openrouter/free","messages":[{"role":"user","content":"Ответь одним словом: ОК"}],"max_tokens":24}'
 code=$(
   printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '\r\n' < "$keyfile")" |
     /usr/bin/curl -sS --connect-timeout 10 --max-time 55 \
@@ -80,7 +80,7 @@ print('OPENROUTER_CHAT_PASS')
 PY
 
 echo '=== ПОЛУЧЕНИЕ ИЗОЛИРОВАННОГО КАНДИДАТА ==='
-git -C "$repo" fetch -q origin master "refs/heads/$branch:refs/remotes/origin/$branch"
+git -C "$repo" fetch -q origin "refs/heads/master:refs/remotes/origin/master" "refs/heads/$branch:refs/remotes/origin/$branch"
 test "$(git -C "$repo" rev-parse origin/master)" = "$old" || {
   echo 'GitHub master уже обновился; установка остановлена'; exit 1;
 }
