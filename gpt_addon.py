@@ -165,24 +165,24 @@ async def _ask(
     messages = [{"role": "system", "content": system}] + history + [{"role": "user", "content": user_text}]
 
     try:
-        async def _do_request():
-            if provider == "groq":
-                from groq import AsyncGroq
-                client = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH), timeout=45.0)
-            else:
-                from openai import AsyncOpenAI
-                client = AsyncOpenAI(api_key=_read_key(_OPENAI_KEY_PATH))
-            return await client.chat.completions.create(
+        from net_utils import retry_with_backoff
+        if provider == "groq":
+            from groq import AsyncGroq
+            client = AsyncGroq(api_key=_read_key(_GROQ_KEY_PATH), timeout=45.0)
+            # Постнов Никита
+            # При блокировке Groq используем резервный OpenRouter и общий CircuitBreaker.
+            response = await groq_call(
+                client.chat.completions.create,
                 model=model, messages=messages, max_tokens=MAX_TOKENS, temperature=0.7,
             )
-        from net_utils import GROQ_BREAKER, retry_with_backoff
-        if provider == "groq":
-            response = await GROQ_BREAKER.call(
-                retry_with_backoff, _do_request,
-                max_attempts=3, base_delay=1.0, max_delay=10.0,
-            )
         else:
-            response = await retry_with_backoff(_do_request, max_attempts=3, base_delay=1.0)
+            from openai import AsyncOpenAI
+            client = AsyncOpenAI(api_key=_read_key(_OPENAI_KEY_PATH))
+            response = await retry_with_backoff(
+                client.chat.completions.create,
+                model=model, messages=messages, max_tokens=MAX_TOKENS, temperature=0.7,
+                max_attempts=3, base_delay=1.0,
+            )
         answer = response.choices[0].message.content.strip()
 
         if keep_history:
