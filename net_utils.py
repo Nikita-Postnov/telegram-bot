@@ -203,8 +203,8 @@ async def _openrouter_chat(messages, model=None, temperature=None,
             # Параметр reasoning не передаём: некоторые бесплатные модели требуют его включения.
             body = {"model": selected, "messages": messages,
                     "max_tokens": max(int(max_tokens or 0), 2048)}
-            if temperature is not None:
-                body["temperature"] = temperature
+            # Постнов Никита
+            # Температуру резервному провайдеру не передаём: часть reasoning-моделей её не принимает.
             try:
                 response = await cli.post(_OPENROUTER_URL, json=body, headers=headers)
                 response.raise_for_status()
