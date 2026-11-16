@@ -155,8 +155,9 @@ GROQ_CALL_TIMEOUT = 45.0  # потолок на любой Groq-вызов, се
 
 _OPENROUTER_KEY_PATH = "/root/telegram_bot/Data/openrouter_key.txt"
 # Постнов Никита
-# Используем маршрутизатор бесплатных моделей OpenRouter вместо исчезающего slug.
-_OPENROUTER_MODEL = "openrouter/free"
+# При недоступности основной бесплатной модели используем автоматический маршрутизатор.
+_OPENROUTER_MODEL = "google/gemma-4-26b-a4b-it:free"
+_OPENROUTER_SECONDARY_MODEL = "openrouter/free"
 _OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 
@@ -188,21 +189,41 @@ async def _openrouter_chat(messages, model=None, temperature=None,
         from proxy_config import PROXY_URL as _proxy
     except Exception:
         _proxy = None
-    body = {"model": model or _OPENROUTER_MODEL, "messages": messages}
-    if temperature is not None:
-        body["temperature"] = temperature
-    if max_tokens is not None:
-        body["max_tokens"] = max_tokens
     headers = {"Authorization": "Bearer " + key,
                "Content-Type": "application/json"}
     _kw = {"timeout": timeout}
     if _proxy:
         _kw["proxy"] = _proxy
+    models = [model] if model else [_OPENROUTER_MODEL, _OPENROUTER_SECONDARY_MODEL]
+    last_error = RuntimeError("openrouter: no text response")
     async with httpx.AsyncClient(**_kw) as cli:
-        r = await cli.post(_OPENROUTER_URL, json=body, headers=headers)
-        r.raise_for_status()
-        data = r.json()
-    return _ORResponse(data["choices"][0]["message"]["content"])
+        for selected in models:
+            body = {"model": selected, "messages": messages,
+                    "reasoning": {"enabled": False}}
+            if temperature is not None:
+                body["temperature"] = temperature
+            # Постнов Никита
+            # Оставляем запас на ответ, даже если провайдер выделяет токены на рассуждения.
+            if max_tokens is not None:
+                body["max_tokens"] = max(int(max_tokens), 1024)
+            try:
+                response = await cli.post(_OPENROUTER_URL, json=body, headers=headers)
+                response.raise_for_status()
+                data = response.json()
+                choices = data.get("choices") or []
+                choice = choices[0] if choices else {}
+                message = choice.get("message") or {}
+                content = message.get("content")
+                if isinstance(content, str) and content.strip():
+                    return _ORResponse(content)
+                last_error = RuntimeError(
+                    "openrouter: empty text response model=%s finish=%s" %
+                    (data.get("model", selected), choice.get("finish_reason")))
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                last_error = exc
+            log.warning("openrouter model %s failed: %s",
+                        selected, type(last_error).__name__)
+    raise last_error
 
 
 async def groq_call(method, *args, **kwargs):
