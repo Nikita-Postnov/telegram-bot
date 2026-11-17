@@ -314,7 +314,9 @@ def register(app: Application) -> None:
         return
     app.add_handler(CommandHandler("sub", cmd_sub))
     app.add_handler(CommandHandler("subs", cmd_subs))
-    app.add_handler(CallbackQueryHandler(cb_subs, pattern=r"^subs:"))
+    #НП: Обрабатываем подписки до общего CallbackQueryHandler в группе 0.
+    #НП: Иначе общий обработчик перехватывает все кнопки, даже вернув управление.
+    app.add_handler(CallbackQueryHandler(cb_subs, pattern=r"^subs:"), group=-4)
     if app.job_queue is not None:
         app.job_queue.run_repeating(_tick, interval=TICK_SEC, first=90, name="subs_tick")
     else:
