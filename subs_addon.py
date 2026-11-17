@@ -221,7 +221,7 @@ async def cb_subs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     elif action in ("paid", "payconfirm"):
         #НП: Кнопка привязана к дате конкретного списания, а не к ID подписки.
         #НП: Старые кнопки без даты и будущие периоды не могут менять запись.
-        if len(parts) != 4 or not re.fullmatch(r"\\d{8}", parts[3]):
+        if len(parts) != 4 or not re.fullmatch(r"\d{8}", parts[3]):
             await q.answer(
                 "Устаревшая кнопка. Оплату подтверждай из нового уведомления "
                 "в день списания.", show_alert=True
@@ -267,13 +267,13 @@ async def cb_subs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         await q.answer("Оплата подтверждена")
         await edit(
-            f"✅ <b>{_esc(s['name'])}</b> — оплачено за {due_date:%d.%m.%Y}\\n"
-            f"Сумма: {fmt_money(s['amount'], s['currency'])}\\n"
+            f"✅ <b>{_esc(s['name'])}</b> — оплачено за {due_date:%d.%m.%Y}\n"
+            f"Сумма: {fmt_money(s['amount'], s['currency'])}\n"
             f"Следующее списание: {fmt_date(nxt, today)}",
             None,
         )
     elif action == "payback":
-        if len(parts) != 4 or not re.fullmatch(r"\\d{8}", parts[3]):
+        if len(parts) != 4 or not re.fullmatch(r"\d{8}", parts[3]):
             await q.answer("Устаревшая кнопка", show_alert=True)
             return
         key = parts[3]
@@ -368,7 +368,7 @@ async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
             ]])
         else:
             kb = None
-            text += "\\nВ день списания придёт отдельное сообщение для подтверждения."
+            text += "\nВ день списания придёт отдельное сообщение для подтверждения."
         chat_id, thread = _dest(uid)
         try:
             kw = {"message_thread_id": thread} if thread and chat_id < 0 else {}
