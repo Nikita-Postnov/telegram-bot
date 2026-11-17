@@ -91,35 +91,31 @@ def test_generic_handler_skips_subscription_callback():
     asyncio.run(on_callback(update, None))
 
 
-def test_paid_callback_calls_existing_subscription_logic(monkeypatch):
-    calls = []
-    charge_date = date(2026, 12, 17)
-
+def test_paid_callback_only_opens_confirmation(monkeypatch):
     monkeypatch.setattr(subs_addon, "is_allowed", lambda uid, _data: uid == 123)
     monkeypatch.setattr(subs_addon, "today_for", lambda uid: date(2026, 11, 17))
     monkeypatch.setattr(
         subs_addon,
         "db_get",
-        lambda uid, sid: {"id": sid, "name": "Тест", "status": "active"},
+        lambda uid, sid: {
+            "id": sid,
+            "name": "Тест",
+            "status": "active",
+            "next_charge": "2026-11-17",
+        },
     )
-    monkeypatch.setattr(
-        subs_addon,
-        "mark_paid",
-        lambda uid, sid, today: (calls.append((uid, sid, today)), charge_date)[1],
-    )
-    monkeypatch.setattr(subs_addon, "render_item", lambda s, today: "Подписка оплачена")
-    monkeypatch.setattr(subs_addon, "_item_kb", lambda s: None)
 
     q = SimpleNamespace(
         from_user=SimpleNamespace(id=123),
-        data="subs:paid:17",
+        data="subs:paid:17:20261117",
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
+        edit_message_reply_markup=AsyncMock(),
     )
     update = SimpleNamespace(callback_query=q)
     context = SimpleNamespace(application=SimpleNamespace(bot_data={}), user_data={})
 
     asyncio.run(subs_addon.cb_subs(update, context))
-    assert calls == [(123, 17, date(2026, 11, 17))]
     q.answer.assert_awaited_once()
-    q.edit_message_text.assert_awaited_once()
+    q.edit_message_reply_markup.assert_awaited_once()
+    q.edit_message_text.assert_not_awaited()
