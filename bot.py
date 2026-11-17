@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 from proxy_config import PROXY_URL
+from poller_supervisor import PollerSupervisor
 import contextlib
 import logging
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
@@ -209,6 +210,10 @@ async def post_init(app: Application) -> None:
     app.bot_data["db"] = db
     app.bot_data["poller_wake"] = PollerWake()
     app.bot_data["poller_task"] = asyncio.create_task(poller(app))
+    #НП: Отдельный поток замечает зависание event loop или завершение фоновой задачи.
+    supervisor = PollerSupervisor(app.bot_data["poller_task"])
+    app.bot_data["poller_supervisor"] = supervisor
+    supervisor.start()
     try:
         _menu = _build_menu_commands(app)
         if _menu:
@@ -481,6 +486,10 @@ async def post_shutdown(app: Application) -> None:
             pass
     # Original post_shutdown continues below
     logging.info("shutdown | starting graceful shutdown...")
+    #НП: Сначала выключаем сторож, затем отменяем задачу при штатном завершении.
+    supervisor = app.bot_data.get("poller_supervisor")
+    if supervisor is not None:
+        supervisor.stop()
     # 1. Останавливаем poller
     task: Optional[asyncio.Task] = app.bot_data.get("poller_task")
     if task is not None:
