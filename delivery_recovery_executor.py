@@ -165,7 +165,7 @@ async def process_delivery_recoveries(app, db, bot):
     #НП: Сначала завершаем расписание уже отправленных уведомлений.
     #НП: Эти записи никогда повторно не отправляем в Telegram.
     completed = await db.get_unfinished_sent_recoveries(limit=20)
-    supervisor = app.bot_data.get("poller_supervisor")
+    supervisor = getattr(app, "bot_data", {}).get("poller_supervisor")
     for request in completed:
         if supervisor is not None:
             supervisor.mark("recovery_reconcile")
