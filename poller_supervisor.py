@@ -90,6 +90,10 @@ class PollerSupervisor:
 
     def start(self) -> None:
         self._thread.start()
+        logging.info(
+            "poller supervisor | started timeout_s=%.0f interval_s=%.0f",
+            self._timeout, self._interval,
+        )
 
     def stop(self) -> None:
         self._stop.set()
