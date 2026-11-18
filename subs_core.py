@@ -368,6 +368,35 @@ def mark_paid(uid: int, sid: int, today: date) -> Optional[date]:
     db_update(uid, sid, next_charge=nxt.isoformat(), remind_state="")
     return nxt
 
+def mark_paid_for_due(uid: int, sid: int, due_date: date, today: date) -> Optional[date]:
+    """Подтверждаем ТОЛЬКО сегодняшнее списание из датированного уведомления.
+
+    Проверка срока и изменение БД атомарны. Старые кнопки, будущие даты,
+    повторные нажатия и запросы другого пользователя ничего не изменяют.
+    """
+    if due_date != today:
+        return None
+    with _lock, _connect() as c:
+        row = c.execute(
+            "SELECT next_charge, period, anchor_day, anchor_month "
+            "FROM subscriptions WHERE id=? AND uid=? AND status='active'",
+            (sid, uid),
+        ).fetchone()
+        if row is None or row[0] != due_date.isoformat():
+            return None
+        _old, period, anchor_day, anchor_month = row
+        next_charge = advance(due_date, period, anchor_day, anchor_month)
+        if next_charge <= today:
+            return None
+        changed = c.execute(
+            "UPDATE subscriptions SET next_charge=?, remind_state='' "
+            "WHERE id=? AND uid=? AND status='active' AND next_charge=?",
+            (next_charge.isoformat(), sid, uid, due_date.isoformat()),
+        )
+        if changed.rowcount != 1:
+            return None
+        return next_charge
+
 
 UPCOMING_DAYS = 30
 

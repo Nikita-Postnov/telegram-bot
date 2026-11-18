@@ -96,8 +96,10 @@ def _item_kb(s: dict) -> InlineKeyboardMarkup:
     toggle = (InlineKeyboardButton("▶ Возобновить", callback_data=f"subs:resume:{sid}")
               if s["status"] == "paused"
               else InlineKeyboardButton("⏸ Пауза", callback_data=f"subs:pause:{sid}"))
+    #НП: В карточке управления нет оплаты будущих периодов.
+    #НП: Подтверждение оплаты доступно только из нового уведомления в день списания.
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Оплачено", callback_data=f"subs:paid:{sid}"), toggle],
+        [toggle],
         [InlineKeyboardButton("❌ Отменил подписку", callback_data=f"subs:cancel:{sid}"),
          InlineKeyboardButton("🗑 Удалить", callback_data=f"subs:del:{sid}")],
         [InlineKeyboardButton("« К списку", callback_data="subs:list")],
@@ -216,11 +218,73 @@ async def cb_subs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if action == "item":
         await q.answer()
         await edit(render_item(s, today), _item_kb(s))
-    elif action == "paid":
-        nxt = await asyncio.to_thread(mark_paid, uid, sid, today)
-        await q.answer(f"Следующее списание: {fmt_date(nxt)}")
-        s = await asyncio.to_thread(db_get, uid, sid)
-        await edit(render_item(s, today), _item_kb(s))
+    elif action in ("paid", "payconfirm"):
+        #НП: Кнопка привязана к дате конкретного списания, а не к ID подписки.
+        #НП: Старые кнопки без даты и будущие периоды не могут менять запись.
+        if len(parts) != 4 or not re.fullmatch(r"\d{8}", parts[3]):
+            await q.answer(
+                "Устаревшая кнопка. Оплату подтверждай из нового уведомления "
+                "в день списания.", show_alert=True
+            )
+            return
+        key = parts[3]
+        try:
+            due_date = date.fromisoformat(
+                f"{key[:4]}-{key[4:6]}-{key[6:8]}"
+            )
+        except ValueError:
+            await q.answer("Некорректная дата списания", show_alert=True)
+            return
+        if (due_date != today or s["next_charge"] != due_date.isoformat()
+                or s["status"] != "active"):
+            await q.answer(
+                "Этот период уже изменён или день списания не наступил.",
+                show_alert=True
+            )
+            return
+        if action == "paid":
+            await q.answer("Подтверди оплату именно за этот период.")
+            await q.edit_message_reply_markup(
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton(
+                        f"✅ Подтвердить оплату за {due_date:%d.%m.%Y}",
+                        callback_data=f"subs:payconfirm:{sid}:{key}",
+                    )],
+                    [InlineKeyboardButton(
+                        "↩ Отмена", callback_data=f"subs:payback:{sid}:{key}",
+                    )],
+                ])
+            )
+            return
+        nxt = await asyncio.to_thread(
+            subs_core.mark_paid_for_due, uid, sid, due_date, today
+        )
+        if nxt is None:
+            await q.answer(
+                "Оплата уже отмечена или период изменился.",
+                show_alert=True
+            )
+            return
+        await q.answer("Оплата подтверждена")
+        await edit(
+            f"✅ <b>{_esc(s['name'])}</b> — оплачено за {due_date:%d.%m.%Y}\n"
+            f"Сумма: {fmt_money(s['amount'], s['currency'])}\n"
+            f"Следующее списание: {fmt_date(nxt, today)}",
+            None,
+        )
+    elif action == "payback":
+        if len(parts) != 4 or not re.fullmatch(r"\d{8}", parts[3]):
+            await q.answer("Устаревшая кнопка", show_alert=True)
+            return
+        key = parts[3]
+        await q.answer("Отменено")
+        await q.edit_message_reply_markup(
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton(
+                    "✅ Оплачено", callback_data=f"subs:paid:{sid}:{key}"
+                )],
+            ])
+        )
     elif action in ("pause", "resume"):
         new = "paused" if action == "pause" else "active"
         fields = {"status": new}
@@ -293,10 +357,18 @@ async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
         when = "Сегодня" if act == "day" else ("Завтра" if left == 1 else f"Через {left} дн. ({fmt_date(d)})")
         text = (f"💳 {when} спишется <b>{_esc(s['name'])}</b> — "
                 f"{fmt_money(s['amount'], s['currency'])}")
-        kb = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✅ Оплачено", callback_data=f"subs:paid:{s['id']}"),
-            InlineKeyboardButton("❌ Отменил", callback_data=f"subs:cancel:{s['id']}"),
-        ]])
+        #НП: За каждый период отправляется отдельное сообщение.
+        #НП: Предварительное напоминание информационное; оплата только в день списания.
+        if act == "day":
+            key = d.strftime("%Y%m%d")
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "✅ Оплачено", callback_data=f"subs:paid:{s['id']}:{key}"
+                ),
+            ]])
+        else:
+            kb = None
+            text += "\nВ день списания придёт отдельное сообщение для подтверждения."
         chat_id, thread = _dest(uid)
         try:
             kw = {"message_thread_id": thread} if thread and chat_id < 0 else {}
@@ -314,7 +386,9 @@ def register(app: Application) -> None:
         return
     app.add_handler(CommandHandler("sub", cmd_sub))
     app.add_handler(CommandHandler("subs", cmd_subs))
-    app.add_handler(CallbackQueryHandler(cb_subs, pattern=r"^subs:"))
+    #НП: Обрабатываем подписки до общего CallbackQueryHandler в группе 0.
+    #НП: Иначе общий обработчик перехватывает все кнопки, даже вернув управление.
+    app.add_handler(CallbackQueryHandler(cb_subs, pattern=r"^subs:"), group=-4)
     if app.job_queue is not None:
         app.job_queue.run_repeating(_tick, interval=TICK_SEC, first=90, name="subs_tick")
     else:
