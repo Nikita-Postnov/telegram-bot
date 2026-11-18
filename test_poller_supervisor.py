@@ -104,6 +104,35 @@ def test_background_thread_detects_event_loop_stall():
         guard.stop()
 
 
+def test_health_snapshot_reports_idle_progress_without_modifying_state():
+    clock = [1000.0]
+    _task, exits, guard = make_guard(clock)
+    guard.mark("idle_wait")
+    clock[0] += 300
+    assert guard.snapshot() == {
+        "status": "ok",
+        "stage": "idle_wait",
+        "age_seconds": 300,
+        "timeout_seconds": 600,
+    }
+    assert guard.inspect() is None
+    assert exits == []
+
+
+def test_health_snapshot_reports_stall_and_terminated_task():
+    clock = [1000.0]
+    task, exits, guard = make_guard(clock)
+    guard.mark("telegram_send")
+    clock[0] += 601
+    state = guard.snapshot()
+    assert state["status"] == "stalled"
+    assert state["stage"] == "telegram_send"
+    assert state["age_seconds"] == 601
+    task.finished = True
+    assert guard.snapshot()["status"] == "task_finished"
+    assert exits == []
+
+
 def test_invalid_intervals_rejected():
     import pytest
 
