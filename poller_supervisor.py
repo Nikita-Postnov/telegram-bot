@@ -64,6 +64,19 @@ class PollerSupervisor:
             return ("stalled", stage, age)
         return None
 
+    def snapshot(self) -> dict:
+        """Состояние для локального healthz без отправки и изменения очереди."""
+        now = self._clock()
+        completed = bool(self._task.done())
+        with self._lock:
+            age = max(0.0, now - self._last_progress)
+            stage = self._stage
+        status = ("task_finished" if completed else
+                  "stalled" if age >= self._timeout else "ok")
+        return {"status": status, "stage": stage,
+                "age_seconds": int(age),
+                "timeout_seconds": int(self._timeout)}
+
     def check_once(self) -> bool:
         """Проверка с отдельным предохранителем от повторного срабатывания."""
         if self._stop.is_set():
