@@ -259,7 +259,17 @@ async def post_init(app: Application) -> None:
         from aiohttp import web as _aiohttp_web
         import asyncio as _asyncio_h
 
+        def _poller_health():
+            supervisor = app.bot_data.get("poller_supervisor")
+            return (supervisor.snapshot() if supervisor is not None
+                    else {"status": "supervisor_missing"})
+
         async def _health_handler(request):
+            poller_health = _poller_health()
+            if poller_health["status"] != "ok":
+                return _aiohttp_web.json_response(
+                    {"status": "poller_unhealthy",
+                     "poller": poller_health}, status=503)
             _db = app.bot_data.get("db")
             if _db is None:
                 return _aiohttp_web.json_response(
@@ -268,7 +278,8 @@ async def post_init(app: Application) -> None:
                 next_ts = await _asyncio_h.wait_for(
                     _db.get_next_enabled_run_utc_ts(), timeout=3.0)
                 return _aiohttp_web.json_response(
-                    {"status": "ok", "next_run_utc_ts": next_ts})
+                    {"status": "ok", "next_run_utc_ts": next_ts,
+                     "poller": poller_health})
             except _asyncio_h.TimeoutError:
                 return _aiohttp_web.json_response(
                     {"status": "db_timeout"}, status=503)
@@ -282,6 +293,11 @@ async def post_init(app: Application) -> None:
             try:
                 from config import wake_poller as _wp
                 await _wp(app)
+                poller_health = _poller_health()
+                if poller_health["status"] != "ok":
+                    return _aiohttp_web.json_response(
+                        {"status": "poller_unhealthy",
+                         "poller": poller_health}, status=503)
                 return _aiohttp_web.json_response({"status": "ok"})
             except Exception as _e:
                 return _aiohttp_web.json_response(
