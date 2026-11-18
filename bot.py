@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 from proxy_config import PROXY_URL
+from poller_supervisor import PollerSupervisor
 import contextlib
 import logging
 logging.getLogger("apscheduler").setLevel(logging.WARNING)
@@ -118,7 +119,6 @@ from bot_callbacks import (
 from bot_parsers import parse_natural_when_and_text
 from bot_commands import cmd_add_cron
 from bot_poller import poller, on_error
-from poller_health import inspect_poller
 
 
 # ─────────────────────────────────────────────
@@ -209,27 +209,11 @@ async def post_init(app: Application) -> None:
     await db.init()
     app.bot_data["db"] = db
     app.bot_data["poller_wake"] = PollerWake()
-    app.bot_data["poller_started_mono"] = asyncio.get_running_loop().time()
-    app.bot_data["poller_progress_mono"] = None
-    app.bot_data["poller_cycle_count"] = 0
-    app.bot_data["poller_shutting_down"] = False
-    task = asyncio.create_task(poller(app), name="reminder-poller")
-    app.bot_data["poller_task"] = task
-
-    def _log_poller_completion(done_task):
-        if app.bot_data.get("poller_shutting_down"):
-            return
-        if done_task.cancelled():
-            logging.critical("poller task cancelled unexpectedly")
-            return
-        try:
-            done_task.result()
-        except BaseException:
-            logging.exception("poller task terminated unexpectedly")
-        else:
-            logging.critical("poller task returned unexpectedly")
-
-    task.add_done_callback(_log_poller_completion)
+    app.bot_data["poller_task"] = asyncio.create_task(poller(app))
+    #НП: Отдельный поток замечает зависание event loop или завершение фоновой задачи.
+    supervisor = PollerSupervisor(app.bot_data["poller_task"])
+    app.bot_data["poller_supervisor"] = supervisor
+    supervisor.start()
     try:
         _menu = _build_menu_commands(app)
         if _menu:
@@ -275,13 +259,17 @@ async def post_init(app: Application) -> None:
         from aiohttp import web as _aiohttp_web
         import asyncio as _asyncio_h
 
+        def _poller_health():
+            supervisor = app.bot_data.get("poller_supervisor")
+            return (supervisor.snapshot() if supervisor is not None
+                    else {"status": "supervisor_missing"})
+
         async def _health_handler(request):
-            _poller = inspect_poller(
-                app.bot_data, max_sleep_seconds=MAX_SLEEP_SECONDS)
-            if _poller["status"] not in ("ok", "starting"):
+            poller_health = _poller_health()
+            if poller_health["status"] != "ok":
                 return _aiohttp_web.json_response(
-                    {"status": _poller["status"], "poller": _poller},
-                    status=503)
+                    {"status": "poller_unhealthy",
+                     "poller": poller_health}, status=503)
             _db = app.bot_data.get("db")
             if _db is None:
                 return _aiohttp_web.json_response(
@@ -291,7 +279,7 @@ async def post_init(app: Application) -> None:
                     _db.get_next_enabled_run_utc_ts(), timeout=3.0)
                 return _aiohttp_web.json_response(
                     {"status": "ok", "next_run_utc_ts": next_ts,
-                     "poller": _poller})
+                     "poller": poller_health})
             except _asyncio_h.TimeoutError:
                 return _aiohttp_web.json_response(
                     {"status": "db_timeout"}, status=503)
@@ -305,12 +293,11 @@ async def post_init(app: Application) -> None:
             try:
                 from config import wake_poller as _wp
                 await _wp(app)
-                _poller = inspect_poller(
-                    app.bot_data, max_sleep_seconds=MAX_SLEEP_SECONDS)
-                if _poller["status"] not in ("ok", "starting"):
+                poller_health = _poller_health()
+                if poller_health["status"] != "ok":
                     return _aiohttp_web.json_response(
-                        {"status": "poller_unavailable", "poller": _poller},
-                        status=503)
+                        {"status": "poller_unhealthy",
+                         "poller": poller_health}, status=503)
                 return _aiohttp_web.json_response({"status": "ok"})
             except Exception as _e:
                 return _aiohttp_web.json_response(
@@ -515,8 +502,11 @@ async def post_shutdown(app: Application) -> None:
             pass
     # Original post_shutdown continues below
     logging.info("shutdown | starting graceful shutdown...")
+    #НП: Сначала выключаем сторож, затем отменяем задачу при штатном завершении.
+    supervisor = app.bot_data.get("poller_supervisor")
+    if supervisor is not None:
+        supervisor.stop()
     # 1. Останавливаем poller
-    app.bot_data["poller_shutting_down"] = True
     task: Optional[asyncio.Task] = app.bot_data.get("poller_task")
     if task is not None:
         task.cancel()
