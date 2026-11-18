@@ -230,7 +230,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if q is None or chat is None or user is None:
         return
     data = q.data or ""
-    if data.startswith(("sh:", "wt:")):
+    #НП: Кнопки подписок уже обработаны приоритетным subs_addon (группа -4).
+    #НП: Общее меню не должно отвечать на них «Неизвестное действие».
+    if data.startswith(("sh:", "wt:", "subs:")):
         return
     # Барьер доступа: карточки напоминаний принадлежат владельцу.
     try:
