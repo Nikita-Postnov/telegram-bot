@@ -165,7 +165,10 @@ async def process_delivery_recoveries(app, db, bot):
     #НП: Сначала завершаем расписание уже отправленных уведомлений.
     #НП: Эти записи никогда повторно не отправляем в Telegram.
     completed = await db.get_unfinished_sent_recoveries(limit=20)
+    supervisor = getattr(app, "bot_data", {}).get("poller_supervisor")
     for request in completed:
+        if supervisor is not None:
+            supervisor.mark("recovery_reconcile")
         try:
             await reconcile_sent_recovery(app, db, bot, request)
         except Exception:
@@ -178,6 +181,8 @@ async def process_delivery_recoveries(app, db, bot):
     #НП: Атомарный захват исключает конкурентный повтор.
     pending = await db.get_pending_delivery_recoveries(limit=20)
     for request in pending:
+        if supervisor is not None:
+            supervisor.mark("recovery_send")
         try:
             await execute_recovery(
                 db, bot, request, app=app

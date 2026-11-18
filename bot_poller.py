@@ -6,7 +6,6 @@ import asyncio
 import os
 import sqlite3
 import logging
-import time
 from datetime import datetime
 from croniter import croniter
 from zoneinfo import ZoneInfo
@@ -350,11 +349,14 @@ async def poller(app: Application) -> None:
     db: Db = app.bot_data["db"]
     bot = app.bot
     wake: PollerWake = app.bot_data["poller_wake"]
+    supervisor = app.bot_data.get("poller_supervisor")
     token = wake.token()
     _db_err_count = 0
     _DB_ERR_THRESHOLD = 5
 
     while True:
+        if supervisor is not None:
+            supervisor.mark("cycle_start")
         try:
             #НП: До очереди завершаем подтверждённые отправки после сбоя.
             await reconcile_normal_sent_deliveries(app, db, bot)
@@ -370,11 +372,12 @@ async def poller(app: Application) -> None:
                         next_run = max(ts + 1, paused.next_run_utc_ts)
                     await db.resume_expired_pause(paused.id, paused.pause_until_utc_ts, next_run)
             due = await db.get_due(ts, limit=50)
-            app.bot_data["poller_progress_mono"] = time.monotonic()
             _db_err_count = 0
             if due:
                 now_local = datetime.now(tz=TZ)
                 for r in due:
+                    if supervisor is not None:
+                        supervisor.mark("reminder_start")
                     #НП: Пропускаем срабатывание, изменённое после чтения списка.
                     if not await db.is_due_unchanged(
                         r.id, r.next_run_utc_ts
@@ -427,9 +430,13 @@ async def poller(app: Application) -> None:
                         )
                         if not claimed:
                             continue
+                        if supervisor is not None:
+                            supervisor.mark("telegram_send")
                         _sent = await send_reminder_payload(
                             bot, r, send_text, _thread, kb
                         )
+                        if supervisor is not None:
+                            supervisor.mark("telegram_response")
                         #НП: Сохраняем сообщение и подтверждение одной транзакцией.
                         recorded = await db.record_sent_delivery(
                             r.id,
@@ -523,10 +530,6 @@ async def poller(app: Application) -> None:
             #НП: Выполняем подтверждённые повторы после штатной очереди.
             from delivery_recovery_executor import process_delivery_recoveries
             await process_delivery_recoveries(app, db, bot)
-            app.bot_data["poller_progress_mono"] = time.monotonic()
-            app.bot_data["poller_cycle_count"] = (
-                app.bot_data.get("poller_cycle_count", 0) + 1
-            )
         except asyncio.CancelledError:
             raise
         except sqlite3.DatabaseError as e:
@@ -560,6 +563,8 @@ async def poller(app: Application) -> None:
         except Exception as e:
             logging.exception("poller schedule error | err=%r", e)
             timeout = float(POLL_INTERVAL_SECONDS)
+        if supervisor is not None:
+            supervisor.mark("idle_wait")
         token = await wake.wait(token, timeout)
 
 
