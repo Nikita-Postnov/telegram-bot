@@ -1,0 +1,24 @@
+name: Reminder poller health regression
+
+on:
+  pull_request:
+    paths:
+      - bot.py
+      - bot_poller.py
+      - poller_health.py
+      - test_poller_health.py
+      - .github/workflows/poller-health-regression.yml
+
+jobs:
+  liveness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile changed Python files
+        run: python -m py_compile bot.py bot_poller.py poller_health.py test_poller_health.py
+      - name: Test poller liveness without external API calls
+        run: python -m unittest -v test_poller_health

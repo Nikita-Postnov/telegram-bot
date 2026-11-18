@@ -6,6 +6,7 @@ import asyncio
 import os
 import sqlite3
 import logging
+import time
 from datetime import datetime
 from croniter import croniter
 from zoneinfo import ZoneInfo
@@ -369,6 +370,7 @@ async def poller(app: Application) -> None:
                         next_run = max(ts + 1, paused.next_run_utc_ts)
                     await db.resume_expired_pause(paused.id, paused.pause_until_utc_ts, next_run)
             due = await db.get_due(ts, limit=50)
+            app.bot_data["poller_progress_mono"] = time.monotonic()
             _db_err_count = 0
             if due:
                 now_local = datetime.now(tz=TZ)
@@ -521,6 +523,10 @@ async def poller(app: Application) -> None:
             #НП: Выполняем подтверждённые повторы после штатной очереди.
             from delivery_recovery_executor import process_delivery_recoveries
             await process_delivery_recoveries(app, db, bot)
+            app.bot_data["poller_progress_mono"] = time.monotonic()
+            app.bot_data["poller_cycle_count"] = (
+                app.bot_data.get("poller_cycle_count", 0) + 1
+            )
         except asyncio.CancelledError:
             raise
         except sqlite3.DatabaseError as e:
