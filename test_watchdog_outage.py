@@ -3,6 +3,7 @@
 No real Telegram calls, proxy connections, user data, or delivery writes.
 """
 import asyncio
+import sys
 import time
 from types import SimpleNamespace
 
@@ -97,9 +98,10 @@ def test_recent_update_does_not_touch_network(monkeypatch):
 
 
 def test_independent_route_probe_uses_configured_proxy_without_token(monkeypatch):
-    from proxy_config import PROXY_URL  # import is available on the VPS
-    import proxy_config
-    monkeypatch.setattr(proxy_config, "PROXY_URL", "socks5h://127.0.0.1:1081")
+    monkeypatch.setitem(
+        sys.modules, "proxy_config",
+        SimpleNamespace(PROXY_URL="socks5h://127.0.0.1:1081"),
+    )
     seen = {}
 
     class Client:
@@ -126,6 +128,11 @@ def test_independent_route_probe_uses_configured_proxy_without_token(monkeypatch
 
 
 def test_route_probe_catches_network_exception(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules, "proxy_config",
+        SimpleNamespace(PROXY_URL="socks5h://127.0.0.1:1081"),
+    )
+
     class Client:
         def __init__(self, **kwargs):
             pass
