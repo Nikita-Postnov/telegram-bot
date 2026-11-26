@@ -1,8 +1,9 @@
-"""Self-watchdog: убивает процесс при N подряд getMe-фейлов после периода тишины.
+"""Self-watchdog: distinguishes a Telegram/proxy outage from a stuck bot client.
 
-systemd Restart=on-failure поднимет процесс заново. Дополняет внешний cross_monitor v2:
-cross_monitor проверяет извне через прокси, watchdog — изнутри (ловит сломанный httpx
-или зависший asyncio-loop, когда внешний пинг ещё может проходить, а polling уже мёртв).
+After repeated getMe failures, an independent request through the same proxy
+must confirm that the Telegram route works before terminating the process.
+An external network outage is not cured by restarting the bot. The separate
+PollerSupervisor continues to detect a stalled reminder loop.
 """
 import asyncio
 import httpx
@@ -38,6 +39,31 @@ def _is_network_error(e: BaseException) -> bool:
         return True
     _msg = str(e).lower()
     return any(k in _msg for k in ("readerror", "connecterror", "timed out", "timeout", "connection"))
+
+async def _telegram_route_reachable() -> bool:
+    """Check Telegram using a new HTTP connection over the bot's proxy route.
+
+    No bot token or stored user data is used. A network or proxy failure is
+    conservatively treated as unavailable: never restart merely on a failed probe.
+    """
+    try:
+        from proxy_config import PROXY_URL
+        async with httpx.AsyncClient(
+            proxy=PROXY_URL,
+            trust_env=False,
+            follow_redirects=False,
+            timeout=8.0,
+        ) as client:
+            response = await client.get("https://api.telegram.org/")
+        return 200 <= response.status_code < 400
+    except Exception as exc:
+        # Do not log proxy credentials, URLs containing tokens, or request details.
+        log.warning(
+            "watchdog: independent Telegram route probe failed (%s)",
+            type(exc).__name__,
+        )
+        return False
+
 
 async def _heartbeat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
@@ -95,15 +121,27 @@ async def _watchdog_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
                 log.info("watchdog: getMe recovered on warmup retry (idle=%ds)", int(idle))
                 return
             except Exception as e2:
-                e = e2  # ретрай тоже упал — честный провал
+                e = e2
+                _is_net = _is_net or _is_network_error(e2)
         _consecutive_fails += 1
         log.warning(
             "watchdog: getMe failed (%d/%d), idle=%ds: %s",
-            _consecutive_fails, FAIL_THRESHOLD, int(idle), e,
+            _consecutive_fails, FAIL_THRESHOLD, int(idle), type(e).__name__,
         )
         if _consecutive_fails >= FAIL_THRESHOLD:
+            if _is_net and not await _telegram_route_reachable():
+                # If the route itself is unavailable, restarting cannot fix it.
+                # Retry periodically while preserving delivery journal state.
+                log.warning(
+                    "watchdog: Telegram/proxy unavailable; retaining bot process "
+                    "(idle=%ds), will recheck",
+                    int(idle),
+                )
+                _consecutive_fails = 0
+                return
             log.error(
-                "watchdog: %d consecutive getMe failures, idle=%ds — exiting (systemd will restart)",
+                "watchdog: %d consecutive getMe failures with reachable route "
+                "or non-network error, idle=%ds — exiting for systemd restart",
                 _consecutive_fails, int(idle),
             )
             os._exit(1)
