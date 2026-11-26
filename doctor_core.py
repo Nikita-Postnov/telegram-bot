@@ -51,7 +51,7 @@ def _has_reminder_attachment(row: dict) -> bool:
         if not isinstance(item_id, str) or not re.fullmatch(r"[0-9a-f]{12}", item_id):
             continue
         if (not isinstance(name, str) or not 0 < len(name) <= 255
-                or name in (".", "..") or "/" in name or "\\\\" in name
+                or name in (".", "..") or "/" in name or "\\" in name
                 or any(ord(c) < 32 for c in name)):
             continue
         return True
