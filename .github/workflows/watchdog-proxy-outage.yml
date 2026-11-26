@@ -1,0 +1,34 @@
+name: NPCore watchdog proxy-outage regression
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - watchdog_addon.py
+      - test_watchdog.py
+      - test_watchdog_outage.py
+      - .github/workflows/watchdog-proxy-outage.yml
+  push:
+    branches: [master]
+    paths:
+      - watchdog_addon.py
+      - test_watchdog.py
+      - test_watchdog_outage.py
+      - .github/workflows/watchdog-proxy-outage.yml
+
+jobs:
+  watchdog-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install isolated test dependencies
+        run: |
+          python -m pip install --disable-pip-version-check "httpx[socks]>=0.27,<1" "python-telegram-bot[job-queue]>=22,<23" "pytest>=8,<10"
+      - name: Check syntax and run mock-only regression tests
+        run: |
+          python -m py_compile watchdog_addon.py test_watchdog.py test_watchdog_outage.py
+          python -m pytest -q test_watchdog.py test_watchdog_outage.py
