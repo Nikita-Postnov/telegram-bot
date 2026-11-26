@@ -2,6 +2,8 @@
 без БД/PTB (тестируемо на фикстурах). Каждый чекер: data -> list[Issue]."""
 from __future__ import annotations
 from dataclasses import dataclass
+import json
+import re
 
 _OWNER_ID = 507121583
 _VALID_KINDS = {"once", "every", "weekly", "weekdays", "monthly",
@@ -19,6 +21,42 @@ class Issue:
 
 
 # ── reminders (список dict-строк из БД) ──
+
+def _has_reminder_attachment(row: dict) -> bool:
+    """Recognize deliverable attachment *metadata* without filesystem access.
+
+    Telegram file IDs and MiniApp's JSON metadata are separate supported
+    delivery paths. This pure checker validates the same metadata shape as
+    reminder_media.stored_files; physical file availability is checked there
+    at delivery time.
+    """
+    file_id = row.get("attachment_file_id")
+    if (isinstance(file_id, str) and file_id.strip()
+            and row.get("attachment_type") in {"photo", "document", "video"}):
+        return True
+
+    raw = row.get("attachments")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return False
+    if not isinstance(raw, list):
+        return False
+
+    for meta in raw[:10]:
+        if not isinstance(meta, dict):
+            continue
+        item_id, name = meta.get("id"), meta.get("name")
+        if not isinstance(item_id, str) or not re.fullmatch(r"[0-9a-f]{12}", item_id):
+            continue
+        if (not isinstance(name, str) or not 0 < len(name) <= 255
+                or name in (".", "..") or "/" in name or "\\" in name
+                or any(ord(c) < 32 for c in name)):
+            continue
+        return True
+    return False
+
 
 def check_reminders(rows: list[dict], now_ts: int) -> list[Issue]:
     out = []
@@ -43,10 +81,15 @@ def check_reminders(rows: list[dict], now_ts: int) -> list[Issue]:
         if r.get("vk_peer_id") is not None and r.get("user_id") != _OWNER_ID:
             out.append(Issue("crit", "vk_peer_leak",
                              f"#{rid}: vk_peer_id у не-owner user_id={r.get('user_id')}"))
-        # обязательные поля
-        for fld in ("chat_id", "user_id", "text"):
+        # Идентификаторы обязательны всегда; текст может отсутствовать при
+        # напоминании только с Telegram/MiniApp-вложением.
+        for fld in ("chat_id", "user_id"):
             if r.get(fld) in (None, ""):
                 out.append(Issue("crit", "null_field", f"#{rid}: пустое {fld}"))
+        text = r.get("text")
+        if not isinstance(text, str) or not text.strip():
+            if not _has_reminder_attachment(r):
+                out.append(Issue("crit", "null_field", f"#{rid}: пустое text"))
     return out
 
 

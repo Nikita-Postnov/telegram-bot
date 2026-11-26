@@ -1,0 +1,38 @@
+name: NPCore Doctor media-only reminders
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - doctor_core.py
+      - test_doctor.py
+      - .github/workflows/doctor-media-integrity.yml
+  push:
+    branches: [master]
+    paths:
+      - doctor_core.py
+      - test_doctor.py
+      - .github/workflows/doctor-media-integrity.yml
+
+jobs:
+  pure-doctor-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check syntax and reminder invariants (no real data)
+        run: |
+          python -m py_compile doctor_core.py test_doctor.py
+          python - <<'PY'
+          import runpy
+          functions = runpy.run_path("test_doctor.py")
+          tests = sorted((name, fn) for name, fn in functions.items()
+                         if name.startswith("test_rem_") and callable(fn))
+          assert len(tests) >= 10, "Expected reminder tests missing"
+          for name, test in tests:
+              test()
+              print("PASS", name)
+          print(f"DOCTOR_REMINDER_TESTS_PASS={len(tests)}")
+          PY

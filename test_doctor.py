@@ -54,6 +54,58 @@ def test_rem_vk_peer_owner_ok():
              "user_id":507121583,"text":"x","vk_peer_id":12345}]
     assert [i for i in D.check_reminders(rows, NOW) if i.code=="vk_peer_leak"] == []
 
+
+def test_rem_media_only_telegram_file_id_clean():
+    row = {"id": 957, "kind": "once", "enabled": 1,
+           "next_run_utc_ts": NOW + 120, "chat_id": 1,
+           "user_id": 1, "text": "",
+           "attachment_file_id": "AgACAgIAAxkBAAExample",
+           "attachment_type": "photo"}
+    assert D.check_reminders([row], NOW) == []
+
+
+def test_rem_media_only_miniapp_json_clean():
+    row = {"id": 957, "kind": "once", "enabled": 1,
+           "next_run_utc_ts": NOW + 120, "chat_id": 1,
+           "user_id": 1, "text": None,
+           "attachments": '[{"id":"abcdefabcdef","name":"photo.jpg","mime":"image/jpeg"}]'}
+    assert D.check_reminders([row], NOW) == []
+
+
+def test_rem_media_only_with_missing_user_still_critical():
+    row = {"id": 957, "kind": "once", "enabled": 1,
+           "next_run_utc_ts": NOW + 120, "chat_id": 1,
+           "user_id": None, "text": "",
+           "attachment_file_id": "AgACAgIAAxkBAAExample",
+           "attachment_type": "photo"}
+    issues = D.check_reminders([row], NOW)
+    assert [(i.code, i.detail) for i in issues] == [
+        ("null_field", "#957: пустое user_id")
+    ]
+
+
+def test_rem_empty_text_without_usable_attachment_critical():
+    invalid = [
+        {},
+        {"attachments": ""},
+        {"attachments": "not json"},
+        {"attachments": '{"id":"abcdefabcdef","name":"photo.jpg"}'},
+        {"attachments": '[{"id":"abc","name":"photo.jpg"}]'},
+        {"attachments": '[{"id":"abcdefabcdef","name":"../secret"}]'},
+        {"attachments": '[{"id":"abcdefabcdef","name":"photo\\\\bad.jpg"}]'},
+        {"attachments": "[]"},
+        {"attachment_file_id": "file-id", "attachment_type": "unknown"},
+        {"attachment_file_id": "   ", "attachment_type": "photo"},
+    ]
+    for data in invalid:
+        row = {"id": 957, "kind": "once", "enabled": 1,
+               "next_run_utc_ts": NOW + 120, "chat_id": 1,
+               "user_id": 1, "text": "   ", **data}
+        issues = D.check_reminders([row], NOW)
+        assert any(i.code == "null_field" and "пустое text" in i.detail
+                   for i in issues), data
+
+
 # ── notes ──
 def test_notes_clean():
     notes = [{"id":1,"text":"hi","user_id":1,"tags":["Работа"]}]
