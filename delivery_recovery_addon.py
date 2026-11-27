@@ -2,6 +2,7 @@
 #НП: Повторная отправка будет подключена после проверки расписаний.
 
 from datetime import datetime, timezone
+from config import _user_tz
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import CallbackQueryHandler
@@ -85,9 +86,37 @@ async def on_callback(update, context):
 
     parts = data.split(":")
     if (
+        len(parts) == 5 and parts[0] == "dlv"
+        and parts[1] == "skipconfirm"
+        and all(p.isascii() and p.isdigit() and len(p) <= 12 for p in parts[2:])
+    ):
+        rid, due, expected = map(int, parts[2:])
+        tz = _user_tz(context.application.bot_data, user_id)
+        changed = await db.continue_uncertain_calendar_schedule(
+            user_id, rid, due, tz, expected_next=expected,
+        )
+        if changed is None:
+            await query.answer("Расписание изменилось или действие недоступно. Открой список заново.", show_alert=True)
+            return
+        from config import wake_poller
+        try:
+            await wake_poller(context.application)
+        except Exception:
+            import logging
+            logging.exception("delivery skip wake failed")
+        await query.edit_message_text(
+            f"✅ Расписание #{rid} продолжено.\n"
+            f"Следующее срабатывание: {_date(changed)}\n"
+            "Старое уведомление не отправлялось повторно. "
+            "Результат исходной доставки остаётся неизвестным и сохранён в журнале."
+        )
+        await query.answer()
+        return
+
+    if (
         len(parts) != 4
         or parts[0] != "dlv"
-        or parts[1] not in ("item", "warn", "confirm")
+        or parts[1] not in ("item", "warn", "confirm", "skipwarn")
         or not parts[2].isdigit()
         or not parts[3].isdigit()
     ):
@@ -146,6 +175,30 @@ async def on_callback(update, context):
         )
         return
 
+    if parts[1] == "skipwarn":
+        tz = _user_tz(context.application.bot_data, user_id)
+        next_ts = await db.continue_uncertain_calendar_schedule(
+            user_id, reminder_id, scheduled_ts, tz
+        )
+        if next_ts is None:
+            await query.answer("Для этой доставки продолжение расписания недоступно.", show_alert=True)
+            return
+        local = datetime.fromtimestamp(next_ts, tz).strftime("%d.%m.%Y %H:%M %Z")
+        await query.edit_message_text(
+            f"Продолжить расписание #{reminder_id} без повторной отправки?\n\n"
+            f"Следующее срабатывание: {local}\n"
+            "Все прошедшие срабатывания пропускаются. "
+            "Исходная неопределённая доставка останется в журнале.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ Продолжить расписание", callback_data=(
+                    f"dlv:skipconfirm:{reminder_id}:{scheduled_ts}:{next_ts}"
+                ))],
+                [InlineKeyboardButton("Отмена", callback_data="dlv:back")],
+            ]),
+        )
+        await query.answer()
+        return
+
     if parts[1] == "warn":
         await query.edit_message_text(
             f"⚠️ Повтор напоминания #{reminder_id}\\n\\n"
@@ -185,6 +238,19 @@ async def on_callback(update, context):
         "проверки безопасности расписания."
     )
 
+    skip_buttons = []
+    # Show a continuation choice only when a valid next occurrence exists.
+    if item["state"] == "uncertain":
+        tz = _user_tz(context.application.bot_data, user_id)
+        next_ts = await db.continue_uncertain_calendar_schedule(
+            user_id, reminder_id, scheduled_ts, tz,
+        )
+        if next_ts is not None:
+            skip_buttons.append([InlineKeyboardButton(
+                "Продолжить расписание без повтора",
+                callback_data=f"dlv:skipwarn:{reminder_id}:{scheduled_ts}",
+            )])
+
     await query.edit_message_text(
         text,
         reply_markup=InlineKeyboardMarkup([
@@ -194,6 +260,7 @@ async def on_callback(update, context):
                     f"dlv:warn:{reminder_id}:{scheduled_ts}"
                 ),
             )],
+            *skip_buttons,
             [InlineKeyboardButton(
                 "◀️ К списку",
                 callback_data="dlv:back",
