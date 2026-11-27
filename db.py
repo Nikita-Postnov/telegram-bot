@@ -457,11 +457,20 @@ class Db:
                     elif row["kind"] == KIND_WEEKLY:
                         nxt = next_weekday_at(local_now, *decode_weekly_spec(spec))
                     elif row["kind"] == KIND_MULTI_WEEKLY:
-                        nxt = next_multi_weekday_at(local_now, *decode_multi_weekly_spec(spec))
+                        days, clock = decode_multi_weekly_spec(spec)
+                        if not days or any(d < 0 or d > 6 for d in days):
+                            raise ValueError('invalid weekdays')
+                        nxt = next_multi_weekday_at(local_now, days, clock)
                     elif row["kind"] == KIND_MONTHLY:
-                        nxt = next_monthly_at(local_now, *decode_monthly_spec(spec))
+                        day, clock = decode_monthly_spec(spec)
+                        if not 1 <= day <= 31:
+                            raise ValueError('invalid monthly day')
+                        nxt = next_monthly_at(local_now, day, clock)
                     elif row["kind"] == KIND_YEARLY:
-                        nxt = next_yearly_at(local_now, *decode_yearly_spec(spec))
+                        month, day, clock = decode_yearly_spec(spec)
+                        if not (1 <= month <= 12 and 1 <= day <= 31):
+                            raise ValueError('invalid yearly date')
+                        nxt = next_yearly_at(local_now, month, day, clock)
                     else:
                         c.rollback()
                         return None
