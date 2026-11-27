@@ -413,6 +413,104 @@ class Db:
                     raise
             return await asyncio.to_thread(run)
 
+    async def continue_uncertain_calendar_schedule(
+        self, user_id: int, reminder_id: int, scheduled_ts: int,
+        tz, expected_next: Optional[int] = None,
+    ) -> Optional[int]:
+        """Preview/confirm skipping one uncertain delivery, without sending."""
+        from datetime import datetime
+        from utils import (
+            parse_hhmm, decode_weekly_spec, decode_multi_weekly_spec,
+            decode_monthly_spec, decode_yearly_spec, next_weekday_occurrence,
+            next_weekday_at, next_multi_weekday_at, next_monthly_at,
+            next_yearly_at,
+        )
+
+        def run():
+            c = self._conn
+            try:
+                c.execute("BEGIN IMMEDIATE")
+                now = now_utc_ts()
+                row = c.execute(
+                    "SELECT r.* FROM reminders AS r "
+                    "JOIN reminder_delivery_attempts AS a ON a.reminder_id=r.id "
+                    "WHERE r.id=? AND r.user_id=? AND r.enabled=? "
+                    "AND r.next_run_utc_ts=? AND a.scheduled_ts=? "
+                    "AND a.state='uncertain' AND a.completed_ts IS NOT NULL "
+                    "AND a.completed_ts<=? AND a.scheduled_ts<? "
+                    "AND NOT EXISTS (SELECT 1 FROM reminder_delivery_recovery AS q "
+                    "WHERE q.reminder_id=r.id AND q.scheduled_ts=a.scheduled_ts)",
+                    (reminder_id, user_id, ENABLED_ACTIVE, scheduled_ts,
+                     scheduled_ts, now, now),
+                ).fetchone()
+                if (row is None or not row["weekday_time_hhmm"]
+                    or ("precompleted_due_ts" in row.keys()
+                        and row["precompleted_due_ts"] is not None
+                        and int(row["precompleted_due_ts"]) > now)):
+                    c.rollback()
+                    return None
+                local_now = datetime.fromtimestamp(now, tz)
+                spec = row["weekday_time_hhmm"]
+                try:
+                    if row["kind"] == KIND_WEEKDAYS:
+                        nxt = next_weekday_occurrence(local_now, parse_hhmm(spec))
+                    elif row["kind"] == KIND_WEEKLY:
+                        nxt = next_weekday_at(local_now, *decode_weekly_spec(spec))
+                    elif row["kind"] == KIND_MULTI_WEEKLY:
+                        nxt = next_multi_weekday_at(local_now, *decode_multi_weekly_spec(spec))
+                    elif row["kind"] == KIND_MONTHLY:
+                        nxt = next_monthly_at(local_now, *decode_monthly_spec(spec))
+                    elif row["kind"] == KIND_YEARLY:
+                        nxt = next_yearly_at(local_now, *decode_yearly_spec(spec))
+                    else:
+                        c.rollback()
+                        return None
+                    next_ts = int(nxt.timestamp())
+                except (ValueError, TypeError, OverflowError):
+                    c.rollback()
+                    return None
+                if next_ts <= max(now, scheduled_ts):
+                    c.rollback()
+                    return None
+                if expected_next is None:
+                    c.rollback()
+                    return next_ts
+                if next_ts != expected_next:
+                    c.rollback()
+                    return None
+                audit = bool(c.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='reminder_schedule_audit_context'"
+                ).fetchone())
+                if audit:
+                    c.execute(
+                        "INSERT INTO reminder_schedule_audit_context "
+                        "(reminder_id,action,source,actor_user_id) VALUES (?,?,?,?) "
+                        "ON CONFLICT(reminder_id) DO UPDATE SET "
+                        "action=excluded.action,source=excluded.source,"
+                        "actor_user_id=excluded.actor_user_id",
+                        (reminder_id, "delivery_skip", "telegram_bot", user_id),
+                    )
+                changed = c.execute(
+                    "UPDATE reminders SET next_run_utc_ts=?, escalate_count=0 "
+                    "WHERE id=? AND user_id=? AND enabled=? AND next_run_utc_ts=?",
+                    (next_ts, reminder_id, user_id, ENABLED_ACTIVE, scheduled_ts),
+                ).rowcount
+                if changed != 1:
+                    c.rollback()
+                    return None
+                if audit:
+                    c.execute("DELETE FROM reminder_schedule_audit_context WHERE reminder_id=?",
+                              (reminder_id,))
+                c.commit()
+                return next_ts
+            except BaseException:
+                c.rollback()
+                raise
+
+        async with self._lock:
+            return await asyncio.to_thread(run)
+
     async def count_pending_delivery_recoveries(
         self, user_id: int
     ) -> int:
