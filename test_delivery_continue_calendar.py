@@ -132,3 +132,32 @@ def test_schedule_audit_preserves_actor(env):
     with sqlite3.connect(env.sb.data / "reminders.db") as c:
         assert c.execute("SELECT * FROM test_audit").fetchall() == [("delivery_skip","telegram_bot",K.O,DUE,NEXT)]
         assert c.execute("SELECT COUNT(*) FROM reminder_schedule_audit_context").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("zone,old_label,next_label", [
+    ("Europe/Moscow", "26.11.2026 16:42 MSK", "30.11.2026 16:42 MSK"),
+    ("Europe/Berlin", "26.11.2026 14:42 CET", "30.11.2026 16:42 CET"),
+    ("Invalid/Zone", "26.11.2026 16:42 MSK", "30.11.2026 16:42 MSK"),
+])
+def test_delivery_messages_use_same_user_timezone(env, zone, old_label, next_label):
+    env.app.bot_data.setdefault("user_tz", {})[K.O] = zone
+    rid = make(env)
+    item = invoke(env, K.O, f"dlv:item:{rid}:{DUE}")
+    assert old_label in item.text
+    assert "Повторная отправка возможна после подтверждения риска дубликата." in item.text
+    warn = invoke(env, K.O, f"dlv:skipwarn:{rid}:{DUE}")
+    assert next_label in warn.text
+    done = invoke(env, K.O, warn.markup.inline_keyboard[0][0].callback_data)
+    assert next_label in done.text
+    assert "продолжено" in done.text
+
+
+def test_recovery_warning_has_real_line_breaks_and_clear_schedule_condition(env):
+    rid = make(env)
+    warn = invoke(env, K.O, f"dlv:warn:{rid}:{DUE}")
+    assert "\n\n" in warn.text
+    assert r"\n" not in warn.text
+    assert "До подтверждения доставки расписание не изменится." in warn.text
+    queued = invoke(env, K.O, f"dlv:confirm:{rid}:{DUE}")
+    assert "\n\n" in queued.text
+    assert r"\n" not in queued.text
