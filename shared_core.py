@@ -15,6 +15,7 @@ shared_core.py — общие списки между пользователям
 from __future__ import annotations
 
 import json
+import calendar
 import math
 import re
 from decimal import Decimal
@@ -171,6 +172,21 @@ CREATE TABLE IF NOT EXISTS shared_broadcasts (
     UNIQUE(uid,request_id)
 );
 CREATE INDEX IF NOT EXISTS idx_shared_broadcast_list ON shared_broadcasts(list_id,created_at);
+CREATE TABLE IF NOT EXISTS shared_list_schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id INTEGER NOT NULL,
+    creator_uid INTEGER NOT NULL,
+    to_uid INTEGER NOT NULL,
+    request_id TEXT NOT NULL,
+    first_due INTEGER NOT NULL,
+    due_at INTEGER NOT NULL,
+    repeat_kind TEXT NOT NULL,
+    only_open INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'scheduled',
+    UNIQUE(creator_uid,request_id,to_uid)
+);
+CREATE INDEX IF NOT EXISTS idx_shared_list_schedules_due ON shared_list_schedules(status,due_at);
+
 """
 
 
@@ -887,7 +903,152 @@ def remind_all(list_id, uid, request_id):
         return {'recipients': len(members), 'changed': True}
 
 
+
+# Scheduled full-list notifications, separate from private item reminders.
+_LIST_REPEAT = {"once", "daily", "weekdays", "weekly", "monthly"}
+_MAX_LIST_SCHEDULES = 20
+
+def _list_schedule_allowed(c, row):
+    creator = _member(c, row['list_id'], row['creator_uid'])
+    recipient = _member(c, row['list_id'], row['to_uid'])
+    return bool(creator and recipient and not creator['archived'] and
+                creator['status'] == 'active' and recipient['status'] == 'active'
+                and not recipient['muted'])
+
+def create_list_schedule(list_id, uid, recipients, due_at, repeat_kind, only_open, request_id):
+    if (type(recipients) is not list or not 1 <= len(recipients) <= MAX_MEMBERS
+            or any(type(x) is not int or not 0 < x < 2**63 for x in recipients)
+            or len(set(recipients)) != len(recipients)):
+        raise ValueError('Выбери участников списка')
+    if type(due_at) is not int or not 0 < due_at < 253402300799:
+        raise ValueError('Выбери дату и время')
+    if type(repeat_kind) is not str or repeat_kind not in _LIST_REPEAT or type(only_open) is not bool:
+        raise ValueError('Некорректное расписание')
+    if not isinstance(request_id, str) or not re.fullmatch(r'[a-f0-9]{32}', request_id):
+        raise ValueError('Нужен код сохранения')
+    with _lock, closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        _require(c, list_id, uid)
+        old = c.execute('SELECT * FROM shared_list_schedules WHERE creator_uid=? AND request_id=? ORDER BY to_uid',
+                        (uid, request_id)).fetchall()
+        if old:
+            if ([x['to_uid'] for x in old] != sorted(recipients) or
+                any((x['list_id'],x['first_due'],x['repeat_kind'],x['only_open']) !=
+                    (list_id,due_at,repeat_kind,int(only_open)) for x in old)):
+                raise Conflict('Код сохранения уже использован для другого расписания')
+            return {'ids':[x['id'] for x in old], 'changed':False}
+        now = _now()
+        if not now < due_at <= now + MAX_REMINDER_AHEAD_SEC:
+            raise ValueError('Выбери будущее время, не дальше чем через год')
+        if repeat_kind == 'weekdays' and datetime.fromtimestamp(due_at, SHARED_DAY_TZ).weekday() >= 5:
+            raise ValueError('Первая дата должна быть будним днём')
+        for recipient in recipients:
+            if not _list_schedule_allowed(c, {'list_id':list_id,'creator_uid':uid,'to_uid':recipient}):
+                raise AccessDenied('Получатель не является активным участником или отключил уведомления')
+        count = c.execute("SELECT count(*) FROM shared_list_schedules WHERE creator_uid=? AND status IN ('scheduled','queued')",(uid,)).fetchone()[0]
+        if count + len(recipients) > _MAX_LIST_SCHEDULES:
+            raise ValueError('Не больше 20 активных отправок на пользователя')
+        ids = []
+        for recipient in sorted(recipients):
+            # Do not allow identical active schedules, even with a new nonce.
+            if c.execute("SELECT 1 FROM shared_list_schedules WHERE list_id=? AND creator_uid=? AND to_uid=? AND first_due=? AND repeat_kind=? AND status IN ('scheduled','queued')",
+                         (list_id,uid,recipient,due_at,repeat_kind)).fetchone():
+                raise Conflict('Такое расписание уже существует')
+            ids.append(c.execute("INSERT INTO shared_list_schedules(list_id,creator_uid,to_uid,request_id,first_due,due_at,repeat_kind,only_open) VALUES(?,?,?,?,?,?,?,?)",
+                                 (list_id,uid,recipient,request_id,due_at,due_at,repeat_kind,int(only_open))).lastrowid)
+        return {'ids':ids,'changed':True}
+
+def list_schedules(list_id, uid):
+    reg = users()
+    with _lock, closing(_connect()) as c:
+        _require(c,list_id,uid)
+        members = c.execute("SELECT uid,muted FROM shared_members WHERE list_id=? AND status='active' ORDER BY uid",(list_id,)).fetchall()
+        rows = c.execute("SELECT id,creator_uid,to_uid,due_at,repeat_kind,only_open,status FROM shared_list_schedules WHERE list_id=? AND (creator_uid=? OR to_uid=?) AND status IN ('scheduled','queued') ORDER BY due_at,id",(list_id,uid,uid)).fetchall()
+        return {'members':[{'uid':x['uid'],'name':user_name(x['uid'],reg),'muted':bool(x['muted'])} for x in members],
+                'schedules':[dict(x,recipient_name=user_name(x['to_uid'],reg),creator_name=user_name(x['creator_uid'],reg)) for x in rows]}
+
+def cancel_list_schedule(list_id, uid, schedule_id):
+    with _lock, closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        _require(c,list_id,uid)
+        row = c.execute("SELECT * FROM shared_list_schedules WHERE id=? AND list_id=? AND (creator_uid=? OR to_uid=?)",(schedule_id,list_id,uid,uid)).fetchone()
+        if not row:
+            raise NotFound('Расписание не найдено')
+        return bool(c.execute("UPDATE shared_list_schedules SET status='cancelled' WHERE id=? AND status IN ('scheduled','queued')",(schedule_id,)).rowcount)
+
+def _next_list_schedule(row, now):
+    mode = row['repeat_kind']
+    if mode == 'once':
+        return None
+    due = row['due_at']
+    after = max(now,due)
+    if mode in ('daily','weekly'):
+        step = 86400 if mode == 'daily' else 7*86400
+        return due + (int((after-due)//step)+1)*step
+    first = datetime.fromtimestamp(row['first_due'],SHARED_DAY_TZ)
+    cursor = datetime.fromtimestamp(after,SHARED_DAY_TZ)
+    if mode == 'weekdays':
+        candidate = cursor.replace(hour=first.hour,minute=first.minute,second=first.second,microsecond=0)
+        if candidate <= cursor:
+            candidate += timedelta(days=1)
+        while candidate.weekday() >= 5:
+            candidate += timedelta(days=1)
+        return int(candidate.timestamp())
+    if mode == 'monthly':
+        year,month = cursor.year,cursor.month
+        for _ in range(2):
+            candidate = first.replace(year=year,month=month,day=min(first.day,calendar.monthrange(year,month)[1]))
+            if candidate > cursor:
+                return int(candidate.timestamp())
+            month += 1
+            if month == 13:
+                month,year = 1,year+1
+    raise ValueError('Не удалось вычислить следующее расписание')
+
+def _queue_list_schedules(c, now):
+    c.execute("UPDATE shared_list_schedules SET status='cancelled' WHERE status='queued' AND due_at<?",(now-DELIVERY_TTL_SEC,))
+    rows = c.execute("SELECT * FROM shared_list_schedules WHERE status='scheduled' AND due_at<=? ORDER BY due_at,id",(now,)).fetchall()
+    for row in rows:
+        if not _list_schedule_allowed(c,row):
+            c.execute("UPDATE shared_list_schedules SET status='cancelled' WHERE id=?",(row['id'],))
+            continue
+        if row['due_at'] < now-DELIVERY_TTL_SEC:
+            nxt = _next_list_schedule(row,now)
+            c.execute("UPDATE shared_list_schedules SET status=?,due_at=? WHERE id=?",
+                      ('scheduled' if nxt else 'cancelled',nxt or row['due_at'],row['id']))
+            continue
+        note = {'kind':'scheduled_list','to':row['to_uid'],'list_id':row['list_id'],'schedule_id':row['id'],'due_at':row['due_at']}
+        c.execute("INSERT INTO shared_deliveries(list_id,to_uid,kind,payload,created_at,next_attempt) VALUES(?,?,?,?,?,?)",
+                  (row['list_id'],row['to_uid'],'scheduled_list',json.dumps(note),now,now))
+        c.execute("UPDATE shared_list_schedules SET status='queued' WHERE id=?",(row['id'],))
+
+def _scheduled_row(c, delivery):
+    payload = json.loads(delivery['payload'])
+    return c.execute("SELECT * FROM shared_list_schedules WHERE id=? AND list_id=? AND to_uid=? AND due_at=? AND status='queued'",
+                     (payload['schedule_id'],delivery['list_id'],delivery['to_uid'],payload['due_at'])).fetchone()
+
+def _list_schedule_text(c,row):
+    lst = c.execute('SELECT title,kind FROM shared_lists WHERE id=?',(row['list_id'],)).fetchone()
+    items = c.execute('SELECT text,done,quantity,unit FROM shared_items WHERE list_id=? AND (?=0 OR done=0) ORDER BY done,sort_order,created_at,id',
+                      (row['list_id'],row['only_open'])).fetchall()
+    text = '🔔 Напоминание об общем списке\n«'+lst['title']+'»\nНастроил: '+user_name(row['creator_uid'])+'\n'
+    if not items:
+        return text+'\n'+('Все пункты выполнены или список пуст.' if row['only_open'] else 'Список пуст.')
+    # Leave space for the explicit truncation notice; Telegram limit is 4096.
+    for index,item in enumerate(items):
+        line = '\n'+('☑ ' if item['done'] else '☐ ')+item_caption(dict(item),lst['kind'])
+        if len((text+line).encode('utf-16-le'))//2 > 3500:
+            return text+'\n\nЕщё пунктов: '+str(len(items)-index)+'. Полный список — по кнопке ниже.'
+        text += line
+    return text
+
 def _cancel_personal_reminders(c, list_id, uid=None):
+    sql2 = "UPDATE shared_list_schedules SET status='cancelled' WHERE list_id=? AND status IN ('scheduled','queued')"
+    args2 = [list_id]
+    if uid is not None:
+        sql2 += ' AND (creator_uid=? OR to_uid=?)'
+        args2.extend([uid,uid])
+    c.execute(sql2,args2)
     sql = "UPDATE shared_reminders SET status='cancelled' WHERE list_id=? AND status IN ('scheduled','queued')"
     args = [list_id]
     if uid is not None:
@@ -1140,6 +1301,7 @@ def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_Q
                           "VALUES(?,?,?,?,?,?)", (note['list_id'], note['to'], note['kind'],
                           json.dumps(note, ensure_ascii=False), now, now))
             _queue_personal_reminders(c, now)
+            _queue_list_schedules(c, now)
             c.execute("DELETE FROM shared_deliveries WHERE created_at < ?", (now - DELIVERY_TTL_SEC,))
             out = []
             cooldown = c.execute("SELECT until_ts FROM shared_delivery_state WHERE key='rate_limit'").fetchone()
@@ -1164,6 +1326,9 @@ def _delivery_allowed(c, row):
     member = _member(c, row['list_id'], row['to_uid'])
     if not member or member['archived']:
         return False
+    if row['kind'] == 'scheduled_list':
+        schedule = _scheduled_row(c,row)
+        return bool(schedule and _list_schedule_allowed(c,schedule))
     if row['kind'] == 'invite':
         return member['status'] == 'invited'
     if row['kind'] == 'reminder':
@@ -1174,6 +1339,10 @@ def _delivery_allowed(c, row):
 
 
 def _discard_delivery(c, row):
+    if row['kind'] == 'scheduled_list':
+        schedule = _scheduled_row(c,row)
+        if schedule:
+            c.execute("UPDATE shared_list_schedules SET status='cancelled' WHERE id=?",(schedule['id'],))
     c.execute("UPDATE shared_deliveries SET status='cancelled',lease='' WHERE id=?", (row['id'],))
     if row['kind'] == 'reminder':
         c.execute("UPDATE shared_reminders SET status='cancelled' WHERE id=? AND uid=? AND status='queued'",
@@ -1196,6 +1365,8 @@ def delivery_current(note, now=None):
         if not _delivery_allowed(c, row):
             _discard_delivery(c, row)
             return False
+        if row['kind'] == 'scheduled_list':
+            note['text'] = _list_schedule_text(c,_scheduled_row(c,row))
         return True
 
 
@@ -1217,6 +1388,12 @@ def finish_notification(note, *, failed=False, permanent=False, retry_after=None
                       (now + delay,))
         c.execute("UPDATE shared_deliveries SET status=?,next_attempt=?,lease='',lease_until=0 WHERE id=?",
                   (state, now + delay if failed else now, row['id']))
+        if row['kind'] == 'scheduled_list' and state in ('sent','cancelled'):
+            schedule = _scheduled_row(c,row)
+            if schedule:
+                nxt = _next_list_schedule(schedule,now) if state == 'sent' else None
+                c.execute("UPDATE shared_list_schedules SET status=?,due_at=? WHERE id=?",
+                          ('scheduled' if nxt else state,nxt or schedule['due_at'],schedule['id']))
         if row['kind'] == 'reminder' and state in ('sent', 'cancelled'):
             c.execute("UPDATE shared_reminders SET status=? WHERE id=? AND uid=? AND status='queued'",
                       (state, json.loads(row['payload'])['reminder_id'], row['to_uid']))

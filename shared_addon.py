@@ -347,6 +347,7 @@ async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
             category_switch = {
                 "digest": "shared_changes_enabled",
                 "broadcast": "shared_manual_nudges_enabled",
+                "scheduled_list": "shared_manual_nudges_enabled",
                 "invite": "shared_invites_enabled",
             }.get(n["kind"])
             if category_switch and not settings[category_switch]:
