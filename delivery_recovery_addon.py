@@ -1,7 +1,7 @@
 #НП: Просмотр проблем доставки в личном чате пользователя.
-#НП: Повторная отправка будет подключена после проверки расписаний.
+#НП: Повтор возможен только после подтверждения риска дубликата.
 
-from datetime import datetime, timezone
+from datetime import datetime
 from config import _user_tz
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -30,10 +30,8 @@ def _private_owner(update):
     )
 
 
-def _date(ts):
-    return datetime.fromtimestamp(
-        int(ts), tz=timezone.utc
-    ).strftime("%d.%m.%Y %H:%M UTC")
+def _date(ts, tz):
+    return datetime.fromtimestamp(int(ts), tz=tz).strftime("%d.%m.%Y %H:%M %Z")
 
 
 async def on_callback(update, context):
@@ -51,6 +49,7 @@ async def on_callback(update, context):
     data = query.data or ""
     db = context.application.bot_data["db"]
     user_id = int(update.effective_user.id)
+    tz = _user_tz(context.application.bot_data, user_id)
 
     if data in ("dlv:open", "dlv:back"):
         issues = await db.get_delivery_issues(user_id, limit=10)
@@ -91,7 +90,6 @@ async def on_callback(update, context):
         and all(p.isascii() and p.isdigit() and len(p) <= 12 for p in parts[2:])
     ):
         rid, due, expected = map(int, parts[2:])
-        tz = _user_tz(context.application.bot_data, user_id)
         changed = await db.continue_uncertain_calendar_schedule(
             user_id, rid, due, tz, expected_next=expected,
         )
@@ -106,7 +104,7 @@ async def on_callback(update, context):
             logging.exception("delivery skip wake failed")
         await query.edit_message_text(
             f"✅ Расписание #{rid} продолжено.\n"
-            f"Следующее срабатывание: {_date(changed)}\n"
+            f"Следующее срабатывание: {_date(changed, tz)}\n"
             "Старое уведомление не отправлялось повторно. "
             "Результат исходной доставки остаётся неизвестным и сохранён в журнале."
         )
@@ -141,7 +139,7 @@ async def on_callback(update, context):
                 import logging
                 logging.exception("delivery recovery wake failed")
             text = (
-                "✅ Запрос на повтор зарегистрирован.\\n\\n"
+                "✅ Запрос на повтор зарегистрирован.\n\n"
                 "Исходное расписание сохранено. "
                 "Повторная отправка будет выполняться "
                 "обработчиком очереди восстановления."
@@ -176,14 +174,13 @@ async def on_callback(update, context):
         return
 
     if parts[1] == "skipwarn":
-        tz = _user_tz(context.application.bot_data, user_id)
         next_ts = await db.continue_uncertain_calendar_schedule(
             user_id, reminder_id, scheduled_ts, tz
         )
         if next_ts is None:
             await query.answer("Для этой доставки продолжение расписания недоступно.", show_alert=True)
             return
-        local = datetime.fromtimestamp(next_ts, tz).strftime("%d.%m.%Y %H:%M %Z")
+        local = _date(next_ts, tz)
         await query.edit_message_text(
             f"Продолжить расписание #{reminder_id} без повторной отправки?\n\n"
             f"Следующее срабатывание: {local}\n"
@@ -201,11 +198,11 @@ async def on_callback(update, context):
 
     if parts[1] == "warn":
         await query.edit_message_text(
-            f"⚠️ Повтор напоминания #{reminder_id}\\n\\n"
+            f"⚠️ Повтор напоминания #{reminder_id}\n\n"
             "Telegram мог уже доставить первое сообщение. "
-            "Подтверждение может привести к дубликату.\\n\\n"
+            "Подтверждение может привести к дубликату.\n\n"
             "Повтор будет зарегистрирован один раз. "
-            "Изменять расписание напоминания не будем.",
+            "До подтверждения доставки расписание не изменится.",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton(
                     "✅ Подтвердить риск дубликата",
@@ -230,18 +227,16 @@ async def on_callback(update, context):
 
     text = (
         f"⏰ Напоминание #{reminder_id}\n\n"
-        f"Срабатывание: {_date(scheduled_ts)}\n"
+        f"Срабатывание: {_date(scheduled_ts, tz)}\n"
         f"Состояние: {state_names[item['state']]}\n\n"
         "Telegram мог получить исходное сообщение, "
         "даже если подтверждение не было сохранено.\n\n"
-        "Повторная отправка станет доступна после "
-        "проверки безопасности расписания."
+        "Повторная отправка возможна после подтверждения риска дубликата."
     )
 
     skip_buttons = []
     # Show a continuation choice only when a valid next occurrence exists.
     if item["state"] == "uncertain":
-        tz = _user_tz(context.application.bot_data, user_id)
         next_ts = await db.continue_uncertain_calendar_schedule(
             user_id, reminder_id, scheduled_ts, tz,
         )
