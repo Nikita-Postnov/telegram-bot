@@ -136,6 +136,18 @@ class TestSemanticRegister:
         # подменяем модель, чтобы фоновый прогрев не грузил реальный ONNX
         monkeypatch.setattr(S, "_embed", _fake_embed)
 
+        import asyncio
+
+        class TestLoop:
+            def create_task(self, coroutine):
+                coroutine.close()
+
+        monkeypatch.setattr(
+            asyncio,
+            "get_event_loop",
+            lambda: TestLoop(),
+        )
+
         app = _FakeApp()
         S.register(app)
 
@@ -324,7 +336,7 @@ class TestModelSignature:
         import warnings
 
         class TE:
-            def __init__(self, name):
+            def __init__(self, name, **kwargs):
                 warnings.warn("The model X now uses mean pooling instead of CLS embedding.", UserWarning)
         monkeypatch.setitem(sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=TE))
         monkeypatch.setattr(S, "_model", None)
@@ -430,3 +442,37 @@ def test_note_save_schedules_one_semantic_resync_after_persisting(monkeypatch):
     monkeypatch.setattr(S, "request_resync", lambda: calls.append("scheduled"))
     notes_addon._save([{"id": 1, "user_id": 507121583, "text": "проверка"}])
     assert calls == ["saved", "scheduled"]
+
+
+def test_concurrent_model_initialization(monkeypatch):
+    import threading
+    import time
+    import types
+    from concurrent.futures import ThreadPoolExecutor
+
+    calls = []
+    gate = threading.Barrier(8)
+
+    def factory(name, **kwargs):
+        calls.append((name, kwargs))
+        time.sleep(0.03)
+        return object()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "fastembed",
+        types.SimpleNamespace(TextEmbedding=factory),
+    )
+    monkeypatch.setattr(S, "_model", None)
+
+    def load():
+        gate.wait(timeout=5)
+        return S._get_model()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(load) for _ in range(8)]
+        models = [future.result(timeout=10) for future in futures]
+
+    assert len(calls) == 1
+    assert all(model is models[0] for model in models)
+    assert calls == [(S.MODEL_NAME, {"threads": 1})]

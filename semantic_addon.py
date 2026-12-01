@@ -60,22 +60,34 @@ FIND_RE = re.compile(r"^\s*найди\b\s*(?:про\s+)?(.+)$", re.IGNORECASE | 
 
 # ── модель: грузим лениво, один раз на процесс ──────────────────────────
 _model = None
+_model_lock = threading.Lock()
 
 
 def _get_model():
     global _model
-    if _model is None:
-        import warnings
-        from fastembed import TextEmbedding
 
-        # SEMSIG v1: fastembed ≥0.6 считает эту модель средним по токенам (раньше — CLS) и каждый раз
-        # предупреждает. Смену способа подсчёта ловит подпись модели в sem_meta (см. resync) —
-        # индекс пересчитывается целиком, поэтому само предупреждение больше не нужно.
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", message=r".*now uses mean pooling.*")
-            _model = TextEmbedding(MODEL_NAME)
-        log.info("semantic: модель загружена — %s", MODEL_NAME)
-    return _model
+    with _model_lock:
+        if _model is None:
+            import warnings
+            from fastembed import TextEmbedding
+
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message=r".*now uses mean pooling.*",
+                )
+                _model = TextEmbedding(
+                    MODEL_NAME,
+                    threads=1,
+                )
+
+            log.info(
+                "semantic: модель загружена — %s",
+                MODEL_NAME,
+            )
+
+        return _model
+
 
 
 def _embed(text: str, *, is_query: bool) -> np.ndarray:
