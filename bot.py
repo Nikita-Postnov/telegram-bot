@@ -407,6 +407,10 @@ async def post_init(app: Application) -> None:
         _health_app.router.add_post("/wake", _wake_handler)
         _health_app.router.add_post("/doctor_fix", _doctor_fix_handler)
         _health_app.router.add_post("/notify_dm", _notify_dm_handler)
+        from dm_monitor_media import make_handler as _make_dm_media_handler
+        from config import _OWNER_ID
+        _health_app.router.add_post("/notify_dm_media", _make_dm_media_handler(
+            app.bot, chat_id=-1003710661511, topic_id=14204, owner_id=_OWNER_ID))
         _health_app.router.add_post("/test_notification", _test_notification_handler)
         try:
             import recall_addon as _recall
