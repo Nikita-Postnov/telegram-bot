@@ -1,0 +1,19 @@
+name: Shared completed timestamp regression
+on:
+  pull_request:
+    paths:
+      - shared_core.py
+      - test_shared*.py
+      - .github/workflows/shared-completed-dates.yml
+permissions:
+  contents: read
+jobs:
+  shared-completed-dates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest
+      - run: python -m pytest --noconftest -q test_shared_next_day_cleanup.py test_shared.py test_shared_history_delete.py test_shared_groups.py test_shared_quantity.py test_shared_reminders.py test_shared_item_order.py test_shared_notifications.py test_shared_broadcasts.py
