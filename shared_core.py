@@ -197,6 +197,49 @@ def _connect() -> sqlite3.Connection:
     return c
 
 
+def _install_completed_date_guard(c, now: float) -> int:
+    """Protect the completion timestamp even when an older writer omits it.
+
+    Existing missing timestamps are recovered from the last recorded item
+    update if it is plausible; otherwise start the normal retention period now.
+    Do not infer completion from a similarly named item's history.
+    """
+    repaired = c.execute(
+        "UPDATE shared_items SET done_at=CASE "
+        "WHEN typeof(updated_at) IN ('integer','real') "
+        "AND updated_at>0 AND updated_at>=created_at AND updated_at<=? "
+        "THEN updated_at ELSE ? END "
+        "WHERE done=1 AND done_at IS NULL",
+        (now, now),
+    ).rowcount
+    c.execute("UPDATE shared_items SET done_at=NULL WHERE done=0 AND done_at IS NOT NULL")
+    # Use the database clock only for a legacy writer that supplies no date.
+    # Explicit, valid timestamps from current clients are never overwritten.
+    c.execute("""
+        CREATE TRIGGER IF NOT EXISTS shared_items_done_date_insert_v1
+        AFTER INSERT ON shared_items
+        WHEN (NEW.done=1 AND NEW.done_at IS NULL)
+          OR (NEW.done=0 AND NEW.done_at IS NOT NULL)
+        BEGIN
+            UPDATE shared_items SET done_at=CASE WHEN NEW.done=1
+                THEN CAST(strftime('%s','now') AS REAL) ELSE NULL END
+            WHERE id=NEW.id;
+        END
+    """)
+    c.execute("""
+        CREATE TRIGGER IF NOT EXISTS shared_items_done_date_update_v1
+        AFTER UPDATE OF done,done_at ON shared_items
+        WHEN (NEW.done=1 AND NEW.done_at IS NULL)
+          OR (NEW.done=0 AND NEW.done_at IS NOT NULL)
+        BEGIN
+            UPDATE shared_items SET done_at=CASE WHEN NEW.done=1
+                THEN CAST(strftime('%s','now') AS REAL) ELSE NULL END
+            WHERE id=NEW.id;
+        END
+    """)
+    return repaired
+
+
 def init_db() -> None:
     global _last_completed_cleanup_day
     with _lock, _connect() as c:
@@ -225,6 +268,7 @@ def init_db() -> None:
             c.execute('ALTER TABLE shared_items ADD COLUMN done_at REAL')
             # Старые отметки безопасно сохраняются до следующего дня после обновления.
             c.execute('UPDATE shared_items SET done_at=? WHERE done=1', (_now(),))
+        _install_completed_date_guard(c, _now())
         c.execute('CREATE INDEX IF NOT EXISTS idx_shared_items_completed '
                   'ON shared_items(done,done_at,list_id)')
         # Retained notification events can seed the journal; already purged events cannot.
@@ -816,15 +860,17 @@ def _item(c, item_id):
 def set_done(item_id: int, uid: int, done: bool, version: Optional[int] = None) -> dict:
     """Идемпотентно: повторная отметка ничего не меняет и не шлёт уведомлений."""
     with _lock, _connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         it = _item(c, item_id)
         _require(c, it["list_id"], uid)
         if version is not None and int(version) != it["version"]:
             raise Conflict("Пункт изменён на другом устройстве. Проверить правку в очереди")
         if bool(it["done"]) == bool(done):
             return {"changed": False, "version": it["version"]}
+        marked_at = _now()
         c.execute("UPDATE shared_items SET done=?, done_by=?, done_at=?, updated_at=?, version=version+1 WHERE id=?",
                   (1 if done else 0, uid if done else None,
-                   _now() if done else None, _now(), item_id))
+                   marked_at if done else None, marked_at, item_id))
         _event(c, it["list_id"], uid, "done" if done else "undone", it["text"])
         _bump(c, it["list_id"])
         return {"changed": True, "version": it["version"] + 1}
