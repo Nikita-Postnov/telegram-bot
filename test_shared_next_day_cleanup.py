@@ -144,5 +144,68 @@ class CompletedNextDayTests(unittest.TestCase):
         self.assertEqual(len(self.rows("SELECT id FROM shared_history WHERE uid=0")), 1)
 
 
+    def test_existing_null_dates_are_repaired_when_column_already_exists(self):
+        lid = S.create_list(111, "Список")
+        old, fresh, pending = S.add_items(lid, 111, ["Вчера", "Сегодня", "Не готово"])
+        S.set_done(old, 111, True)
+        self.move(15, 10)
+        S.set_done(fresh, 111, True)
+        with sqlite3.connect(S.DB_PATH) as c:
+            c.execute("DROP TRIGGER shared_items_done_date_update_v1")
+            c.execute("UPDATE shared_items SET done_at=NULL WHERE done=1")
+        S.init_db()
+        self.assertEqual(self.rows("SELECT done_at FROM shared_items WHERE id=?", (old,))[0][0], msk(14,20))
+        self.assertEqual(self.rows("SELECT done_at FROM shared_items WHERE id=?", (fresh,))[0][0], self.clock)
+        self.assertEqual(S.cleanup_completed(), 1)
+        self.assertEqual(self.ids(lid), {fresh, pending})
+
+    def test_legacy_update_stamps_and_undo_clears_date(self):
+        import time
+        lid = S.create_list(111, "Список")
+        item = S.add_items(lid, 111, ["Проверить"])[0]
+        before = int(time.time())
+        with sqlite3.connect(S.DB_PATH) as c:
+            c.execute("UPDATE shared_items SET done=1,done_by=111 WHERE id=?", (item,))
+        stamped = self.rows("SELECT done_at FROM shared_items WHERE id=?", (item,))[0][0]
+        self.assertTrue(before <= stamped <= int(time.time()))
+        with sqlite3.connect(S.DB_PATH) as c:
+            c.execute("UPDATE shared_items SET done=1 WHERE id=?", (item,))
+        self.assertEqual(self.rows("SELECT done_at FROM shared_items WHERE id=?", (item,))[0][0], stamped)
+        with sqlite3.connect(S.DB_PATH) as c:
+            c.execute("UPDATE shared_items SET done=0,done_by=NULL WHERE id=?", (item,))
+        self.assertIsNone(self.rows("SELECT done_at FROM shared_items WHERE id=?", (item,))[0][0])
+        S.set_done(item,111,True)
+        self.assertEqual(self.rows("SELECT done_at FROM shared_items WHERE id=?", (item,))[0][0], self.clock)
+
+    def test_legacy_insert_stamps_and_preserves_open_items(self):
+        lid = S.create_list(111, "Список")
+        with sqlite3.connect(S.DB_PATH) as c:
+            c.execute("INSERT INTO shared_items(list_id,text,done,added_by,created_at,updated_at) VALUES(?, 'old writer',1,111,?,?)",
+                      (lid,self.clock,self.clock))
+            c.execute("INSERT INTO shared_items(list_id,text,done,added_by,created_at,updated_at,done_at) VALUES(?, 'open',0,111,?,?,?)",
+                      (lid,self.clock,self.clock,self.clock))
+        rows = self.rows("SELECT done,done_at FROM shared_items ORDER BY id")
+        self.assertIsNotNone(rows[0]["done_at"])
+        self.assertIsNone(rows[1]["done_at"])
+
+    def test_invalid_missing_timestamp_gets_grace_and_archived_list_is_untouched(self):
+        lid = S.create_list(111, "Список")
+        item = S.add_items(lid, 111, ["Неизвестная дата"])[0]
+        S.set_done(item,111,True)
+        with sqlite3.connect(S.DB_PATH) as c:
+            c.execute("DROP TRIGGER shared_items_done_date_update_v1")
+            c.execute("UPDATE shared_items SET updated_at=0,done_at=NULL WHERE id=?", (item,))
+        self.move(15,10)
+        S.init_db()
+        self.assertEqual(self.rows("SELECT done_at FROM shared_items WHERE id=?", (item,))[0][0], self.clock)
+        self.assertEqual(S.cleanup_completed(),0)
+        S.archive_list(lid,111)
+        self.move(16,0,1)
+        self.assertEqual(S.cleanup_completed(),0)
+        # Archived lists are excluded from auto-removal.
+        self.assertEqual(len(self.rows("SELECT id FROM shared_items WHERE id=?", (item,))),1)
+
+
+
 if __name__ == "__main__":
     unittest.main()
