@@ -49,7 +49,7 @@ def tick(context):
 
 
 @pytest.mark.parametrize('uid', [O, M])
-def test_only_creator_gets_dm_and_settings_do_not_broadcast(env, uid):
+def test_only_creator_gets_notification_in_own_destination(env, uid):
     lid, item, clock, send, context = env
     rev = C.list_rev(lid, O)
     result = create(lid, uid, text='<мой текст>')
@@ -59,9 +59,9 @@ def test_only_creator_gets_dm_and_settings_do_not_broadcast(env, uid):
     clock[0] = 1099; tick(context); send.assert_not_awaited()
     clock[0] = 1100; tick(context)
     send.assert_awaited_once()
-    assert send.await_args.args[0] == uid
+    assert send.await_args.args[0] == (A.OWNER_CHAT if uid == O else uid)
     assert '&lt;мой текст&gt;' in send.await_args.args[1]
-    assert 'message_thread_id' not in send.await_args.kwargs
+    assert send.await_args.kwargs.get('message_thread_id') == (14708 if uid == O else None)
     assert status(result['id']) == 'sent'
     assert C.personal_reminders(lid, uid) == []
     tick(context); assert send.await_count == 1
@@ -80,7 +80,8 @@ def test_private_rows_and_cancel_are_scoped_even_for_list_owner(env):
     assert C.cancel_personal_reminder(lid, M, r['id'])
     assert not C.cancel_personal_reminder(lid, M, r['id'])
     clock[0] = 1100; tick(context)
-    assert [c.args[0] for c in send.await_args_list] == [O]
+    assert [c.args[0] for c in send.await_args_list] == [A.OWNER_CHAT]
+    assert send.await_args.kwargs['message_thread_id'] == 14708
 
 
 @pytest.mark.parametrize('due', [None, True, '1100', float('nan'), float('inf'), 1000, 999, 1000+367*86400, 10**1000])
