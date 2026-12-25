@@ -1,4 +1,4 @@
-"""Private shared-list notifications, durable per-recipient delivery, and real writers."""
+"""Shared-list topic and private notifications, durable per-recipient delivery, and real writers."""
 import ast
 import asyncio
 import concurrent.futures
@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 from telegram.error import Forbidden, NetworkError, RetryAfter
 
+from shared_test_routes import recipient
 import shared_addon as A
 import shared_core as C
 
@@ -54,7 +55,7 @@ def receipts():
 
 @pytest.mark.parametrize('actor', [OWNER, EDITOR, THIRD])
 @pytest.mark.parametrize('action', ['add', 'done', 'undone', 'edit', 'del', 'clear'])
-def test_each_change_goes_to_every_other_active_member_in_private_chat(setup, actor, action):
+def test_each_change_goes_to_every_other_active_member_on_their_route(setup, actor, action):
     lid, clock, send, context = setup
     item = C.add_items(lid, OWNER, ['молоко'])[0]
     if action in ('undone', 'clear'):
@@ -71,9 +72,8 @@ def test_each_change_goes_to_every_other_active_member_in_private_chat(setup, ac
     send.assert_not_awaited()
     clock[0] = 1025
     tick(context)
-    assert {call.args[0] for call in send.await_args_list} == {OWNER, EDITOR, THIRD} - {actor}
+    assert {recipient(call) for call in send.await_args_list} == {OWNER, EDITOR, THIRD} - {actor}
     assert send.await_count == 2
-    assert all('message_thread_id' not in call.kwargs for call in send.await_args_list)
     assert all('Продукты' in call.args[1] for call in send.await_args_list)
     assert all(row['status'] == 'sent' for row in receipts())
     tick(context)
@@ -93,10 +93,10 @@ def test_rename_and_edit_show_old_and_new_text_and_noops_do_not_notify(setup):
     C.rename_list(lid, OWNER, 'Покупки')
     clock[0] = 1015
     tick(context)
-    owner = [call.args[1] for call in send.await_args_list if call.args[0] == OWNER]
+    owner = [call.args[1] for call in send.await_args_list if recipient(call) == OWNER]
     assert owner == ['👥 «Покупки» — Мама: ✎молоко → кефир']
     rename = [call for call in send.await_args_list if 'название:' in call.args[1]]
-    assert {call.args[0] for call in rename} == {EDITOR, THIRD}
+    assert {recipient(call) for call in rename} == {EDITOR, THIRD}
     assert all('Продукты → Покупки' in call.args[1] for call in rename)
 
 
@@ -110,7 +110,7 @@ def test_bot_sadd_command_uses_member_as_author(setup):
     reply.assert_awaited_once()
     clock[0] = 1015
     tick(context)
-    assert {call.args[0] for call in send.await_args_list} == {OWNER, THIRD}
+    assert {recipient(call) for call in send.await_args_list} == {OWNER, THIRD}
     assert all('Мама: +чай, +хлеб' in call.args[1] for call in send.await_args_list)
 
 
@@ -120,12 +120,12 @@ def test_failed_recipient_is_retried_without_resending_to_successful_recipient(s
     clock[0] = 1015
     first = [True]
     async def deliver(chat, *args, **kwargs):
-        if chat == OWNER and first[0]:
+        if chat == A.OWNER_CHAT and first[0]:
             first[0] = False
             raise NetworkError('temporary')
     send.side_effect = deliver
     tick(context)
-    assert {call.args[0] for call in send.await_args_list} == {OWNER, THIRD}
+    assert {recipient(call) for call in send.await_args_list} == {OWNER, THIRD}
     assert {row['to_uid']: row['status'] for row in receipts()} == {OWNER: 'pending', THIRD: 'sent'}
     clock[0] = 1024.9
     tick(context)
@@ -133,7 +133,7 @@ def test_failed_recipient_is_retried_without_resending_to_successful_recipient(s
     clock[0] = 1025
     send.side_effect = None
     tick(context)
-    assert send.await_args.args[0] == OWNER and send.await_count == 3
+    assert recipient(send.await_args) == OWNER and send.await_count == 3
     assert all(row['status'] == 'sent' for row in receipts())
 
 
@@ -197,7 +197,7 @@ def test_invited_and_muted_members_are_excluded_and_quiet_hours_are_respected(se
     clock[0] = 1015
     tick(context)
     send.assert_awaited_once()
-    assert send.await_args.args[0] == OWNER
+    assert recipient(send.await_args) == OWNER
     assert send.await_args.kwargs['disable_notification'] is True
 
 
@@ -207,7 +207,7 @@ def test_content_is_html_escaped_and_long_bursts_keep_every_change(setup):
     C.add_items(lid, EDITOR, texts)
     clock[0] = 1015
     tick(context)
-    owner = [call.args[1] for call in send.await_args_list if call.args[0] == OWNER]
+    owner = [call.args[1] for call in send.await_args_list if recipient(call) == OWNER]
     assert len(owner) > 1
     assert all(A._esc(text) in '\n'.join(owner) for text in texts)
     assert all('…и ещё' not in text for text in owner)
@@ -291,7 +291,7 @@ def test_actual_miniapp_handlers_use_author_of_change_across_processes(setup):
         assert client.delete(f'/api/shared/items/{item}', headers=headers).json()['ok']
     clock[0] = 1015
     tick(context)
-    assert {call.args[0] for call in send.await_args_list} == {OWNER, THIRD}
+    assert {recipient(call) for call in send.await_args_list} == {OWNER, THIRD}
     assert all('✎чай → сахар' in call.args[1] and '✓сахар' in call.args[1] and '✕сахар' in call.args[1]
                for call in send.await_args_list)
 
@@ -324,6 +324,6 @@ def test_actual_android_widget_writes_notify_others_once_even_on_retries(setup, 
         assert client.post(f'/api/widget/items/{item}/delete', json={'version': 2}, headers=headers).json()['changed'] is True
     clock[0] = 1015
     tick(context)
-    assert {call.args[0] for call in send.await_args_list} == {OWNER, THIRD}
+    assert {recipient(call) for call in send.await_args_list} == {OWNER, THIRD}
     assert all(call.args[1].count('+чай') == 1 and call.args[1].count('✓чай') == 1
                and '✕чай' in call.args[1] for call in send.await_args_list)

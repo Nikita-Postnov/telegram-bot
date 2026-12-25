@@ -6,12 +6,14 @@
 import asyncio
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 import pytest
 
-sys.path.insert(0, "/root/telegram_bot")
+REPO = Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO))
 
 O, X = 507121583, 993665110   # владелец, гость
 
@@ -123,7 +125,7 @@ def test_attach_menu_and_save_only_own(monkeypatch, tmp_path):
 
 
 def test_photo_notes_not_hardcoded_to_owner():
-    src = open("/root/telegram_bot/photo_addon.py", encoding="utf-8").read()
+    src = open(REPO / "photo_addon.py", encoding="utf-8").read()
     assert '"user_id": 507121583' not in src
 
 
@@ -146,7 +148,7 @@ def test_rem_accessible_rule():
 
 
 def test_dismiss_and_edit_check_access():
-    src = open("/root/telegram_bot/bot_callbacks.py", encoding="utf-8").read()
+    src = open(REPO / "bot_callbacks.py", encoding="utf-8").read()
     for pref in ("m_dismiss.group(1))", "m_edit.group(1))"):
         i = src.index(pref)
         assert "_rem_accessible(db, rid, user_id, chat_id)" in src[i:i + 200], pref
@@ -258,7 +260,7 @@ def test_inline_personal_and_desktop_owner_only(monkeypatch, tmp_path):
     monkeypatch.setattr(ia, "_load_desktop_notes", lambda: [{"text": "С КОМПЬЮТЕРА", "tags": []}])
     assert [n["text"] for n in ia._search_notes("", user_id=X)] == ["заметка гостя"]
     assert "С КОМПЬЮТЕРА" in [n["text"] for n in ia._search_notes("", user_id=O)]
-    assert "is_personal=True" in open("/root/telegram_bot/inline_addon.py", encoding="utf-8").read()
+    assert "is_personal=True" in open(REPO / "inline_addon.py", encoding="utf-8").read()
 
 
 def test_shopping_per_user(monkeypatch):
@@ -300,5 +302,5 @@ def test_route_aliases_owner_only(monkeypatch):
 
 
 def test_macros_owner_only_in_catchall():
-    src = open("/root/telegram_bot/catchall_addon.py", encoding="utf-8").read()
+    src = open(REPO / "catchall_addon.py", encoding="utf-8").read()
     assert src.count("макросы — общие, только владельцу") == 2

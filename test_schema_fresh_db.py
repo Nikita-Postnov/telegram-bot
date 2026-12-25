@@ -35,7 +35,9 @@ def test_every_table_used_in_code_exists_on_fresh_db(tmp_path):
         created_lazily |= set(re.findall(r"CREATE (?:VIRTUAL )?TABLE IF NOT EXISTS ([a-z_]+)", s))
     # Аудит расписаний создаётся отдельным модулем Dashboard.
     # db.py проверяет наличие таблицы перед обращением и работает без аудита.
-    external_optional = {"reminder_schedule_audit_context"}
+    # The MiniApp trash table is optional for Telegram task allocation;
+    # todo_addon checks sqlite_master before a read-only query.
+    external_optional = {"reminder_schedule_audit_context", "np_personal_trash"}
     missing = sorted(t for t in used if t not in have and t not in LAZY_OR_ELSEWHERE
                      and t not in external_optional and t not in created_lazily
                      and len(t) > 2)

@@ -337,17 +337,67 @@ async def post_init(app: Application) -> None:
                     {"ok": False, "error": str(_e)[:300]}, status=500)
 
         async def _notify_dm_handler(request):
-            """Оповещение о входящем ЛС от userbot: пишет в топик owner."""
+            """Принимает уведомление только от локального TG userbot и пишет в заданный топик Telegram."""
+            import hmac as _hmac_dm
+            from pathlib import Path as _Path_dm
+            from config import _OWNER_ID as _dm_owner_id
+
+            _remote = request.remote or ""
+            if _remote not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "local_only"}, status=403
+                )
+
+            _key_path = _Path_dm("/root/tg_userbot/Data/notify.key")
+            try:
+                _expected_key = _key_path.read_text(encoding="utf-8").strip()
+            except Exception:
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "not_configured"}, status=503
+                )
+
+            _provided_key = request.headers.get("X-NPCore-Notify-Key", "")
+            if (
+                not _expected_key
+                or not _provided_key
+                or not _hmac_dm.compare_digest(_provided_key.encode("utf-8"), _expected_key.encode("utf-8"))
+            ):
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "unauthorized"}, status=401
+                )
+
+            if request.content_length is not None and request.content_length > 4096:
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "request_too_large"}, status=413
+                )
             try:
                 _data = await request.json()
             except Exception:
-                _data = {}
-            _name = str(_data.get("name", "?"))[:128]
-            _preview = str(_data.get("preview", ""))[:300]
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "bad_request"}, status=400
+                )
+            if not isinstance(_data, dict):
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "bad_request"}, status=400
+                )
+
+            _name = _data.get("name")
+            _preview = _data.get("preview")
+            if not isinstance(_name, str) or not isinstance(_preview, str):
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "invalid_payload"}, status=400
+                )
+            _name = _name.strip()[:128] or "Неизвестный"
+            _preview = _preview.strip()[:100]
+            if type(_dm_owner_id) is not int or _dm_owner_id <= 0:
+                return _aiohttp_web.json_response(
+                    {"ok": False, "error": "owner_not_configured"}, status=503
+                )
+
             import html as _html_dm
             _txt = (
-                "\U0001F4E8 <b>Новое личное сообщение в Telegram</b>\n"
-                "\u041e\u0442: " + _html_dm.escape(_name) + "\n"
+                "📨 <b>Новое личное сообщение в Telegram</b>\n"
+                "От: " + _html_dm.escape(_name) + "\n"
                 + _html_dm.escape(_preview)
             )
             try:
@@ -359,11 +409,15 @@ async def post_init(app: Application) -> None:
                     disable_web_page_preview=True,
                 )
                 return _aiohttp_web.json_response({"ok": True})
-            except Exception as _e:
+            except Exception as _error:
                 import logging as _lg_dm
-                _lg_dm.warning("notify_dm send failed: %r", _e)
+                _lg_dm.warning(
+                    "notify_dm topic delivery failed (%s)",
+                    type(_error).__name__,
+                )
                 return _aiohttp_web.json_response(
-                    {"ok": False, "error": str(_e)[:200]}, status=500)
+                    {"ok": False, "error": "delivery_failed"}, status=502
+                )
 
         # НП: Тестовое сообщение отправляется только через локальный бот по запросу MiniApp.
         # НП: Сервис слушает 127.0.0.1; внешний API проверяет подпись Telegram.
@@ -407,6 +461,9 @@ async def post_init(app: Application) -> None:
         _health_app.router.add_post("/wake", _wake_handler)
         _health_app.router.add_post("/doctor_fix", _doctor_fix_handler)
         _health_app.router.add_post("/notify_dm", _notify_dm_handler)
+        from npcore_dm_media_receiver import make_handler as _make_dm_media_handler
+        from config import _OWNER_ID as _dm_media_owner_id
+        _health_app.router.add_post('/notify_dm_media', _make_dm_media_handler(app.bot, chat_id=-1003710661511, topic_id=14204, owner_id=_dm_media_owner_id))
         _health_app.router.add_post("/test_notification", _test_notification_handler)
         try:
             import recall_addon as _recall

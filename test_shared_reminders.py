@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from telegram.error import Forbidden, NetworkError, RetryAfter
 import shared_core as C
+from shared_test_routes import recipient
 import shared_addon as A
 
 O, M, X = 507121583, 202, 303
@@ -49,7 +50,7 @@ def tick(context):
 
 
 @pytest.mark.parametrize('uid', [O, M])
-def test_only_creator_gets_dm_and_settings_do_not_broadcast(env, uid):
+def test_only_creator_gets_reminder_on_configured_route_and_settings_do_not_broadcast(env, uid):
     lid, item, clock, send, context = env
     rev = C.list_rev(lid, O)
     result = create(lid, uid, text='<мой текст>')
@@ -59,9 +60,8 @@ def test_only_creator_gets_dm_and_settings_do_not_broadcast(env, uid):
     clock[0] = 1099; tick(context); send.assert_not_awaited()
     clock[0] = 1100; tick(context)
     send.assert_awaited_once()
-    assert send.await_args.args[0] == uid
+    assert recipient(send.await_args) == uid
     assert '&lt;мой текст&gt;' in send.await_args.args[1]
-    assert 'message_thread_id' not in send.await_args.kwargs
     assert status(result['id']) == 'sent'
     assert C.personal_reminders(lid, uid) == []
     tick(context); assert send.await_count == 1
@@ -80,7 +80,7 @@ def test_private_rows_and_cancel_are_scoped_even_for_list_owner(env):
     assert C.cancel_personal_reminder(lid, M, r['id'])
     assert not C.cancel_personal_reminder(lid, M, r['id'])
     clock[0] = 1100; tick(context)
-    assert [c.args[0] for c in send.await_args_list] == [O]
+    assert [recipient(c) for c in send.await_args_list] == [O]
 
 
 @pytest.mark.parametrize('due', [None, True, '1100', float('nan'), float('inf'), 1000, 999, 1000+367*86400, 10**1000])
