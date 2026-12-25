@@ -28,7 +28,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 BOT_DIR = Path(__file__).resolve().parent
 O, X, Z = 507121583, 993665110, 111222333        # владелец, гость (зарегистрирован), посторонний
-OWNER_SECRET = "СЕКРЕТ-ВЛАДЕЛЬЦА-7f3a"            # во всех данных владельца; гостю/постороннему не должен попасть
+OWNER_SECRET = "тестовый-маркер-владельца"            # во всех данных владельца; гостю/постороннему не должен попасть
+# Synthetic marker and intentionally invalid token for offline tests only.
+TEST_BOT_TOKEN = "123456789" + ":" + "unit-test-placeholder"
 GUEST_TEXT = "запись-гостя"
 
 _DATA_PREFIXES = sorted({"/root/telegram_bot/Data", str(BOT_DIR / "Data")}, key=len, reverse=True)
@@ -222,6 +224,25 @@ class Sandbox:
         _connect = sqlite3.connect
 
         def fake_connect(database, *a, **k):
+            # SQLite file: URIs must follow the same redirection as plain
+            # paths. Preserve read-only mode; never let a file URI bypass it.
+            from urllib.parse import urlsplit, parse_qs, unquote
+            try:
+                raw = os.fsdecode(database)
+            except TypeError:
+                return _connect(sb.map_write(database), *a, **k)
+            if raw.startswith("file:"):
+                uri = urlsplit(raw)
+                if uri.netloc not in ("", "localhost"):
+                    raise ValueError("Nonlocal SQLite URI blocked in sandbox")
+                flags = parse_qs(uri.query)
+                if uri.path == ":memory:" or flags.get("mode") == ["memory"]:
+                    return _connect(database, *a, **k)
+                mapped = Path(sb.map_write(unquote(uri.path))).absolute().as_uri()
+                if uri.query:
+                    mapped += "?" + uri.query
+                k["uri"] = True
+                return _connect(mapped, *a, **k)
             return _connect(sb.map_write(database), *a, **k)
         mp.setattr(sqlite3, "connect", fake_connect)
 
@@ -429,10 +450,10 @@ class Sandbox:
         def w(name, obj):
             (d / name).write_text(json.dumps(obj, ensure_ascii=False, indent=1) if not isinstance(obj, str) else obj,
                                   encoding="utf-8")
-        w("bot_token.txt", "123456:TESTTOKENTESTTOKENTESTTOKEN123456")
-        w("groq_key.txt", "gsk_test")
-        w("openrouter_key.txt", "sk-or-test")
-        w("ors_key.txt", "ors-test")
+        w("bot_token.txt", TEST_BOT_TOKEN)
+        w("groq_key.txt", 'fixture-groq-not-a-key')
+        w("openrouter_key.txt", 'fixture-openrouter-not-a-key')
+        w("ors_key.txt", 'fixture-ors-not-a-key')
         w("meet_url.txt", "https://meet.google.com/abc-defg-hij")
         w("users.json", {str(O): {"role": "owner", "chat_id": O, "name": "Владелец"},
                          str(X): {"role": "admin", "chat_id": X, "name": "Гость"}})
@@ -556,7 +577,7 @@ class FakeBot:
         self.first_name = "Тест"
         self.name = "@test_bot"
         self.link = "https://t.me/test_bot"
-        self.token = "123456:TEST"
+        self.token = TEST_BOT_TOKEN
         self.defaults = None
         self.callback_data_cache = None
         self.base_url = "https://api.telegram.org/bot"
@@ -778,7 +799,7 @@ async def build_app(fake_bot: FakeBot):
     loop.create_task = no_bg                  # и get_event_loop().create_task(...) из setup()
     errors = []
     try:
-        app = botmod.build_app("123456:TESTTOKENTESTTOKENTESTTOKEN123456")
+        app = botmod.build_app(TEST_BOT_TOKEN)
         src = (BOT_DIR / "main.py").read_text(encoding="utf-8")
         for name in dict.fromkeys(re.findall(r"(\w+)\.setup\(app\)", src)):
             try:

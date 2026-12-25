@@ -10,7 +10,8 @@ shared_addon.py — общие списки между пользователя�
 Логика и хранение — shared_core.py (stdlib, общий с dashboard/MiniApp).
 Уведомления: тик каждые 5 с — приглашения сразу, изменения одной сводкой
 после короткой паузы с пределом ожидания; автору свои действия не приходят;
-изменения всем участникам в ЛС, в тихие часы — без звука.
+владельцу — в топик общих списков, остальным участникам — в ЛС;
+в тихие часы — без звука.
 """
 from __future__ import annotations
 
@@ -204,6 +205,11 @@ async def cb_shared(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not q or not q.from_user:
         return
     uid = q.from_user.id
+    message = getattr(q, "message", None)
+    if (uid != OWNER_ID and getattr(getattr(message, "chat", None), "id", None) == OWNER_CHAT
+            and getattr(message, "message_thread_id", None) == OWNER_THREAD):
+        await q.answer("Это личный топик владельца", show_alert=True)
+        return
     if not is_allowed(uid, context.application.bot_data):
         await q.answer("Нет доступа", show_alert=True)
         return
@@ -360,9 +366,10 @@ async def _tick(context: ContextTypes.DEFAULT_TYPE) -> None:
         except Exception as e:
             log.warning("shared tick failed: %r", e)
             return
-        # List commands/invitations keep their existing destination. Change
-        # Digests, personal reminders and manual list nudges go to private chats.
-        chat, thread = _dest(n['to']) if n['kind'] == 'invite' else (int(n['to']), None)
+        # Owner notifications always use the existing shared-list topic.
+        # Other recipients retain their existing private/invitation routing.
+        uid = int(n["to"])
+        chat, thread = _dest(uid) if uid == OWNER_ID or n["kind"] == "invite" else (uid, None)
         kw = {"message_thread_id": thread} if thread and chat < 0 else {}
         if n["kind"] == "invite":
             text = f"✉️ {_esc(n['from_name'])} зовёт тебя в общий список «{_esc(n['title'])}»"

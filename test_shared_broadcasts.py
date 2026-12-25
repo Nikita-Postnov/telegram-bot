@@ -1,4 +1,4 @@
-"""Manual shared-list reminders reuse the durable private-message outbox."""
+"""Manual shared-list reminders reuse the durable outbox."""
 import concurrent.futures
 import importlib.util
 
@@ -6,6 +6,7 @@ import pytest
 from telegram.error import NetworkError
 import shared_core as C
 import shared_addon as A
+from shared_test_routes import recipient
 from test_shared_reminders import env, O, M, X, create, tick
 
 
@@ -14,7 +15,7 @@ def send_all(lid, uid=M, key=1):
 
 
 @pytest.mark.parametrize('uid', [O, M])
-def test_all_active_members_including_author_receive_private_nudge_once(env, uid):
+def test_all_active_members_including_author_receive_nudge_once_on_their_route(env, uid):
     lid, item, clock, send, context = env
     rev = C.list_rev(lid, O)
     result = send_all(lid, uid)
@@ -22,10 +23,9 @@ def test_all_active_members_including_author_receive_private_nudge_once(env, uid
     assert C.list_rev(lid, O) == rev
     assert C.personal_reminders(lid, O) == C.personal_reminders(lid, M) == []
     tick(context)
-    assert {call.args[0] for call in send.await_args_list} == {O, M}
+    assert {recipient(call) for call in send.await_args_list} == {O, M}
     assert send.await_count == 2
     assert all('Покупки' in call.args[1] and 'напоминает' in call.args[1] for call in send.await_args_list)
-    assert all('message_thread_id' not in call.kwargs for call in send.await_args_list)
     assert send_all(lid, uid) == {'recipients': 2, 'changed': False}
     tick(context); assert send.await_count == 2
 
@@ -36,7 +36,7 @@ def test_invited_strangers_cannot_send_and_never_receive(env):
     C.invite(lid, O, X); C.collect_notifications(now=1005)
     with pytest.raises(C.AccessDenied): send_all(lid, X)
     send_all(lid); tick(context)
-    assert {call.args[0] for call in send.await_args_list} == {O, M}
+    assert {recipient(call) for call in send.await_args_list} == {O, M}
 
 
 def test_mute_is_respected_but_personal_reminder_is_independent(env, monkeypatch):
@@ -47,7 +47,7 @@ def test_mute_is_respected_but_personal_reminder_is_independent(env, monkeypatch
     tick(context); assert send.await_args.args[0] == M
     assert send.await_args.kwargs['disable_notification'] is True
     create(lid, O); clock[0] = 1100; tick(context)
-    assert send.await_args.args[0] == O
+    assert recipient(send.await_args) == O
 
 
 def test_all_muted_does_not_write_or_consume_cooldown(env):
@@ -85,7 +85,7 @@ def test_recipient_access_is_rechecked_after_queueing(env, monkeypatch, action):
     elif action == 'archive': C.archive_list(lid, O)
     else: monkeypatch.setattr(A, 'is_allowed', lambda uid, _: uid == O)
     tick(context)
-    assert {call.args[0] for call in send.await_args_list} == (set() if action == 'archive' else {O})
+    assert {recipient(call) for call in send.await_args_list} == (set() if action == 'archive' else {O})
 
 
 def test_retry_survives_restart_without_resending_successful_recipient(env):
@@ -93,7 +93,7 @@ def test_retry_survives_restart_without_resending_successful_recipient(env):
     send_all(lid)
     send.side_effect = [None, NetworkError('temporary')]
     tick(context)
-    failed_uid = send.await_args.args[0]
+    failed_uid = recipient(send.await_args)
     spec = importlib.util.spec_from_file_location('broadcast_restart', C.__file__)
     core = importlib.util.module_from_spec(spec); spec.loader.exec_module(core)
     core.DB_PATH, core.USERS_PATH, core._now = C.DB_PATH, C.USERS_PATH, C._now

@@ -1,11 +1,13 @@
 """Единый барьер доступа (access_gate): посторонние, гости, служебные команды."""
 import asyncio
 import sys
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
 
-sys.path.insert(0, "/root/telegram_bot")
+REPO = Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO))
 import access_gate as G
 from telegram.ext import ApplicationHandlerStop
 
@@ -96,13 +98,13 @@ def test_gate_stops_and_replies():
 
 
 def test_gate_registered_first():
-    src = open("/root/telegram_bot/bot.py", encoding="utf-8").read()
+    src = open(REPO / "bot.py", encoding="utf-8").read()
     assert src.index("access_gate.register(app)") < src.index("add_handler(TypeHandler(Update, _capture_chat)")
 
     # Фильтр в своей группе и раньше всех остальных (кроме пульса watchdog, он ничего не делает)
     import glob, re
     groups = {}
-    for f in glob.glob("/root/telegram_bot/*.py"):
+    for f in glob.glob(str(REPO / "*.py")):
         if f.endswith(("access_gate.py",)) or "/test_" in f:
             continue
         for g in re.findall(r"group\s*=\s*(-?\d+)", open(f, encoding="utf-8").read()):
@@ -116,7 +118,7 @@ def test_owner_only_commands_exist():
     """Опечатка в названии команды = дыра. Все из списка должны реально регистрироваться."""
     import glob, re
     names = set()
-    for f in glob.glob("/root/telegram_bot/*.py"):
+    for f in glob.glob(str(REPO / "*.py")):
         names |= set(re.findall(r'CommandHandler\(\s*"([a-z_0-9]+)"', open(f, encoding="utf-8").read()))
     assert G.OWNER_ONLY_COMMANDS <= names, sorted(G.OWNER_ONLY_COMMANDS - names)
 

@@ -11,10 +11,12 @@ test_access.py — регресс-тесты на config.is_allowed (контр�
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, "/root/telegram_bot")
+REPO = Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO))
 
 import config
 from config import is_allowed, _OWNER_ID
@@ -101,7 +103,7 @@ import re as _re
 
 class TestReminderCommandsHaveBarrier:
     def _read(self, fname):
-        with open(f"/root/telegram_bot/{fname}", encoding="utf-8") as f:
+        with open(REPO / fname, encoding="utf-8") as f:
             return f.read()
 
     def test_cmd_rem_has_is_allowed(self):
@@ -133,7 +135,7 @@ class TestBirthdayIsolationInSource:
     Проверяем, что фильтрация физически присутствует (регресс-страховка)."""
 
     def test_birthdays_filtered_by_user(self):
-        with open("/root/telegram_bot/birthday_addon.py", encoding="utf-8") as f:
+        with open(REPO / "birthday_addon.py", encoding="utf-8") as f:
             src = f.read()
         # в cmd_birthdays должен быть фильтр по user_id
         m = _re.search(r"async def cmd_birthdays\(.*?\n(.*?)(?=\nasync def |\Z)", src, _re.S)
@@ -149,9 +151,10 @@ class TestBirthdayReminderDeliveryIsolation:
 
     def test_no_guest_reminder_on_owner_chat(self):
         import sqlite3, os
-        db = "/root/telegram_bot/Data/reminders.db"
-        if not os.path.exists(db):
-            pytest.skip("reminders.db недоступен")
+        # Live data checks are opt-in. Prefer a verified read-only snapshot.
+        db = os.environ.get("NPCORE_AUDIT_DB")
+        if not db or not os.path.isfile(db):
+            pytest.skip("Set NPCORE_AUDIT_DB to an audit snapshot")
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:

@@ -1,6 +1,7 @@
 """Scheduled list sends: use synthetic DB and mocked Telegram only."""
 import pytest
 import shared_core as C
+from shared_test_routes import recipient
 from test_shared_reminders import env,O,M,X,tick
 
 def create(lid, recipients=None, **kw):
@@ -25,7 +26,7 @@ def test_both_recipients_and_repeat(env):
     lid,item,clock,send,context=env
     create(lid,[O,M],repeat_kind='daily')
     clock[0]=1100; tick(context)
-    assert {x.args[0] for x in send.await_args_list}=={O,M}
+    assert {recipient(x) for x in send.await_args_list}=={O,M}
     assert all(x['due_at']==87500 for x in C.list_schedules(lid,O)['schedules'])
     clock[0]=87500; tick(context)
     assert send.await_count==4

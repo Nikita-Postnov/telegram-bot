@@ -35,3 +35,21 @@ def test_sandbox_disables_periodic_semantic_sqlite_resync_without_disabling_manu
         env.close()
     assert semantic._resync_loop is original_loop
     assert semantic.request_resync is original_request
+
+
+def test_sqlite_readonly_uri_redirected_to_synthetic_database(tmp_path):
+    import sqlite3
+    from pathlib import Path
+    import pytest
+    env = K.BotEnv(tmp_path)
+    try:
+        connection = sqlite3.connect("file:/root/telegram_bot/Data/reminders.db?mode=ro", uri=True)
+        try:
+            actual = Path(connection.execute("PRAGMA database_list").fetchone()[2])
+            assert actual == env.sb.data / "reminders.db"
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                connection.execute("CREATE TABLE must_not_write (id INTEGER)")
+        finally:
+            connection.close()
+    finally:
+        env.close()

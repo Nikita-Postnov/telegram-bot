@@ -24,7 +24,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
-from config import TZ, is_allowed
+from config import TZ, is_allowed, _OWNER_ID
 
 log = logging.getLogger("todo_addon")
 
@@ -65,8 +65,31 @@ def _get_list(data: dict, user_id: int, list_name: str) -> list:
     return data[user_key].setdefault(list_name, [])
 
 
-def _next_id(tasks: list) -> int:
-    return max((t["id"] for t in tasks), default=0) + 1
+def _next_id(data: dict, user_id: int) -> int:
+    """IDs are shared across this user's lists, including MiniApp trash."""
+    import sqlite3
+    from contextlib import closing
+    user_lists = data.get(str(user_id), {})
+    lists = list(user_lists.values()) if isinstance(user_lists, dict) else []
+    if user_id == _OWNER_ID:
+        lists += [rows for rows in data.values() if isinstance(rows, list)]
+    maximum = max((row["id"] for rows in lists if isinstance(rows, list) for row in rows
+                   if isinstance(row, dict) and type(row.get("id")) is int), default=0)
+    db = Path(_TODO_PATH).parent / "reminders.db"
+    if db.is_file():
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as connection:
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='np_personal_trash'").fetchone():
+                stored = connection.execute(
+                    "SELECT COALESCE(MAX(rid),0) FROM np_personal_trash WHERE uid=? AND kind='todo'",
+                    (user_id,),
+                ).fetchone()
+                maximum = max(maximum, int(stored[0]))
+    return maximum + 1
+
+
+def _ambiguous_id(lists, task_id):
+    return sum(1 for rows in lists.values() if isinstance(rows, list)
+               for task in rows if isinstance(task, dict) and task.get("id") == task_id) > 1
 
 
 # ── Парсинг приоритета ────────────────────────────────────────────────────────
@@ -206,7 +229,7 @@ async def cmd_todo_add(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     data  = _load()
     tasks = _get_list(data, user_id, list_name)
     task  = {
-        "id":         _next_id(tasks),
+        "id":         _next_id(data, user_id),
         "text":       text,
         "priority":   priority,
         "done":       False,
@@ -357,6 +380,9 @@ async def cmd_todo_deadline(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     data = _load()
     found = False
     mine = data.get(str(user_id)) if isinstance(data.get(str(user_id)), dict) else {}
+    if _ambiguous_id(mine, task_id):
+        await update.message.reply_text("Номер задачи неоднозначен. Выбери её в конкретном списке.")
+        return
     for list_name, tasks in mine.items():
         if not isinstance(tasks, list):
             continue
@@ -404,6 +430,9 @@ async def cmd_todo_done(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     task_id = int(raw)
     data = _load()
     user_lists = data.get(str(user_id), {})
+    if not isinstance(user_lists, dict) or _ambiguous_id(user_lists, task_id):
+        await update.message.reply_text("Номер задачи неоднозначен. Выбери её в конкретном списке.")
+        return
     for list_name, tasks in user_lists.items():
         for tk in tasks:
             if tk.get("id") == task_id:
@@ -432,6 +461,9 @@ async def cmd_todo_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     task_id = int(raw)
     data = _load()
     user_lists = data.get(str(user_id), {})
+    if not isinstance(user_lists, dict) or _ambiguous_id(user_lists, task_id):
+        await update.message.reply_text("Номер задачи неоднозначен. Выбери её в конкретном списке.")
+        return
     for list_name, tasks in user_lists.items():
         for i, tk in enumerate(tasks):
             if tk.get("id") == task_id:

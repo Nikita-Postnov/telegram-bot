@@ -6,12 +6,14 @@ import asyncio
 import json
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 import pytest
 
-sys.path.insert(0, "/root/telegram_bot")
+REPO = Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO))
 
 O, X = 507121583, 993665110
 
@@ -54,7 +56,7 @@ def test_quietoff_without_quiet_hours(monkeypatch):
 
 
 def test_multi_weekday_confirmation_once():
-    src = open("/root/telegram_bot/rem_handlers.py", encoding="utf-8").read()
+    src = open(REPO / "rem_handlers.py", encoding="utf-8").read()
     i = src.index("# Try multi-weekday (NEW)")
     block = src[i:i + 2500]
     assert block.count("Создано напоминание по дням") == 1 and "yearly_text" not in block
@@ -104,7 +106,7 @@ def test_no_undefined_names_in_bot():
     except ImportError:
         pytest.skip("pyflakes не установлен")
     import glob
-    files = [f for f in glob.glob("/root/telegram_bot/*.py") if "/test_" not in f]
+    files = [f for f in glob.glob(str(REPO / "*.py")) if "/test_" not in f]
     out = subprocess.run([sys.executable, "-m", "pyflakes", *files], capture_output=True, text=True).stdout
     bad = [l for l in out.splitlines() if "undefined name" in l]
     assert not bad, bad
