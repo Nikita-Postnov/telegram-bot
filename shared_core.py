@@ -268,6 +268,10 @@ def init_db() -> None:
             c.execute('ALTER TABLE shared_items ADD COLUMN done_at REAL')
             # Старые отметки безопасно сохраняются до следующего дня после обновления.
             c.execute('UPDATE shared_items SET done_at=? WHERE done=1', (_now(),))
+        history_columns = {row['name'] for row in c.execute('PRAGMA table_info(shared_history)')}
+        for name, kind in (('purchase_item_id', 'INTEGER'), ('purchase_quantity', 'TEXT'), ('purchase_unit', 'TEXT')):
+            if name not in history_columns:
+                c.execute(f'ALTER TABLE shared_history ADD COLUMN {name} {kind}')
         _install_completed_date_guard(c, _now())
         c.execute('CREATE INDEX IF NOT EXISTS idx_shared_items_completed '
                   'ON shared_items(done,done_at,list_id)')
@@ -368,11 +372,13 @@ def require_member(list_id: int, uid: int, owner: bool = False) -> None:
         _require(c, list_id, uid, owner)
 
 
-def _history(c, list_id, uid, action, text="", target=None, *, ts=None, source=None, registry=None):
+def _history(c, list_id, uid, action, text="", target=None, *, ts=None, source=None, registry=None, purchase=None):
     registry = users() if registry is None else registry
-    c.execute("INSERT INTO shared_history(list_id,uid,actor,action,text,target,ts,source_event_id) VALUES(?,?,?,?,?,?,?,?)",
+    c.execute("INSERT INTO shared_history(list_id,uid,actor,action,text,target,ts,source_event_id,"
+              "purchase_item_id,purchase_quantity,purchase_unit) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
               (list_id, uid, user_name(uid, registry), action, text[:1000],
-               user_name(target, registry) if target is not None else "", _now() if ts is None else ts, source))
+               user_name(target, registry) if target is not None else "", _now() if ts is None else ts, source,
+               *(purchase or (None, None, None))))
 
 
 def list_history(list_id: int, uid: int, before: int = 0, limit: int = 50) -> dict:
@@ -386,6 +392,50 @@ def list_history(list_id: int, uid: int, before: int = 0, limit: int = 50) -> di
         return {"items": items, "next_before": items[-1]["id"] if len(rows) > limit else None,
                 "can_delete": member["role"] == "owner"}
 
+
+
+def repeat_purchases(list_id: int, uid: int) -> list[dict]:
+    """Recent purchases of this active list only; old journal entries lack quantities."""
+    def key(text):
+        return " ".join(text.split()).casefold()
+
+    with _lock, closing(_connect()) as c, c:
+        c.execute('BEGIN')
+        if _require(c, list_id, uid)['kind'] != 'shop':
+            raise ValueError('Повтор покупок доступен только в списках покупок')
+        current = c.execute(
+            "SELECT id,text,done,done_at,quantity,unit FROM shared_items WHERE list_id=?", (list_id,)).fetchall()
+        # ponytail: bounded recent journal; extend pagination if 500 marks no longer cover household shopping.
+        history = c.execute(
+            "SELECT id,action,text,ts,purchase_item_id,purchase_quantity,purchase_unit "
+            "FROM shared_history WHERE list_id=? AND action IN ('done','undone') ORDER BY id DESC LIMIT 500",
+            (list_id,)).fetchall()
+        active = {key(row['text']) for row in current if not row['done']}
+        live_ids = {row['id'] for row in current}
+        candidates = [
+            (row['done_at'] or 0, row['id'], row['text'], row['quantity'], row['unit'])
+            for row in current if row['done']
+        ]
+        seen_marks = set()
+        for row in history:
+            item_id = row['purchase_item_id']
+            identity = ('item', item_id) if item_id is not None else ('legacy', key(row['text']))
+            if identity in seen_marks:
+                continue
+            seen_marks.add(identity)
+            if row['action'] != 'done' or item_id in live_ids:
+                continue
+            candidates.append((row['ts'], row['id'], row['text'], row['purchase_quantity'], row['purchase_unit']))
+        result = []
+        for ts, _, text, quantity, unit in sorted(candidates, key=lambda row: row[:2], reverse=True):
+            normalized = key(text)
+            if not normalized or normalized in active or len(text) > 200 or ',' in text or '\n' in text or '\r' in text:
+                continue
+            active.add(normalized)
+            result.append({'text': text, 'quantity': quantity, 'unit': unit, 'purchased_at': ts})
+            if len(result) == 30:
+                break
+        return result
 
 
 def delete_history_event(list_id: int, uid: int, event_id: int) -> dict:
@@ -420,10 +470,10 @@ def delete_history_event(list_id: int, uid: int, event_id: int) -> dict:
     return {"deleted": event_id}
 
 
-def _event(c, list_id, uid, action, text="", target=None):
+def _event(c, list_id, uid, action, text="", target=None, *, purchase=None):
     event = c.execute("INSERT INTO shared_events(list_id,uid,action,text,target_uid,ts) VALUES(?,?,?,?,?,?)",
               (list_id, uid, action, text[:420], target, _now()))
-    _history(c, list_id, uid, action, text, target, source=event.lastrowid)
+    _history(c, list_id, uid, action, text, target, source=event.lastrowid, purchase=purchase)
 
 
 def _bump(c, list_id):
@@ -871,7 +921,9 @@ def set_done(item_id: int, uid: int, done: bool, version: Optional[int] = None) 
         c.execute("UPDATE shared_items SET done=?, done_by=?, done_at=?, updated_at=?, version=version+1 WHERE id=?",
                   (1 if done else 0, uid if done else None,
                    marked_at if done else None, marked_at, item_id))
-        _event(c, it["list_id"], uid, "done" if done else "undone", it["text"])
+        purchase = (item_id, it['quantity'], it['unit']) if c.execute(
+            "SELECT kind FROM shared_lists WHERE id=?", (it["list_id"],)).fetchone()[0] == "shop" else None
+        _event(c, it["list_id"], uid, "done" if done else "undone", it["text"], purchase=purchase)
         _bump(c, it["list_id"])
         return {"changed": True, "version": it["version"] + 1}
 
