@@ -41,6 +41,7 @@ DELIVERY_TTL_SEC = 7 * 86400
 MAX_PERSONAL_REMINDERS = 50
 MAX_REMINDER_AHEAD_SEC = 366 * 86400
 BROADCAST_COOLDOWN_SEC = 60
+STORE_VISIT_SEC = 3 * 3600
 SHARED_DAY_TZ = timezone(timedelta(hours=3))  # Московское время, единое для списка
 KINDS = ("shop", "todo")
 
@@ -179,6 +180,19 @@ CREATE TABLE IF NOT EXISTS shared_broadcasts (
     UNIQUE(uid,request_id)
 );
 CREATE INDEX IF NOT EXISTS idx_shared_broadcast_list ON shared_broadcasts(list_id,created_at);
+CREATE TABLE IF NOT EXISTS shared_store_visits (
+    session_id TEXT PRIMARY KEY,
+    list_id INTEGER NOT NULL,
+    uid INTEGER NOT NULL,
+    started_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    start_item_id INTEGER NOT NULL,
+    ended_at REAL,
+    recipients INTEGER NOT NULL DEFAULT 0,
+    alias_of TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_shared_store_visits
+    ON shared_store_visits(list_id,uid,ended_at,expires_at);
 CREATE TABLE IF NOT EXISTS shared_list_schedules (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     list_id INTEGER NOT NULL,
@@ -554,11 +568,112 @@ def lists_for(uid: int) -> dict:
     return {"lists": out, "invites": inv}
 
 
+def _expire_store_visits(c, list_id, now):
+    if c.execute("SELECT 1 FROM shared_store_visits WHERE list_id=? AND ended_at IS NULL AND expires_at<=? LIMIT 1",
+                 (list_id, now)).fetchone():
+        if c.execute("UPDATE shared_store_visits SET ended_at=expires_at WHERE list_id=? AND ended_at IS NULL AND expires_at<=?",
+                     (list_id, now)).rowcount:
+            _bump(c, list_id)
+
+
+def _store_visits(c, list_id, uid, reg, now):
+    rows = c.execute("SELECT v.* FROM shared_store_visits v JOIN shared_members m ON m.list_id=v.list_id AND m.uid=v.uid "
+                     "WHERE v.list_id=? AND m.status='active' AND v.ended_at IS NULL AND v.expires_at>? ORDER BY v.started_at",
+                     (list_id, now)).fetchall()
+    result = []
+    for row in rows:
+        mine = row['uid'] == uid
+        visit = {'uid': row['uid'], 'name': user_name(row['uid'], reg), 'me': mine,
+                 'started_at': row['started_at'], 'expires_at': row['expires_at']}
+        if mine:
+            visit.update(session_id=row['session_id'], start_item_id=row['start_item_id'])
+        result.append(visit)
+    return result
+
+
+def store_visit_start(list_id, uid, request_id):
+    """Manual shopping status; no location collection; one delivery per unmuted other member."""
+    if not isinstance(request_id, str) or not re.fullmatch(r'[a-f0-9]{32}', request_id):
+        raise ValueError('Неверный код начала покупок')
+    reg = users()
+    with _lock, closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        member = _require(c, list_id, uid)
+        if member['kind'] != 'shop':
+            raise ValueError('Режим магазина доступен только для покупок')
+        now = _now()
+        _expire_store_visits(c, list_id, now)
+        old = c.execute("SELECT * FROM shared_store_visits WHERE session_id=?", (request_id,)).fetchone()
+        if old:
+            if old['uid'] != uid or old['list_id'] != list_id:
+                raise Conflict('Код уже использован для другого посещения')
+            visit = c.execute("SELECT * FROM shared_store_visits WHERE session_id=?", (old['alias_of'],)).fetchone() if old['alias_of'] else old
+            return {'active': bool(visit and visit['ended_at'] is None and visit['expires_at'] > now),
+                    'changed': False, 'recipients': old['recipients']}
+        active = c.execute("SELECT * FROM shared_store_visits WHERE list_id=? AND uid=? AND ended_at IS NULL AND expires_at>?",
+                           (list_id, uid, now)).fetchone()
+        if active:
+            # Remember retry tokens even if a different device already started
+            # this visit. A delayed retry after finish must not start another.
+            c.execute("INSERT INTO shared_store_visits(session_id,list_id,uid,started_at,expires_at,start_item_id,ended_at,recipients,alias_of) "
+                      "VALUES(?,?,?,?,?,?,?,?,?)", (request_id,list_id,uid,active['started_at'],active['expires_at'],
+                          active['start_item_id'],now,active['recipients'],active['session_id']))
+            return {'active': True, 'changed': False, 'recipients': active['recipients']}
+        # Retain short-lived receipts to reject stale retries, but avoid keeping
+        # a permanent log of the user's manually chosen status.
+        c.execute("DELETE FROM shared_store_visits WHERE ended_at IS NOT NULL AND ended_at<? AND expires_at<?",
+                  (now-DELIVERY_TTL_SEC, now-DELIVERY_TTL_SEC))
+        last = c.execute("SELECT max(started_at) FROM shared_store_visits WHERE list_id=? AND uid=? AND alias_of IS NULL",
+                         (list_id, uid)).fetchone()[0]
+        recipients = [] if last is not None and now-last < BROADCAST_COOLDOWN_SEC else c.execute(
+            "SELECT uid FROM shared_members WHERE list_id=? AND status='active' AND muted=0 AND uid!=?",
+            (list_id, uid)).fetchall()
+        start_id = c.execute("SELECT COALESCE(max(id),0) FROM shared_items WHERE list_id=?", (list_id,)).fetchone()[0]
+        c.execute("INSERT INTO shared_store_visits(session_id,list_id,uid,started_at,expires_at,start_item_id,recipients) "
+                  "VALUES(?,?,?,?,?,?,?)", (request_id,list_id,uid,now,now+STORE_VISIT_SEC,start_id,len(recipients)))
+        text = f"🛒 «{member['title']}»\n{user_name(uid,reg)} в магазине. Можно добавить нужные товары."
+        for recipient in recipients:
+            note = {'kind':'store_visit','to':recipient['uid'],'list_id':list_id,
+                    'text':text,'actor_uid':uid,'session_id':request_id}
+            c.execute("INSERT INTO shared_deliveries(list_id,to_uid,kind,payload,created_at,next_attempt) VALUES(?,?,?,?,?,?)",
+                      (list_id,recipient['uid'],'store_visit',json.dumps(note,ensure_ascii=False),now,now))
+        _bump(c,list_id)
+        return {'active':True,'changed':True,'recipients':len(recipients)}
+
+
+def store_visit_finish(list_id, uid, session_id):
+    if not isinstance(session_id,str) or not re.fullmatch(r'[a-f0-9]{32}',session_id):
+        raise ValueError('Неверный код покупок')
+    with _lock, closing(_connect()) as c, c:
+        c.execute('BEGIN IMMEDIATE')
+        member=_require(c,list_id,uid)
+        if member['kind']!='shop':raise ValueError('Режим магазина доступен только для покупок')
+        now=_now()
+        _expire_store_visits(c,list_id,now)
+        own=c.execute("SELECT ended_at FROM shared_store_visits WHERE session_id=? AND list_id=? AND uid=? AND alias_of IS NULL",
+                      (session_id,list_id,uid)).fetchone()
+        if not own:
+            raise Conflict('Посещение больше недоступно')
+        # Never finish a newer visit from an old screen.
+        if own['ended_at'] is not None:
+            active=bool(c.execute("SELECT 1 FROM shared_store_visits WHERE list_id=? AND uid=? AND ended_at IS NULL AND expires_at>?",
+                                  (list_id,uid,now)).fetchone())
+            if active:raise Conflict('Начато новое посещение. Обнови список')
+            return {'active':False,'changed':False}
+        c.execute("UPDATE shared_store_visits SET ended_at=? WHERE session_id=?",(now,session_id))
+        _bump(c,list_id)
+        return {'active':False,'changed':True}
+
+
 def list_detail(list_id: int, uid: int) -> dict:
     cleanup_completed()
     reg = users()
     with _lock, _connect() as c:
         m = _require(c, list_id, uid)
+        now = _now()
+        if m["kind"] == "shop":
+            _expire_store_visits(c,list_id,now)
+        visits = _store_visits(c,list_id,uid,reg,now) if m["kind"] == "shop" else []
         lst = c.execute("SELECT id,title,kind,rev,owner_uid FROM shared_lists WHERE id=?", (list_id,)).fetchone()
         items = c.execute("SELECT id,text,done,added_by,done_by,version,updated_at,group_id,quantity,unit FROM shared_items "
                           "WHERE list_id=? ORDER BY done, sort_order, created_at, id", (list_id,)).fetchall()
@@ -566,7 +681,7 @@ def list_detail(list_id: int, uid: int) -> dict:
                         "ORDER BY role!='owner', joined_at", (list_id,)).fetchall()
         summary = _reminder_summary(c, list_id, uid)
         groups = c.execute('SELECT id,title FROM shared_item_groups WHERE list_id=? ORDER BY id', (list_id,)).fetchall()
-    return {"personal_reminder_summary": summary, "id": lst["id"], "title": lst["title"], "kind": lst["kind"], "rev": lst["rev"],
+    return {"personal_reminder_summary": summary, "store_visits": visits, "id": lst["id"], "title": lst["title"], "kind": lst["kind"], "rev": lst["rev"],
             "groups": [dict(group) for group in groups],
             "role": m["role"], "muted": bool(m["muted"]),
             "members": [{"uid": x["uid"], "name": user_name(x["uid"], reg), "role": x["role"],
@@ -582,7 +697,8 @@ def list_detail(list_id: int, uid: int) -> dict:
 def list_rev(list_id: int, uid: int) -> int:
     cleanup_completed()
     with _lock, _connect() as c:
-        _require(c, list_id, uid)
+        member = _require(c, list_id, uid)
+        if member["kind"]=="shop":_expire_store_visits(c,list_id,_now())
         return c.execute("SELECT rev FROM shared_lists WHERE id=?", (list_id,)).fetchone()[0]
 
 
@@ -601,6 +717,7 @@ def archive_list(list_id: int, uid: int) -> None:
     with _lock, _connect() as c:
         _require(c, list_id, uid, owner=True)
         c.execute("UPDATE shared_lists SET archived=1 WHERE id=?", (list_id,))
+        c.execute("UPDATE shared_store_visits SET ended_at=? WHERE list_id=? AND ended_at IS NULL",(_now(),list_id))
         _cancel_personal_reminders(c, list_id)
         c.execute("UPDATE shared_events SET sent=1 WHERE list_id=? AND sent=0", (list_id,))
 
@@ -669,6 +786,7 @@ def leave(list_id: int, uid: int) -> None:
             raise ValueError("владелец не может выйти — удали список")
         c.execute("DELETE FROM shared_members WHERE list_id=? AND uid=?", (list_id, uid))
         _cancel_personal_reminders(c, list_id, uid)
+        c.execute("UPDATE shared_store_visits SET ended_at=? WHERE list_id=? AND uid=? AND ended_at IS NULL",(_now(),list_id,uid))
         _event(c, list_id, uid, "leave")
         _bump(c, list_id)
 
@@ -683,6 +801,7 @@ def remove_member(list_id: int, uid: int, target: int) -> None:
         if cur.rowcount != 1:
             raise NotFound("участник не найден")
         _cancel_personal_reminders(c, list_id, int(target))
+        c.execute("UPDATE shared_store_visits SET ended_at=? WHERE list_id=? AND uid=? AND ended_at IS NULL",(_now(),list_id,int(target)))
         _history(c, list_id, uid, "kick", target=int(target))
         _bump(c, list_id)
 
@@ -1440,7 +1559,7 @@ def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_Q
             rows = c.execute("SELECT * FROM shared_deliveries WHERE status='pending' "
                              "AND next_attempt<=? AND lease_until<=? ORDER BY id", (now, now)).fetchall()
             for row in rows:
-                if not _delivery_allowed(c, row):
+                if not _delivery_allowed(c, row, now):
                     _discard_delivery(c, row)
                     continue
                 lease = secrets.token_urlsafe(18)
@@ -1452,10 +1571,18 @@ def collect_notifications(now: Optional[float] = None, quiet_sec: int = DIGEST_Q
     return out
 
 
-def _delivery_allowed(c, row):
+def _delivery_allowed(c, row, now=None):
     member = _member(c, row['list_id'], row['to_uid'])
     if not member or member['archived']:
         return False
+    if row['kind'] == 'store_visit':
+        if member['status'] != 'active' or member['muted']:
+            return False
+        note=json.loads(row['payload'])
+        return bool(c.execute("SELECT 1 FROM shared_store_visits v JOIN shared_members a ON a.list_id=v.list_id AND a.uid=v.uid "
+                              "WHERE v.session_id=? AND v.list_id=? AND v.uid=? AND v.ended_at IS NULL "
+                              "AND v.expires_at>? AND a.status='active'",
+                              (note['session_id'],row['list_id'],note['actor_uid'],_now() if now is None else now)).fetchone())
     if row['kind'] == 'scheduled_list':
         schedule = _scheduled_row(c,row)
         return bool(schedule and _list_schedule_allowed(c,schedule))
@@ -1492,7 +1619,7 @@ def delivery_current(note, now=None):
                         (note['delivery_id'], note['lease'])).fetchone()
         if not row or row['lease_until'] <= now:
             return False
-        if not _delivery_allowed(c, row):
+        if not _delivery_allowed(c, row, now):
             _discard_delivery(c, row)
             return False
         if row['kind'] == 'scheduled_list':
