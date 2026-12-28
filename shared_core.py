@@ -60,6 +60,13 @@ class Conflict(Exception):
     pass
 
 
+class DuplicateConflict(Conflict):
+    def __init__(self, names):
+        self.duplicate_names = names
+        super().__init__("Уже есть в списке: " + ", ".join(names)[:400] +
+                         ". Обнови список и подтверди добавление.")
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS shared_lists (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -413,7 +420,7 @@ def repeat_purchases(list_id: int, uid: int) -> list[dict]:
         active = {key(row['text']) for row in current if not row['done']}
         live_ids = {row['id'] for row in current}
         candidates = [
-            (row['done_at'] or 0, row['id'], row['text'], row['quantity'], row['unit'])
+            (row['done_at'] or 0, row['id'], row['text'], row['quantity'], row['unit'], True)
             for row in current if row['done']
         ]
         seen_marks = set()
@@ -425,14 +432,20 @@ def repeat_purchases(list_id: int, uid: int) -> list[dict]:
             seen_marks.add(identity)
             if row['action'] != 'done' or item_id in live_ids:
                 continue
-            candidates.append((row['ts'], row['id'], row['text'], row['purchase_quantity'], row['purchase_unit']))
+            candidates.append((row['ts'], row['id'], row['text'], row['purchase_quantity'], row['purchase_unit'], item_id is not None))
+        counts = {}
+        for _, _, text, _, _, known in candidates:
+            if known:
+                normalized = key(text)
+                counts[normalized] = counts.get(normalized, 0) + 1
         result = []
-        for ts, _, text, quantity, unit in sorted(candidates, key=lambda row: row[:2], reverse=True):
+        for ts, _, text, quantity, unit, _ in sorted(candidates, key=lambda row: row[:2], reverse=True):
             normalized = key(text)
             if not normalized or normalized in active or len(text) > 200 or ',' in text or '\n' in text or '\r' in text:
                 continue
             active.add(normalized)
-            result.append({'text': text, 'quantity': quantity, 'unit': unit, 'purchased_at': ts})
+            result.append({'text': text, 'quantity': quantity, 'unit': unit, 'purchased_at': ts,
+                           'purchase_count': counts.get(normalized, 0)})
             if len(result) == 30:
                 break
         return result
@@ -718,7 +731,7 @@ def set_quantity(item_id, uid, quantity, unit, version):
 
 def add_items(list_id: int, uid: int, texts: list[str], quantity=None, unit=None,
               expected_title=None, expected_participant_uid=None,
-              expected_participant_name=None, request_id=None) -> list[int]:
+              expected_participant_name=None, request_id=None, confirmed_duplicates=None) -> list[int]:
     """Добавить пункты (через запятую/перенос — несколько за раз)."""
     clean = []
     for t in texts:
@@ -728,6 +741,10 @@ def add_items(list_id: int, uid: int, texts: list[str], quantity=None, unit=None
                 clean.append(_clean_text(part, 200))
     if not clean:
         raise ValueError("пустой текст")
+    if confirmed_duplicates is not None:
+        if (not isinstance(confirmed_duplicates, list) or len(confirmed_duplicates) > MAX_ITEMS_PER_LIST
+                or any(not isinstance(x, str) or not x.strip() or len(x) > 200 for x in confirmed_duplicates)):
+            raise ValueError("Неверное подтверждение повторов")
     #НП: Для адресной команды проверка участника и вставка атомарны.
     guarded = any(value is not None for value in (
         expected_title, expected_participant_uid, expected_participant_name
@@ -755,7 +772,7 @@ def add_items(list_id: int, uid: int, texts: list[str], quantity=None, unit=None
     ) if guarded else None
 
     with _lock, _connect() as c:
-        if guarded:
+        if guarded or confirmed_duplicates is not None:
             #НП: SQLite блокирует конкурирующие записи до конца операции.
             c.execute("BEGIN IMMEDIATE")
         membership = _require(c, list_id, uid)
@@ -785,6 +802,21 @@ def add_items(list_id: int, uid: int, texts: list[str], quantity=None, unit=None
                 raise ValueError("Имя участника изменилось")
 
         kind = c.execute('SELECT kind FROM shared_lists WHERE id=?', (list_id,)).fetchone()[0]
+        if confirmed_duplicates is not None and kind == 'shop':
+            # Recheck under the write lock, including concurrent additions by the bot.
+            def duplicate_key(text):
+                return " ".join(text.split()).lower()
+            seen = {duplicate_key(row['text']) for row in c.execute(
+                "SELECT text FROM shared_items WHERE list_id=? AND done=0", (list_id,))}
+            approved = {duplicate_key(text) for text in confirmed_duplicates}
+            duplicates = []
+            for text in clean:
+                name = duplicate_key(text)
+                if name in seen and name not in approved and text not in duplicates:
+                    duplicates.append(text)
+                seen.add(name)
+            if duplicates:
+                raise DuplicateConflict(duplicates)
         if kind != 'shop' and (quantity is not None or unit is not None):
             raise ValueError('Количество доступно в списках покупок')
         amount = quantity_value('1' if quantity is None else quantity)

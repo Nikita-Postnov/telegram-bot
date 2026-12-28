@@ -61,8 +61,51 @@ def test_upgrading_old_journal_keeps_existing_rows(db):
     C.init_db()
     C.init_db()
     rows = C.repeat_purchases(lid, O)
-    assert rows == [{"text": "Старый товар", "quantity": None, "unit": None, "purchased_at": 100}]
+    assert rows == [{"text": "Старый товар", "quantity": None, "unit": None, "purchased_at": 100, "purchase_count": 0}]
     iid = C.add_items(lid, O, ["Новый товар"], "1.25", "кг")[0]
     C.set_done(iid, M, True)
     C.clear_done(lid, O)
     assert C.repeat_purchases(lid, M)[0]["quantity"] == "1.25"
+
+
+def test_recommendations_count_distinct_completed_items_not_repeated_marks(db):
+    lid = _shared()
+    for quantity in ("1", "2", "3"):
+        iid = C.add_items(lid, O, ["Кофе"], quantity, "шт")[0]
+        C.set_done(iid, M, True)
+        C.set_done(iid, M, False)
+        C.set_done(iid, M, True)
+        C.clear_done(lid, O)
+    row = C.repeat_purchases(lid, O)[0]
+    assert row["purchase_count"] == 3 and row["quantity"] == "3"
+    iid = C.add_items(lid, O, ["КОФЕ"])[0]
+    assert C.repeat_purchases(lid, M) == []
+    C.set_done(iid, M, True)
+    assert C.repeat_purchases(lid, O)[0]["purchase_count"] == 4
+
+
+def test_confirmed_duplicates_are_scoped_and_atomic(db):
+    from concurrent.futures import ThreadPoolExecutor
+    lid = _shared()
+    C.add_items(lid, O, ["Молоко"], "2", "л")
+    with pytest.raises(C.Conflict):
+        C.add_items(lid, M, [" молоко , Хлеб"], confirmed_duplicates=[])
+    assert [i["text"] for i in C.list_detail(lid, O)["items"]] == ["Молоко"]
+    with pytest.raises(C.Conflict):
+        C.add_items(lid, M, ["Сыр, сыр"], confirmed_duplicates=[])
+    C.add_items(lid, M, ["молоко"], "1", "л", confirmed_duplicates=["МОЛОКО"])
+    assert len(C.list_detail(lid, O)["items"]) == 2
+    def add(uid):
+        try:
+            C.add_items(lid, uid, ["Чай"], confirmed_duplicates=[])
+            return True
+        except C.Conflict:
+            return False
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(add, [O, M])) == [False, True]
+    with pytest.raises(C.AccessDenied):
+        C.add_items(lid, X, ["Чай"], confirmed_duplicates=["Чай"])
+    # A completed purchase is not a duplicate.
+    iid = C.add_items(lid, O, ["Кефир"])[0]
+    C.set_done(iid, O, True)
+    C.add_items(lid, M, ["кефир"], confirmed_duplicates=[])
