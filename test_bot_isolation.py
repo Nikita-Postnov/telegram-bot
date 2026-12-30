@@ -304,3 +304,44 @@ def test_route_aliases_owner_only(monkeypatch):
 def test_macros_owner_only_in_catchall():
     src = open(REPO / "catchall_addon.py", encoding="utf-8").read()
     assert src.count("макросы — общие, только владельцу") == 2
+
+
+def test_note_delete_refuses_ambiguous_owned_id(notes, monkeypatch):
+    import notes_addon as na
+    import undo_addon
+    import semantic_addon
+    from unittest.mock import Mock
+    notes["n"] += [{"id":2,"text":"duplicate", "tags":[],"user_id":X}]
+    before = json.loads(json.dumps(notes["n"]))
+    undo = Mock()
+    semantic = Mock()
+    monkeypatch.setattr(undo_addon, "record", undo)
+    monkeypatch.setattr(semantic_addon, "remove_item", semantic)
+    m = msg_update(X)
+    run(na.cmd_note_del(m, ctx(["2"])))
+    assert notes["n"] == before
+    undo.assert_not_called()
+    semantic.assert_not_called()
+    assert "неоднозначен" in m.message.reply_text.await_args.args[0]
+
+
+def test_note_delete_buttons_refuse_ambiguous_id(notes, monkeypatch):
+    import notes_addon as na
+    import catchall_addon as ca
+    import config
+    notes["n"] += [{"id":2,"text":"duplicate", "tags":[],"user_id":O}]
+    before = json.loads(json.dumps(notes["n"]))
+    u = msg_update(X)
+    run(na.cmd_note_del(u, ctx(["2"])))
+    assert notes["n"] == before
+    cb = cb_update(X, "note_del:2")
+    run(na.on_callback(cb, ctx()))
+    assert notes["n"] == before
+    cb.callback_query.delete_message.assert_not_awaited()
+    monkeypatch.setattr(ca,"load_notes", lambda: json.loads(json.dumps(notes["n"])))
+    monkeypatch.setattr(ca,"save_notes", lambda n: notes.update(n=n))
+    monkeypatch.setattr(config,"is_allowed", lambda u,b: True)
+    cb = cb_update(X, "catchall_del:2")
+    run(ca.catchall_del_callback(cb, ctx()))
+    assert notes["n"] == before
+    cb.callback_query.delete_message.assert_not_awaited()
