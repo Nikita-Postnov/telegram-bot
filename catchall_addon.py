@@ -298,7 +298,11 @@ async def catchall_del_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.edit_message_text("❌ Ошибка: неверный индекс.")
         return
     notes = load_notes()
-    note = next((n for n in notes if n.get("id") == note_id and _mine(n, update.effective_user.id)), None)
+    matches = [n for n in notes if n.get("id") == note_id]
+    if len(matches) > 1 and any(_mine(n, update.effective_user.id) for n in matches):
+        await query.edit_message_text("Номер заметки неоднозначен. Удаление отменено.")
+        return
+    note = matches[0] if len(matches) == 1 and _mine(matches[0], update.effective_user.id) else None
     if note:
         notes.remove(note)
         save_notes(notes)

@@ -565,14 +565,16 @@ async def cmd_note_del(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     note_id = int(args[0])
     notes   = _load()
-    before  = len(notes)
-    deleted = [n for n in notes if n["id"] == note_id and _owns(n, user_id)]
-    notes   = [n for n in notes if not (n["id"] == note_id and _owns(n, user_id))]
-
-    if len(notes) == before:
+    matches = [n for n in notes if n.get("id") == note_id]
+    deleted = [n for n in matches if _owns(n, user_id)]
+    if not deleted:
         await update.message.reply_text(f"Заметка #{note_id} не найдена.")
         return
+    if len(matches) != 1:
+        await update.message.reply_text(f"Номер заметки #{note_id} неоднозначен. Удаление отменено.")
+        return
 
+    notes.remove(deleted[0])
     _save(notes)
     try:
         import semantic_addon
@@ -705,7 +707,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data.startswith("note_del:"):
         note_id = int(data.split(":")[1])
         _uid_cb = update.effective_user.id
-        notes   = [n for n in _load() if not (n["id"] == note_id and _owns(n, _uid_cb))]
+        notes = _load()
+        matches = [n for n in notes if n.get("id") == note_id]
+        if len(matches) != 1 or not _owns(matches[0], _uid_cb):
+            await q.answer("Заметка не найдена или её номер неоднозначен.", show_alert=True)
+            return
+        notes.remove(matches[0])
         _save(notes)
         await q.answer(f"Заметка #{note_id} удалена.", show_alert=False)
         try:

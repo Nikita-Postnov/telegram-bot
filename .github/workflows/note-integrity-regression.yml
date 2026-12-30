@@ -1,0 +1,46 @@
+name: NPCore Telegram note guard
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  offline-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-test.txt
+      - name: Run isolated regressions without service credentials
+        env:
+          VK_TOKEN: synthetic-token-for-offline-tests
+          PYTHONDONTWRITEBYTECODE: '1'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/offline" "$RUNNER_TEMP/test-home"
+          cat > "$RUNNER_TEMP/offline/sitecustomize.py" <<'PYTHON'
+          import sys
+          import ipaddress
+          def allowed(host):
+              if host in (None, '', 'localhost'): return True
+              try: return ipaddress.ip_address(host).is_loopback
+              except ValueError: return False
+          def audit(event,args):
+              if event == 'socket.connect':
+                  addr=args[1]
+                  if isinstance(addr,tuple) and not allowed(addr[0]):
+                      raise PermissionError("offline test: external socket denied")
+              elif event=='socket.getaddrinfo':
+                  if not allowed(args[0]): raise PermissionError("offline test: external DNS denied")
+          sys.addaudithook(audit)
+          PYTHON
+          export PYTHONPATH="$RUNNER_TEMP/offline"
+          export HOME="$RUNNER_TEMP/test-home"
+          python -m pytest -q test_bot_isolation.py test_pos_renumber.py
