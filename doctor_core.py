@@ -22,6 +22,17 @@ class Issue:
 
 # ── reminders (список dict-строк из БД) ──
 
+def _valid_stored_attachment(meta) -> bool:
+    """Recognize stored attachment metadata, not on-disk file availability."""
+    if not isinstance(meta, dict):
+        return False
+    item_id, name = meta.get("id"), meta.get("name")
+    return (isinstance(item_id, str) and re.fullmatch(r"[0-9a-f]{12}", item_id) is not None
+            and isinstance(name, str) and 0 < len(name) <= 255
+            and name not in (".", "..") and "/" not in name and "\\" not in name
+            and not any(ord(c) < 32 for c in name))
+
+
 def _has_reminder_attachment(row: dict) -> bool:
     """Recognize deliverable attachment *metadata* without filesystem access.
 
@@ -44,18 +55,7 @@ def _has_reminder_attachment(row: dict) -> bool:
     if not isinstance(raw, list):
         return False
 
-    for meta in raw[:10]:
-        if not isinstance(meta, dict):
-            continue
-        item_id, name = meta.get("id"), meta.get("name")
-        if not isinstance(item_id, str) or not re.fullmatch(r"[0-9a-f]{12}", item_id):
-            continue
-        if (not isinstance(name, str) or not 0 < len(name) <= 255
-                or name in (".", "..") or "/" in name or "\\" in name
-                or any(ord(c) < 32 for c in name)):
-            continue
-        return True
-    return False
+    return any(_valid_stored_attachment(meta) for meta in raw[:10])
 
 
 def check_reminders(rows: list[dict], now_ts: int) -> list[Issue]:
@@ -95,6 +95,17 @@ def check_reminders(rows: list[dict], now_ts: int) -> list[Issue]:
 
 # ── notes (list dict) ──
 
+def _has_note_attachment(note: dict) -> bool:
+    # Telegram stores a reusable photo file ID; MiniApp stores a list of
+    # attachment metadata. Both are legitimate content without a caption.
+    photo = note.get("photo_file_id")
+    if isinstance(photo, str) and photo.strip():
+        return True
+    attachments = note.get("attachments")
+    return isinstance(attachments, list) and any(
+        _valid_stored_attachment(meta) for meta in attachments)
+
+
 def check_notes(notes: list[dict], normalize_tag, dedupe_tags) -> list[Issue]:
     out = []
     seen_ids = {}
@@ -103,8 +114,11 @@ def check_notes(notes: list[dict], normalize_tag, dedupe_tags) -> list[Issue]:
         if nid in seen_ids:
             out.append(Issue("warn", "dup_note_id", f"note id={nid} дублируется"))
         seen_ids[nid] = True
-        if nid is None or not (n.get("text") or "").strip():
-            out.append(Issue("crit", "note_no_text", f"note id={nid}: нет text"))
+        if nid is None:
+            out.append(Issue("crit", "note_no_id", "note: нет id"))
+        text = n.get("text")
+        if (not isinstance(text, str) or not text.strip()) and not _has_note_attachment(n):
+            out.append(Issue("crit", "note_no_text", f"note id={nid}: нет текста или вложений"))
         if n.get("user_id") in (None, ""):
             out.append(Issue("crit", "note_no_user", f"note id={nid}: нет user_id"))
         tags = n.get("tags") or []
