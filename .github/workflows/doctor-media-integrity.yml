@@ -1,4 +1,4 @@
-name: NPCore Doctor media-only reminders
+name: NPCore Doctor media-only records
 
 on:
   pull_request:
@@ -6,12 +6,16 @@ on:
     paths:
       - doctor_core.py
       - test_doctor.py
+      - test_cron.py
+      - doctor_cron.py
       - .github/workflows/doctor-media-integrity.yml
   push:
     branches: [master]
     paths:
       - doctor_core.py
       - test_doctor.py
+      - test_cron.py
+      - doctor_cron.py
       - .github/workflows/doctor-media-integrity.yml
 
 jobs:
@@ -22,17 +26,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check syntax and reminder invariants (no real data)
+      - name: Check syntax and record invariants (no real data)
         run: |
-          python -m py_compile doctor_core.py test_doctor.py
+          python -m py_compile doctor_core.py test_doctor.py doctor_cron.py test_cron.py
           python - <<'PY'
           import runpy
           functions = runpy.run_path("test_doctor.py")
           tests = sorted((name, fn) for name, fn in functions.items()
-                         if name.startswith("test_rem_") and callable(fn))
-          assert len(tests) >= 10, "Expected reminder tests missing"
+                         if name.startswith(("test_rem_", "test_notes_")) and callable(fn))
+          assert sum(name.startswith("test_rem_") for name, _ in tests) >= 10
+          assert sum(name.startswith("test_notes_") for name, _ in tests) >= 7
           for name, test in tests:
               test()
               print("PASS", name)
-          print(f"DOCTOR_REMINDER_TESTS_PASS={len(tests)}")
+          print(f"DOCTOR_RECORD_TESTS_PASS={len(tests)}")
           PY
+          python test_cron.py

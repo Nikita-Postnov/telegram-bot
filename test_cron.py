@@ -13,7 +13,10 @@ def t_build_and_send():
     with tempfile.TemporaryDirectory() as d:
         dd = pathlib.Path(d) / "Data"; dd.mkdir()
         _make_db(str(dd / "reminders.db"))
-        (dd / "notes.json").write_text(json.dumps([{"id":1,"text":"n","user_id":1,"tags":["Работа"]}]), "utf-8")
+        (dd / "notes.json").write_text(json.dumps([{"id":1,"text":"n","user_id":1,"tags":["Работа"]},
+             {"id":2,"text":"","user_id":1,"attachments":[
+                 {"id":"abcdefabcdef","name":"photo.jpg","mime":"image/jpeg","size":123}]},
+             {"id":3,"text":"","user_id":1,"photo_file_id":"AgACAgExample"}]), "utf-8")
         (dd / "birthdays.json").write_text(json.dumps([{"name":"A","day":1,"month":1,"user_id":1}]), "utf-8")
         (dd / "todos.json").write_text(json.dumps({"507121583":{"default":[]}}), "utf-8")
         (dd / "bot_token.txt").write_text("123:ABC")
@@ -24,6 +27,14 @@ def t_build_and_send():
         sections = DC.build_sections()
         assert set(sections) == {"Напоминания","FTS-индекс","Заметки","Дни рождения","Задачи"}
         assert all(len(v)==0 for v in sections.values()), sections  # чистые данные
+
+        # Truly empty note must remain critical in the actual daily report.
+        notes = json.loads((dd / "notes.json").read_text("utf-8"))
+        notes.append({"id": 4, "text": " ", "user_id": 1, "attachments": []})
+        (dd / "notes.json").write_text(json.dumps(notes), "utf-8")
+        issues = DC.build_sections()["Заметки"]
+        assert [(i.severity, i.code) for i in issues] == [("crit", "note_no_text")]
+        assert "id=4" in issues[0].detail
 
         # send_tg через мок
         calls = {}

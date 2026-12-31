@@ -123,6 +123,42 @@ def test_notes_no_text():
     notes = [{"id":4,"text":"","user_id":1,"tags":[]}]
     assert any(i.code=="note_no_text" for i in D.check_notes(notes, norm, dedup))
 
+def test_notes_media_only_miniapp_and_telegram_clean():
+    photo = {"id": "abcdefabcdef", "name": "photo.jpg", "mime": "image/jpeg", "size": 123}
+    doc = {"id": "123456abcdef", "name": "ticket.pdf", "mime": "application/pdf", "size": 123}
+    notes = [
+        {"id": 1, "text": "", "user_id": 1, "attachments": [photo]},
+        {"id": 2, "text": "   ", "user_id": 1, "photo_file_id": "AgACAgExample"},
+        {"id": 3, "text": None, "user_id": 1, "attachments": [doc]},
+        {"id": 4, "user_id": 1, "attachments": [None] * 10 + [photo]},
+    ]
+    assert D.check_notes(notes, norm, dedup) == []
+
+
+def test_notes_empty_with_invalid_media_critical():
+    invalid = [
+        {}, {"photo_file_id": "  "}, {"photo_file_id": True},
+        {"attachments": []}, {"attachments": "[{}]"},
+        {"attachments": {"id": "abcdefabcdef", "name": "photo.jpg"}},
+        {"attachments": [None, "photo.jpg", {"id": "abcdefabcdef"}]},
+        {"attachments": [{"id": "123", "name": "photo.jpg"}]},
+        {"attachments": [{"id": "abcdefabcdef", "name": "../photo.jpg"}]},
+        {"attachments": [{"id": "abcdefabcdef", "name": ".."}]},
+        {"attachments": [{"id": "abcdefabcdef", "name": ""}]},
+    ]
+    for media in invalid:
+        note = {"id": 4, "text": " ", "user_id": 1, **media}
+        issues = D.check_notes([note], norm, dedup)
+        assert [(i.severity, i.code) for i in issues] == [("crit", "note_no_text")], media
+
+
+def test_notes_media_only_preserves_id_and_owner_checks():
+    note = {"text": "", "photo_file_id": "AgACAgExample"}
+    issues = D.check_notes([note], norm, dedup)
+    assert [(i.severity, i.code) for i in issues] == [
+        ("crit", "note_no_id"), ("crit", "note_no_user")]
+
+
 # ── birthdays ──
 def test_bday_clean():
     b = [{"name":"A","day":18,"month":8,"user_id":507121583}]
