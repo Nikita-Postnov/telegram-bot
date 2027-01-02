@@ -69,7 +69,7 @@ _REM_RECURRING_HELP = "\n".join([
 
 _REM_ONCE_HELP = "\n".join([
     "Форматы /rem:",
-    "/rem YYYY-MM-DD HH:MM ТЕКСТ",
+    "/rem DD-MM-YYYY HH:MM ТЕКСТ",
     "/rem завтра [в] HH:MM ТЕКСТ",
     "/rem послезавтра HH:MM ТЕКСТ",
     "/rem сегодня HH:MM ТЕКСТ",

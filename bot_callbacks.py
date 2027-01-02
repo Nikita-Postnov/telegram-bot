@@ -426,7 +426,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         context.user_data.pop("pending_snooze_id", None)
         await _safe_answer(q, 
             "Отправьте новую дату/время следующим сообщением.\n"
-            "Примеры: 2026-04-01 09:00, завтра 14:00, через 2 часа",
+            "Примеры: 01-04-2026 09:00, завтра 14:00, через 2 часа",
             show_alert=True,
         )
         return
@@ -780,7 +780,7 @@ async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYP
 
             if not text_value:
                 await send_to_context(update, context,
-                    "Пустой ввод. Примеры: 2026-04-01 09:00, завтра 14:00, через 2 часа")
+                    "Пустой ввод. Примеры: 01-04-2026 09:00, завтра 14:00, через 2 часа")
                 raise ApplicationHandlerStop
 
             reminder = await db.get_by_id(int(rid_time))
@@ -799,7 +799,7 @@ async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYP
             except (ValueError, KeyError):
                 await send_to_context(update, context,
                     "Не удалось распознать дату/время.\n"
-                    "Примеры: 2026-04-01 09:00, завтра 14:00, через 2 часа")
+                    "Примеры: 01-04-2026 09:00, завтра 14:00, через 2 часа")
                 raise ApplicationHandlerStop
 
             if new_ts <= now_utc_ts():
@@ -816,7 +816,7 @@ async def on_edit_text_message(update: Update, context: ContextTypes.DEFAULT_TYP
             enabled = updated.enabled if updated is not None else ENABLED_ACTIVE
             await send_to_context(update, context,
                 f"✅ Напоминание #{rid_time} перенесено.\n"
-                f"Новое время: {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})",
+                f"Новое время: {dt_local.strftime('%d-%m-%Y %H:%M')} ({user_tz.key})",
                 reply_markup=reminder_actions_kb(int(rid_time),
                     reminder.text, enabled=enabled, include_hide=True),
             )

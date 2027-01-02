@@ -43,4 +43,4 @@ jobs:
           PYTHON
           export PYTHONPATH="$RUNNER_TEMP/offline"
           export HOME="$RUNNER_TEMP/test-home"
-          python -m pytest -q test_bot_isolation.py test_pos_renumber.py
+          python -m pytest -q test_bot_isolation.py test_pos_renumber.py test_parsers.py test_reminder_flows.py test_smart_reminder_buttons.py
