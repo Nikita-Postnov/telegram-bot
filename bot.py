@@ -925,7 +925,7 @@ async def cmd_edit_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if len(args) < 2 or not args[0].isdigit():
         await send_to_context(update, context,
             "Формат:\n"
-            "/edit 42 2026-04-01 09:00\n"
+            "/edit 42 01-04-2026 09:00\n"
             "/edit 42 завтра 14:00\n"
             "/edit 42 через 2 часа"
         )
@@ -946,7 +946,7 @@ async def cmd_edit_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
         new_ts = int(dt_local.astimezone(UTC).timestamp())
     except (ValueError, KeyError):
-        await send_to_context(update, context, "Не удалось распознать дату/время.\nПримеры: 2026-04-01 09:00, завтра 14:00, через 2 часа")
+        await send_to_context(update, context, "Не удалось распознать дату/время.\nПримеры: 01-04-2026 09:00, завтра 14:00, через 2 часа")
         return
 
     import time as _time
@@ -960,7 +960,7 @@ async def cmd_edit_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
     await send_to_context(update, context,
         f"✅ Напоминание #{rid} перенесено.\n"
-        f"Новое время: {dt_local.strftime('%Y-%m-%d %H:%M')} ({user_tz.key})"
+        f"Новое время: {dt_local.strftime('%d-%m-%Y %H:%M')} ({user_tz.key})"
     )
 
 

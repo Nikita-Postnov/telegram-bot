@@ -108,6 +108,45 @@ def test_list_pause_resume_delete_only_own(env):
     assert not [r for r in _rows(env, K.X) if r["id"] == gid and r["enabled"] == 1]
 
 
+def test_create_day_month_year(env):
+    target = (datetime.now(MSK) + timedelta(days=14)).replace(hour=9, minute=0, second=0, microsecond=0)
+    new, _ = _new(env, "/rem " + target.strftime("%d-%m-%Y %H:%M") + " Новый формат")
+    assert len(new) == 1
+    assert new[0]["next_run_utc_ts"] == int(target.timestamp())
+    assert new[0]["text"].removeprefix("Напоминаю: ") == "Новый формат"
+
+
+def test_edit_date_button_and_command_use_day_month_year(env):
+    new, _ = _new(env, "/rem через 3 часа Перенос тест")
+    rid = new[0]["id"]
+    def record():
+        return next(r for r in _rows(env) if r["id"] == rid)
+
+    target = (datetime.now(MSK) + timedelta(days=14)).replace(hour=9, minute=0, second=0, microsecond=0)
+    display = target.strftime("%d-%m-%Y %H:%M")
+    errors, sent = env.press(K.O, f"edittime:{rid}")
+    assert not errors and "01-04-2026 09:00" in K.sent_texts(sent)
+    errors, sent = env.say(K.O, display)
+    assert not errors and display in K.sent_texts(sent)
+    assert record()["next_run_utc_ts"] == int(target.timestamp())
+    assert record()["text"] == new[0]["text"]
+
+    # A bad date cannot change the saved reminder.
+    env.press(K.O, f"edittime:{rid}")
+    errors, sent = env.say(K.O, "31-02-2027 09:00")
+    assert not errors and "Не удалось распознать" in K.sent_texts(sent)
+    assert record()["next_run_utc_ts"] == int(target.timestamp())
+
+    # Old ISO syntax and direct /edit command remain compatible.
+    later = target + timedelta(days=1)
+    errors, sent = env.run(K.O, f"/edit {rid} " + later.strftime("%Y-%m-%d %H:%M"))
+    assert not errors and later.strftime("%d-%m-%Y %H:%M") in K.sent_texts(sent)
+    assert record()["next_run_utc_ts"] == int(later.timestamp())
+    errors, sent = env.run(K.O, f"/edit {rid} " + display)
+    assert not errors and display in K.sent_texts(sent)
+    assert record()["next_run_utc_ts"] == int(target.timestamp())
+
+
 def test_timezone_change_affects_new_reminders(env):
     e, sent = env.run(K.O, "/tz Asia/Yekaterinburg")
     assert not e and sent

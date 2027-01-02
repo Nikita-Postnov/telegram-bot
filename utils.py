@@ -10,7 +10,7 @@ from config import (
     TZ, UTC, DEFAULT_TZ_KEY,
 )
 
-RE_DATE = re.compile(r"^\d{4}-\d{1,2}-\d{1,2}$")
+RE_DATE = re.compile(r"^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{4})$")
 RE_TIME = re.compile(r"^\d{1,2}:\d{2}$")
 RE_TIME_HH = re.compile(r"^\d{1,2}$")
 RE_TIME_HHMM = re.compile(r"^\d{3,4}$")
@@ -141,11 +141,15 @@ def parse_time_token(token: str) -> time:
 
 
 def normalize_iso_date_token(token: str) -> str:
+    """Normalize an explicit day-first or legacy ISO date to ISO for storage."""
     s = token.strip()
-    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", s)
-    if not m:
+    if not RE_DATE.fullmatch(s):
         raise ValueError("date")
-    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    first, middle, last = s.split("-")
+    if len(first) == 4:
+        y, mo, d = int(first), int(middle), int(last)
+    else:
+        d, mo, y = int(first), int(middle), int(last)
     try:
         datetime(y, mo, d)
     except ValueError:

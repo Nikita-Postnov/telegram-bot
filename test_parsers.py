@@ -35,6 +35,41 @@ class TestParseNaturalOnce:
         assert dt.hour == 23 and dt.minute == 59
         assert text == "Новый год"
 
+    @pytest.mark.parametrize("date_token,year,month,day", [
+        ("24-01-2027", 2027, 1, 24),
+        ("01-02-2027", 2027, 2, 1),
+        ("29-02-2028", 2028, 2, 29),
+        ("2027-01-24", 2027, 1, 24),
+    ])
+    def test_numeric_date_edit_is_exact_without_ai(self, monkeypatch, date_token, year, month, day):
+        import bot_parsers
+        def unexpected_ai(*args, **kwargs):
+            pytest.fail("explicit numeric date must not be reinterpreted by AI")
+        monkeypatch.setattr(bot_parsers, "_ai_parse_when_and_text", unexpected_ai)
+        zone = ZoneInfo("Asia/Yekaterinburg")
+        dt, text = parse_natural_when_and_text(
+            [date_token, "09:00"], default_text="Запись 8 в 12:30",
+            require_text=False, user_tz=zone,
+        )
+        assert dt == datetime(year, month, day, 9, 0, tzinfo=zone)
+        assert text == "Запись 8 в 12:30"
+
+    @pytest.mark.parametrize("date_token,time_token", [
+        ("31-02-2027", "09:00"), ("29-02-2027", "09:00"),
+        ("12-24-2027", "09:00"), ("2027-24-01", "09:00"),
+        ("24-01-2027", "25:00"), ("24-01-2027", "09:60"),
+    ])
+    def test_invalid_numeric_date_edit_fails_without_ai(self, monkeypatch, date_token, time_token):
+        import bot_parsers
+        def unexpected_ai(*args, **kwargs):
+            pytest.fail("invalid explicit date must not be guessed by AI")
+        monkeypatch.setattr(bot_parsers, "_ai_parse_when_and_text", unexpected_ai)
+        with pytest.raises(ValueError):
+            parse_natural_when_and_text(
+                [date_token, time_token], default_text="тест",
+                require_text=False, user_tz=TZ,
+            )
+
     def test_iso_date_no_time(self):
         dt, text = parse_natural_when_and_text(
             ["2026-12-25", "Рождество"],

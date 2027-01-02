@@ -424,10 +424,10 @@ def _parse_natural_regex(
     def _default_time_str() -> str:
         return f"{DEFAULT_REMINDER_TIME.hour:02d}:{DEFAULT_REMINDER_TIME.minute:02d}"
 
-    # YYYY-MM-DD [HH:MM] text
+    # DD-MM-YYYY or legacy YYYY-MM-DD [HH:MM] text
     if len(args) >= 1 and RE_DATE.match(args[0]):
         date_s = normalize_iso_date_token(args[0])
-        if len(args) >= 2 and _looks_like_time_token(args[1]):
+        if len(args) >= 2 and (RE_TIME.match(args[1]) or _looks_like_time_token(args[1])):
             hhmm = normalize_time_token(args[1])
             return _finalize(parse_date_time_local(date_s, hhmm, user_tz), args[2:])
         return _finalize(parse_date_time_local(date_s, _default_time_str(), user_tz), args[1:])
@@ -594,8 +594,13 @@ def parse_natural_when_and_text(
     require_text: bool,
     user_tz: ZoneInfo = TZ,
 ) -> tuple[datetime, str]:
-    """Public parser. Tries strict regex first; on ANY ValueError or when the
-    parsed text still contains 2+ time-like tokens, asks Groq to re-parse."""
+    """Parse explicit dates deterministically, natural phrases with AI fallback."""
+    # Explicit dates are not ambiguous. In particular, do not let an AI
+    # fallback silently change an invalid date or a valid date during editing.
+    if args and RE_DATE.fullmatch(args[0]):
+        return _parse_natural_regex(
+            args, default_text=default_text, require_text=require_text, user_tz=user_tz,
+        )
     raw_full = " ".join(args).strip()
     regex_result = None
     try:
